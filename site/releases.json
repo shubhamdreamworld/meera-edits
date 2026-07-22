@@ -1,9 +1,24 @@
 [
   {
+    "version": "0.1.2",
+    "tag": "v0.1.2",
+    "date": "2026-07-23",
+    "latest": true,
+    "title": "Cleaner render logs",
+    "size": "~300 MB",
+    "asset": "https://github.com/shubhamdreamworld/meera-edits/releases/download/v0.1.2/Meera.Edits-0.1.2-Setup.exe",
+    "release": "https://github.com/shubhamdreamworld/meera-edits/releases/tag/v0.1.2",
+    "notes": [
+      "Benign ffmpeg metadata warnings from reading downloaded ambient music are no longer shown in the job log — they never affected output. Genuine errors still surface.",
+      "The repeated per-clip \"No natural speech pause found\" messages are collapsed into a single summary line (common and expected on drone / scenic footage).",
+      "No change to video output; everything from 0.1.1 is included."
+    ]
+  },
+  {
     "version": "0.1.1",
     "tag": "v0.1.1",
     "date": "2026-07-23",
-    "latest": true,
+    "latest": false,
     "title": "Keyless installer",
     "size": "~300 MB",
     "asset": "https://github.com/shubhamdreamworld/meera-edits/releases/download/v0.1.1/Meera.Edits-0.1.1-Setup.exe",
