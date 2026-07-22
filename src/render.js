@@ -64,6 +64,14 @@ async function pruneSegmentCache() {
   }
 }
 
+// ffmpeg prints benign ID3/metadata demux warnings when reading some MP3s
+// (e.g. a malformed comment frame in downloaded ambient music). They contain
+// the word "Error" but never affect output, so keep them out of the log.
+const BENIGN_FFMPEG_NOISE = /incorrect bom value|error reading comment frame/i;
+function isReportableFfmpegLine(message) {
+  return !BENIGN_FFMPEG_NOISE.test(message) && /error|invalid|failed/i.test(message);
+}
+
 function normalizeCallbacks(callbacksOrLog) {
   if (typeof callbacksOrLog === 'function') {
     return {
@@ -407,7 +415,7 @@ async function applyTextOverlay(inputPath, outputPath, tools, config, onLog, dur
   ], config, onLog, {
     timeoutMs: 14_400_000,
     onLog: (message) => {
-      if (/error|invalid|failed/i.test(message)) onLog(message);
+      if (isReportableFfmpegLine(message)) onLog(message);
     }
   });
 
@@ -552,7 +560,7 @@ async function renderSegment(segment, index, tempDir, tools, config, onLog) {
   await runVideoEncode(tools, args, config, onLog, {
     timeoutMs: 1_800_000,
     onLog: (message) => {
-      if (/error|invalid|failed/i.test(message)) onLog(message);
+      if (isReportableFfmpegLine(message)) onLog(message);
     }
   });
 
@@ -592,7 +600,7 @@ async function concatSegments(segmentPaths, outputPath, tools, config, onLog) {
       ], {
         timeoutMs: 7_200_000,
         onLog: (message) => {
-          if (/error|invalid|failed/i.test(message)) onLog(message);
+          if (isReportableFfmpegLine(message)) onLog(message);
         }
       });
       return;
@@ -629,7 +637,7 @@ async function concatSegments(segmentPaths, outputPath, tools, config, onLog) {
   ], config, onLog, {
     timeoutMs: 14_400_000,
     onLog: (message) => {
-      if (/error|invalid|failed/i.test(message)) onLog(message);
+      if (isReportableFfmpegLine(message)) onLog(message);
     }
   });
 }
@@ -668,7 +676,7 @@ async function mixMusic(videoPath, musicPath, outputPath, duration, tools, confi
   ], {
     timeoutMs: 14_400_000,
     onLog: (message) => {
-      if (/error|invalid|failed/i.test(message)) onLog(message);
+      if (isReportableFfmpegLine(message)) onLog(message);
     }
   });
 }
@@ -710,7 +718,7 @@ async function addAmbientAudio(videoPath, outputPath, duration, tools, config, o
   ], {
     timeoutMs: 14_400_000,
     onLog: (message) => {
-      if (/error|invalid|failed/i.test(message)) onLog(message);
+      if (isReportableFfmpegLine(message)) onLog(message);
     }
   });
 }
@@ -843,7 +851,7 @@ async function assembleTransitionBatch(segmentPaths, segmentDurations, outputPat
   ], {
     timeoutMs: 7_200_000,
     onLog: (message) => {
-      if (/error|invalid|failed/i.test(message)) onLog(message);
+      if (isReportableFfmpegLine(message)) onLog(message);
     }
   });
 }
