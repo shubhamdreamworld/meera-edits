@@ -1,0 +1,85 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const projectRoot = path.resolve(__dirname, '../..');
+
+const testInput = path.join(projectRoot, 'output', 'app-regression', 'input');
+const tmpOutput = path.join(projectRoot, '.tmp-test-output.mp4');
+
+// Use the bundled ffmpeg from the project
+const ffmpegPath = path.join(projectRoot, 'node_modules', 'ffmpeg-static', 'ffmpeg.exe');
+
+async function getVideoDuration(filePath) {
+  const { runProcess } = await import('../../src/ffmpeg.js');
+  try {
+    const result = await runProcess(ffmpegPath, [
+      '-i', filePath,
+      '-f', 'null',
+      '-'
+    ], { collectStderr: true });
+    const match = result.stderrText.match(/Duration:\s*(\d+):(\d+):(\d+\.\d+)/);
+    if (!match) return 0;
+    return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+  } catch (error) {
+    const result = error.result;
+    if (!result) return 0;
+    const match = result.stderrText.match(/Duration:\s*(\d+):(\d+):(\d+\.\d+)/);
+    if (!match) return 0;
+    return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+  }
+}
+
+async function findVideoFiles(dir) {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  const files = entries
+    .filter(e => e.isFile() && /\.(mp4|mov|avi|mkv)$/i.test(e.name))
+    .map(e => path.join(dir, e.name));
+  return files;
+}
+
+describe('CLI Integration', () => {
+  let inputFiles;
+
+  beforeAll(async () => {
+    inputFiles = await findVideoFiles(testInput);
+    // Clean up any previous test output
+    try { await fs.unlink(tmpOutput); } catch {}
+  }, 15000);
+
+  it('finds test input files', () => {
+    expect(inputFiles.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('test clips have valid duration', async () => {
+    for (const file of inputFiles.slice(0, 2)) {
+      const dur = await getVideoDuration(file);
+      expect(dur).toBeGreaterThan(0);
+    }
+  }, 30000);
+
+  it('runs a short full-journey dry-run edit without errors', async () => {
+    const { runConfiguredEdit } = await import('../../src/editor.js');
+    const config = {
+      input: testInput,
+      output: tmpOutput,
+      durationMode: 'full',
+      segmentMinutes: 0.5,
+      performanceMode: 'turbo',
+      minScore: 0.1,
+      outputMode: 'auto',
+      dryRun: true,
+      keepTemp: false
+    };
+
+    const logs = [];
+    const result = await runConfiguredEdit(config, { onLog: (msg) => logs.push(msg) });
+
+    expect(result).toBeDefined();
+    expect(Array.isArray(result.selected)).toBe(true);
+    expect(result.render).toBeNull();
+    expect(logs.length).toBeGreaterThan(0);
+  }, 120000);
+});

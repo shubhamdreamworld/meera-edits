@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Meera Edits Poster</title>
+<style>
+  :root {
+    --bg: #05050a;
+    --accent: #00d4ff;
+    --accent-2: #a78bfa;
+    --accent-3: #ff6b9d;
+    --good: #00ff88;
+    --ink: #ffffff;
+    --muted: rgba(255,255,255,0.62);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: 'Segoe UI', Inter, system-ui, sans-serif;
+    position: relative;
+  }
+  body::before {
+    content: '';
+    position: absolute; inset: 0;
+    background:
+      radial-gradient(ellipse 60% 45% at 18% 8%, rgba(0,212,255,0.16), transparent 60%),
+      radial-gradient(ellipse 55% 40% at 85% 20%, rgba(167,139,250,0.14), transparent 60%),
+      radial-gradient(ellipse 70% 50% at 50% 105%, rgba(255,107,157,0.10), transparent 65%);
+  }
+  body::after {
+    content: '';
+    position: absolute; inset: 0;
+    background-image: linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px);
+    background-size: 56px 56px;
+    mask-image: radial-gradient(ellipse 80% 70% at 50% 40%, #000 40%, transparent 100%);
+    -webkit-mask-image: radial-gradient(ellipse 80% 70% at 50% 40%, #000 40%, transparent 100%);
+  }
+  .wrap {
+    position: relative; z-index: 2;
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column;
+    padding: 6%;
+  }
+  .brandrow { display: flex; align-items: center; gap: 22px; }
+  .logo {
+    width: 96px; height: 96px; border-radius: 24px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    box-shadow: 0 0 60px rgba(0,212,255,0.5), 0 0 120px rgba(167,139,250,0.25);
+    overflow: hidden; flex: 0 0 auto;
+  }
+  .logo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .brandname { font-size: 54px; font-weight: 900; letter-spacing: -0.03em; }
+  .brandtag { font-size: 19px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.3em; font-weight: 600; margin-top: 6px; }
+  .headline {
+    font-weight: 900; letter-spacing: -0.035em; line-height: 1.04;
+    font-size: 78px; margin-top: 4.5%;
+  }
+  .headline em {
+    font-style: normal;
+    background: linear-gradient(100deg, var(--accent), var(--accent-2) 55%, var(--accent-3));
+    -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .sub { font-size: 27px; color: var(--muted); margin-top: 20px; line-height: 1.42; max-width: 88%; }
+  .features {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px;
+    margin-top: 4.5%;
+  }
+  .feat {
+    display: flex; gap: 16px; align-items: flex-start;
+    background: rgba(255,255,255,0.045);
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 18px; padding: 16px 20px;
+    backdrop-filter: blur(6px);
+  }
+  .feat .dot {
+    width: 14px; height: 14px; border-radius: 50%; margin-top: 9px; flex: 0 0 auto;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    box-shadow: 0 0 14px rgba(0,212,255,0.7);
+  }
+  .feat b { font-size: 25px; display: block; letter-spacing: -0.01em; }
+  .feat span { font-size: 19px; color: var(--muted); line-height: 1.35; display: block; margin-top: 4px; }
+  .footer {
+    margin-top: auto; display: flex; align-items: center; justify-content: space-between;
+    border-top: 1px solid rgba(255,255,255,0.1); padding-top: 28px;
+  }
+  .badge-row { display: flex; gap: 14px; }
+  .pill {
+    border: 1px solid rgba(0,212,255,0.4); color: var(--accent);
+    border-radius: 99px; padding: 10px 24px; font-size: 20px; font-weight: 700;
+    background: rgba(0,212,255,0.08);
+  }
+  .pill.alt { border-color: rgba(0,255,136,0.4); color: var(--good); background: rgba(0,255,136,0.07); }
+  .gh { font-size: 21px; color: var(--muted); font-weight: 600; }
+
+  /* ---- Size variants ---- */
+  body.story .headline { font-size: 96px; margin-top: 14%; }
+  body.story .features { grid-template-columns: 1fr; margin-top: 12%; gap: 22px; }
+  body.story .sub { font-size: 34px; max-width: 100%; }
+  body.story .footer { flex-direction: column; gap: 24px; align-items: flex-start; }
+
+  body.wide .wrap { padding: 4.5% 6%; }
+  body.wide .headline { font-size: 64px; margin-top: 3.2%; }
+  body.wide .sub { font-size: 24px; margin-top: 16px; }
+  body.wide .features { margin-top: 3.4%; gap: 14px 20px; }
+  body.wide .feat { padding: 14px 18px; border-radius: 14px; }
+  body.wide .feat b { font-size: 20px; }
+  body.wide .feat span { font-size: 15px; }
+  body.wide .footer { padding-top: 18px; }
+  body.wide .logo { width: 72px; height: 72px; border-radius: 18px; }
+  body.wide .brandname { font-size: 40px; }
+  body.wide .brandtag { font-size: 15px; }
+  body.wide .pill { font-size: 16px; padding: 8px 18px; }
+  body.wide .gh { font-size: 16px; }
+
+  body.thumb .wrap { padding: 4% 5%; }
+  body.thumb .headline { font-size: 58px; margin-top: 2.6%; }
+  body.thumb .sub { font-size: 22px; margin-top: 14px; }
+  body.thumb .features { margin-top: 3%; gap: 12px 16px; }
+  body.thumb .feat { padding: 12px 16px; border-radius: 12px; }
+  body.thumb .feat b { font-size: 18px; }
+  body.thumb .feat span { display: none; }
+  body.thumb .footer { padding-top: 14px; }
+  body.thumb .logo { width: 64px; height: 64px; border-radius: 16px; }
+  body.thumb .brandname { font-size: 36px; }
+  body.thumb .brandtag { font-size: 13px; }
+  body.thumb .pill { font-size: 15px; padding: 7px 16px; }
+  body.thumb .gh { font-size: 15px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="brandrow">
+      <div class="logo"><img src="../../public/app-icon.png" alt=""></div>
+      <div>
+        <div class="brandname">Meera Edits</div>
+        <div class="brandtag">AI Video Editor &middot; Offline</div>
+      </div>
+    </div>
+
+    <div class="headline">A folder of raw clips in.<br>A <em>finished video</em> out.</div>
+    <div class="sub">Meera Edits watches every clip, keeps the best moments, cuts the junk, and renders polished exports &mdash; all on your own PC. No cloud. No subscription.</div>
+
+    <div class="features">
+      <div class="feat"><div class="dot"></div><div><b>AI shot selection</b><span>Built-in offline neural network scores every scene</span></div></div>
+      <div class="feat"><div class="dot"></div><div><b>One run, five formats</b><span>YouTube, Shorts, square, teaser &amp; b-roll exports</span></div></div>
+      <div class="feat"><div class="dot"></div><div><b>Speech-safe cuts</b><span>Never slices a sentence in half</span></div></div>
+      <div class="feat"><div class="dot"></div><div><b>Runs all night</b><span>1000+ clips, crash-resume, guaranteed output</span></div></div>
+      <div class="feat"><div class="dot"></div><div><b>Visual timeline review</b><span>Preview, trim and drop clips before render</span></div></div>
+      <div class="feat"><div class="dot"></div><div><b>Auto ambient music</b><span>Peaceful music placed only where it belongs</span></div></div>
+    </div>
+
+    <div class="footer">
+      <div class="badge-row">
+        <div class="pill">100% Offline</div>
+        <div class="pill alt">Free &amp; Open Source</div>
+      </div>
+      <div class="gh">Windows &middot; MIT License &middot; on GitHub</div>
+    </div>
+  </div>
+</body>
+</html>

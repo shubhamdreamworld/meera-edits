@@ -1,0 +1,195 @@
+# Meera Edits
+
+Meera Edits is an offline Windows desktop video editor that turns a folder of raw clips into polished export variants.
+
+It does these things:
+
+1. Reads all supported video files from an input folder.
+2. Sorts them by recorded metadata time, with file time as fallback.
+3. Differentiates portrait, landscape, and square videos.
+4. Uses minute-based final length and clip-length controls.
+5. Samples candidate segments and scores them for sharpness, exposure, contrast, motion, stability, and audio.
+6. Uses a bundled offline ONNX deep learning ensemble for visual recognizability, semantic clarity, focus confidence, and salience scoring.
+7. Builds recap hooks from the most interesting selected clips.
+8. Optionally pauses before render with a visual timeline editor for preview, In/Out trimming, clip removal, and a music-placement lane.
+9. Adds generated peaceful background music to recap, scenic, or quiet sections when auto music is enabled.
+10. Keeps long full-journey timelines stable with soft-fade assembly and fast concat when heavy transition graphs would be risky.
+11. Renders the selected footage into one chronological video with `ffmpeg`.
+
+## Development Requirements
+
+- Node.js 20 or newer for development
+- Bundled `ffmpeg` and `ffprobe` binaries in `bin\ffmpeg\`
+
+If `ffmpeg` is installed somewhere else, set:
+
+```powershell
+$env:FFMPEG_PATH="C:\path\to\ffmpeg.exe"
+$env:FFPROBE_PATH="C:\path\to\ffprobe.exe"
+```
+
+For a self-contained installer, keep the Windows binaries here before building:
+
+```text
+bin\ffmpeg\ffmpeg.exe
+bin\ffmpeg\ffprobe.exe
+```
+
+## Desktop App
+
+Install development dependencies:
+
+```powershell
+npm.cmd install
+```
+
+Run the desktop app:
+
+```powershell
+npm.cmd run desktop
+```
+
+Build the Windows installer:
+
+```powershell
+npm.cmd run dist
+```
+
+The installer will be created in `dist\`.
+
+## Installer Notes
+
+- Product name: `Meera Edits`
+- Manufacturer metadata: `Shubham (Founder)`
+- Free and open source (MIT). No installation key or activation is required.
+
+## Web UI
+
+```powershell
+npm.cmd start
+```
+
+Open:
+
+```text
+http://localhost:3000
+```
+
+## CLI
+
+```powershell
+npm.cmd run edit -- --input "C:\Users\HP\Videos\raw" --output "C:\Users\HP\Videos\final\meera-edits.mp4"
+```
+
+Portrait-first output:
+
+```powershell
+npm.cmd run edit -- --input "C:\Users\HP\Videos\raw" --output-mode portrait --output "C:\Users\HP\Videos\final\shorts.mp4"
+```
+
+Full journey output with minute controls:
+
+```powershell
+npm.cmd run edit -- --input "C:\Users\HP\Videos\raw" --duration-mode full --segment-minutes 0.2 --performance-mode balanced --output "C:\Users\HP\Videos\final\meera-edits.mp4"
+```
+
+Multiple export variants from one analysis pass:
+
+```powershell
+npm.cmd run edit -- --input "C:\Users\HP\Videos\raw" --output "C:\Users\HP\Videos\final\trip.mp4" --variants youtube,shorts,square
+```
+
+Dry run:
+
+```powershell
+npm.cmd run edit -- --input "C:\Users\HP\Videos\raw" --dry-run
+```
+
+With a config file:
+
+```powershell
+npm.cmd run edit -- --config examples\job.json
+```
+
+## Export Variants
+
+One run can export several formats at once with `--variants` (CLI) or the Variant Pack selector (desktop app). Footage is analyzed once, then each variant renders with its own framing and length rules:
+
+- `youtube`: full-length landscape 1920x1080 main video
+- `shorts`: portrait 1080x1920, capped at 60 seconds for Shorts/Reels
+- `square`: square 1080x1080 promo, capped at 60 seconds
+- `teaser`: ~45 second highlight montage favoring high-motion moments
+- `broll`: speech-free b-roll compilation of the most visual segments
+- `all`: everything above
+
+Outputs are named from the base `--output` path, e.g. `trip.youtube.mp4`, `trip.shorts.mp4`.
+
+## Useful Settings
+
+- `--duration-mode full`: full trip mode, no final-length cap for the main video
+- `--target-minutes 1.5`: target video length in minutes when using `--duration-mode target`
+- `--segment-minutes 0.2`: candidate scene length in minutes
+- `--performance-mode balanced`: `turbo`, `balanced`, or `quality`
+- `--min-score 0.52`: quality threshold from 0 to 1
+- `--output-mode auto`: chooses landscape, portrait, or square from the selected clips
+- `--fit-mode blur`: fills mixed-orientation videos with a blurred background
+- `--resolution 1920x1080`: output size when using `--output-mode manual`
+- `--music "C:\path\music.mp3"`: optional background music
+- `--auto-music true`: generate original peaceful music only where the timeline is quiet, scenic, or recap-like
+- `--gpu-mode auto`: use GPU encoder if available, otherwise CPU fallback
+- `--ai-analysis-mode shortlist`: use `off`, `shortlist`, or `all` for offline AI scoring depth against the bundled local ONNX ensemble (the depth also defaults from `--performance-mode`: `turbo`=off, `balanced`=shortlist, `quality`=all)
+- `--journey-coverage-mode on`: ensure the timeline includes every source video
+- `--journey-clip-seconds 1.5`: minimum reserved clip size for emergency coverage picks
+- `--snap-speech-max-segments 80`: cap costly speech-tail snapping on very large edits
+- `--flat`: scan only the selected folder
+- `--skip-audio-analysis`: faster visual-only scoring
+- `--overlay-style creator`: animated creator-style lower text, or `clean`
+
+## Built-In Offline Deep Learning
+
+The app includes a bundled ONNX ensemble. Users do not need to download or configure AI files after installation.
+
+```text
+models\builtin\models.json
+models\builtin\model.json
+models\builtin\mobilenetv2-10.onnx
+```
+
+The bundled backbone is `onnxmodelzoo/mobilenetv2-10`, licensed Apache-2.0. `models.json` defines four local scoring heads for recognizable subjects, semantic clarity, focus confidence, and visual salience. Each candidate segment is sampled at three evenly spaced frames in a single decode pass, scored locally by ONNX Runtime, and blended into the editor's timeline decisions (blend strength is tunable with `aiWeight`, 0-0.6). No cloud API is used.
+
+## Overnight Durability
+
+The pipeline is built to survive very large unattended runs (hundreds to thousands of clips):
+
+- Unreadable, corrupt, or truncated source files are logged and skipped at every stage; they never fail the export.
+- Transient file locks (cloud sync, antivirus) are retried automatically before a clip is given up on.
+- Every ffmpeg call has a watchdog timeout, so a hung process on a bad file is killed and skipped instead of stalling the whole night.
+- Rendered segments are checkpointed to a persistent resume cache as they finish. If the run is interrupted (crash, power loss, reboot), re-running the same job reuses every already-finished segment and continues from where it stopped.
+- Late-stage failures degrade instead of failing: transition assembly falls back to plain joins, and a music or overlay problem exports the video without that extra rather than losing the render.
+- In multi-variant exports, one failed variant is reported but the remaining variants still render.
+
+## Analysis Cache
+
+Visual, audio, and AI scores are cached per source file in the system temp folder (`meera-edits\analysis-cache`). Re-running an edit over the same footage — the normal workflow while tuning settings — skips already-scored segments and is close to instant. The cache keys on each file's modified time and size, so changed footage is automatically re-analyzed. Deleting the folder is always safe.
+
+## Logging
+
+Runtime logs are timestamped in `HH:MM:SS` format and include encoder selection, so you can see whether the render used GPU (`h264_nvenc`/`h264_qsv`/`h264_amf`) or CPU (`libx264`) on that machine.
+
+## Notes
+
+The packaged app is hardened for normal desktop use with disabled production devtools, CSP headers, and sandboxed renderer settings.
+
+## Speed Modes
+
+- `turbo`: fastest scan, fewer candidate probes, no audio pass, fastest render preset.
+- `balanced`: concurrent visual scan, built-in AI and audio only on the shortlist, avoids repeated scenes, good default quality.
+- `quality`: deeper scan, audio on all candidates, slower render preset and lower CRF.
+
+## Footage Quality
+
+The selector applies extra filters to avoid:
+
+- Repeated scenes across different clips (similarity clustering).
+- Garbage footage (very dark, very blurry, very unstable).
+- Poor voice presence (noise reduction + normalization during render).

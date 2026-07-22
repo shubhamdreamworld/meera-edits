@@ -1,0 +1,19 @@
+node_modules/
+.auto-video-editor/
+dist/
+output/
+outputs/
+*.log
+*.tmp
+
+# Local temp renders and scratch files
+.tmp-*
+.tmp-*/
+
+# Unrelated local projects
+insta-checker/
+
+# Local scratch scripts
+test_timeline_edit.js
+validate_timeline_editor.js
+CLAUDE_HANDOFF.md

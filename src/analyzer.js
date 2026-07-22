@@ -1,0 +1,788 @@
+﻿import path from 'node:path';
+import { runProcess } from './ffmpeg.js';
+import { scoreLocalAiCandidate } from './ai.js';
+import { openAnalysisCache, flushAnalysisCaches } from './cache.js';
+
+import { clamp, ensureNumber, mapLimit, mean, standardDeviation } from './utils.js';
+
+export const FRAME_WIDTH = 160;
+export const FRAME_HEIGHT = 90;
+export const FRAME_SIZE = FRAME_WIDTH * FRAME_HEIGHT;
+export const DEFAULT_AUDIO_SCORE = 0.55;
+export const HASH_SIZE = 8;
+export const HASH_FRAME_BYTES = HASH_SIZE * HASH_SIZE;
+
+function isFullDurationMode(config) {
+  return ['full', 'full_journey', 'all', 'auto'].includes(String(config.durationMode || 'full').toLowerCase());
+}
+
+export function hammingDistance64(a, b) {
+  let x = a ^ b;
+  let distance = 0;
+  while (x) {
+    distance += Number(x & 1n);
+    x >>= 1n;
+  }
+  return distance;
+}
+
+export function ahashFromGray8x8(buffer) {
+  if (!buffer || buffer.length < HASH_FRAME_BYTES) return null;
+  let sum = 0;
+  for (let index = 0; index < HASH_FRAME_BYTES; index += 1) sum += buffer[index];
+  const avg = sum / HASH_FRAME_BYTES;
+  let hash = 0n;
+  for (let index = 0; index < HASH_FRAME_BYTES; index += 1) {
+    if (buffer[index] > avg) hash |= (1n << BigInt(index));
+  }
+  return hash;
+}
+
+function assignSimilarityClusters(scoredCandidates, tools, config, onLog) {
+  if (config.diversityMode !== 'on') return;
+  const threshold = Math.max(0, Math.floor(ensureNumber(config.similarityThreshold, 4)));
+
+  const withHash = scoredCandidates.filter((c) => c.metrics?.visual?.hash !== null && c.metrics?.visual?.hash !== undefined);
+  if (withHash.length < 2) return;
+  onLog(`Similarity pass on ${withHash.length} candidate${withHash.length === 1 ? '' : 's'} (threshold=${threshold}).`);
+
+  const representatives = [];
+  for (const candidate of withHash) {
+    const hash = candidate.metrics.visual.hash;
+
+    let clusterId = null;
+    let minDist = Infinity;
+    for (const rep of representatives) {
+      const dist = hammingDistance64(hash, rep.hash);
+      if (dist <= threshold) {
+        clusterId = rep.clusterId;
+        minDist = dist;
+        break;
+      }
+    }
+
+    if (clusterId === null) {
+      clusterId = `c${representatives.length + 1}`;
+      representatives.push({ clusterId, hash });
+    }
+
+    candidate.similarityCluster = clusterId;
+  }
+}
+
+export function isGarbageCandidate(candidate, config) {
+  if (!config.rejectGarbage) return false;
+  const visual = candidate.metrics?.visual || null;
+  if (!visual) return false;
+
+  const brightness = ensureNumber(visual.brightness, 118);
+  const contrast = ensureNumber(visual.contrast, 32);
+  const sharpnessScore = ensureNumber(visual.sharpnessScore, 0);
+  const exposureScore = ensureNumber(visual.exposureScore, 0);
+  const contrastScore = ensureNumber(visual.contrastScore, 0);
+  const motionScore = ensureNumber(visual.motionScore, 0.5);
+  const stabilityScore = ensureNumber(visual.stabilityScore, 0);
+  const visualScore = ensureNumber(candidate.visualScore, ensureNumber(candidate.score, 0.5));
+  const audioScore = ensureNumber(candidate.audioScore, DEFAULT_AUDIO_SCORE);
+
+  const minSharpness = ensureNumber(config.minSharpnessScore, 0.22);
+  const minExposure = ensureNumber(config.minExposureScore, 0.25);
+  const minStability = ensureNumber(config.minStabilityScore, 0.30);
+
+  const blackFrame = brightness < 12 && contrast < 5;
+  const overexposedBlown = brightness > 235 && contrast < 8;
+  const washedOrDark = exposureScore < minExposure * 0.45 && contrastScore < 0.16;
+  const unusablyBlurred = sharpnessScore < minSharpness * 0.45 && contrastScore < 0.20;
+  const severeShake = stabilityScore < minStability * 0.45 && motionScore > 0.72;
+  const staticBlank = motionScore < 0.08 && sharpnessScore < 0.12 && contrastScore < 0.10;
+  if (blackFrame || overexposedBlown || washedOrDark || unusablyBlurred || severeShake || staticBlank) return true;
+
+  const weakSignals = [
+    sharpnessScore < minSharpness,
+    exposureScore < minExposure,
+    stabilityScore < minStability,
+    contrastScore < 0.14,
+    motionScore < 0.2
+  ].filter(Boolean).length;
+
+  const audio = candidate.metrics?.audio || null;
+  const maxVolume = audio?.maxVolume;
+  const audioClipped = Number.isFinite(maxVolume) && maxVolume > -0.5;
+  const audioSilent = audio && !audioClipped && Number.isFinite(audio.meanVolume) && audio.meanVolume < -55;
+
+  const hasUsefulSignal = visualScore >= 0.55 || audioScore >= 0.75 || motionScore >= 0.55;
+  if (weakSignals >= 3 && !hasUsefulSignal) return true;
+  if (audioSilent && weakSignals >= 2) return true;
+  if (audioClipped && weakSignals >= 2) return true;
+
+  return false;
+}
+
+export function frameStats(frame) {
+  let sum = 0;
+  let squared = 0;
+
+  for (let index = 0; index < frame.length; index += 1) {
+    const value = frame[index];
+    sum += value;
+    squared += value * value;
+  }
+
+  const brightness = sum / frame.length;
+  const variance = squared / frame.length - brightness * brightness;
+  const contrast = Math.sqrt(Math.max(0, variance));
+
+  let laplacian = 0;
+  let laplacianCount = 0;
+  for (let y = 1; y < FRAME_HEIGHT - 1; y += 2) {
+    for (let x = 1; x < FRAME_WIDTH - 1; x += 2) {
+      const offset = y * FRAME_WIDTH + x;
+      const value =
+        4 * frame[offset]
+        - frame[offset - 1]
+        - frame[offset + 1]
+        - frame[offset - FRAME_WIDTH]
+        - frame[offset + FRAME_WIDTH];
+      laplacian += Math.abs(value);
+      laplacianCount += 1;
+    }
+  }
+
+  return {
+    brightness,
+    contrast,
+    sharpness: laplacianCount ? laplacian / laplacianCount : 0
+  };
+}
+
+export function frameDelta(previous, current) {
+  if (!previous || !current) return 0;
+  let total = 0;
+  let count = 0;
+  for (let index = 0; index < current.length; index += 4) {
+    total += Math.abs(current[index] - previous[index]);
+    count += 1;
+  }
+  return count ? total / count : 0;
+}
+
+export function scoreVisualMetrics(metrics) {
+  const sharpness = mean(metrics.map((item) => item.sharpness));
+  const brightness = mean(metrics.map((item) => item.brightness));
+  const contrast = mean(metrics.map((item) => item.contrast));
+  const motions = metrics.map((item) => item.motion).filter((value) => Number.isFinite(value));
+  const motion = motions.length ? mean(motions) : 0;
+
+  const sharpnessScore = clamp((sharpness - 4) / 18);
+  const exposureScore = clamp(1 - Math.abs(brightness - 118) / 105);
+  const contrastScore = clamp((contrast - 16) / 42);
+  const motionScore = motion < 1.2
+    ? 0.25
+    : motion < 5
+      ? clamp(motion / 5)
+      : motion <= 34
+        ? 1
+        : clamp(1 - (motion - 34) / 55, 0.25, 1);
+
+  const motionSpread = standardDeviation(motions);
+  const stabilityScore = clamp(1 - Math.max(0, motionSpread - 16) / 40, 0.35, 1);
+
+  const score =
+    sharpnessScore * 0.32
+    + exposureScore * 0.22
+    + contrastScore * 0.16
+    + motionScore * 0.18
+    + stabilityScore * 0.12;
+
+  return {
+    score: clamp(score),
+    details: {
+      sharpness,
+      brightness,
+      contrast,
+      motion,
+      sharpnessScore,
+      exposureScore,
+      contrastScore,
+      motionScore,
+      stabilityScore
+    }
+  };
+}
+
+async function analyzeVisuals(candidate, tools, config) {
+  const sampleFps = ensureNumber(config.sampleFps, 2);
+  const result = await runProcess(tools.ffmpegPath, [
+    '-hide_banner',
+    '-v',
+    'error',
+    '-ss',
+    candidate.start.toFixed(3),
+    '-i',
+    candidate.filePath,
+    '-t',
+    candidate.duration.toFixed(3),
+    '-an',
+    '-vf',
+    `fps=${sampleFps},scale=${FRAME_WIDTH}:${FRAME_HEIGHT}:force_original_aspect_ratio=decrease,pad=${FRAME_WIDTH}:${FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,format=gray`,
+    '-f',
+    'rawvideo',
+    'pipe:1'
+  ], { collectStderr: true, timeoutMs: 600_000 });
+
+  const frameCount = Math.floor(result.stdout.length / FRAME_SIZE);
+  const metrics = [];
+  let previous = null;
+
+  for (let index = 0; index < frameCount; index += 1) {
+    const start = index * FRAME_SIZE;
+    const frame = result.stdout.subarray(start, start + FRAME_SIZE);
+    const stats = frameStats(frame);
+    stats.motion = previous ? frameDelta(previous, frame) : 0;
+    metrics.push(stats);
+    previous = frame;
+  }
+
+  if (!metrics.length) {
+    return {
+      score: 0,
+      details: {
+        reason: 'No video frames could be sampled',
+        hash: null
+      }
+    };
+  }
+
+  const middleIndex = Math.floor(frameCount / 2);
+  const middleFrame = result.stdout.subarray(middleIndex * FRAME_SIZE, (middleIndex + 1) * FRAME_SIZE);
+  const hash = computeHashFromFrame(middleFrame, FRAME_WIDTH, FRAME_HEIGHT);
+
+  const scored = scoreVisualMetrics(metrics);
+  scored.details.hash = hash;
+  return scored;
+}
+
+export function computeHashFromFrame(frameData, width, height) {
+  const blockWidth = width / HASH_SIZE;
+  const blockHeight = height / HASH_SIZE;
+  const pixels = new Uint8Array(HASH_FRAME_BYTES);
+  for (let y = 0; y < HASH_SIZE; y += 1) {
+    for (let x = 0; x < HASH_SIZE; x += 1) {
+      let sum = 0;
+      const startY = Math.floor(y * blockHeight);
+      const endY = Math.floor((y + 1) * blockHeight);
+      const startX = Math.floor(x * blockWidth);
+      const endX = Math.floor((x + 1) * blockWidth);
+      let count = 0;
+      for (let py = startY; py < endY; py += 1) {
+        for (let px = startX; px < endX; px += 1) {
+          sum += frameData[py * width + px];
+          count += 1;
+        }
+      }
+      pixels[y * HASH_SIZE + x] = count > 0 ? sum / count : 0;
+    }
+  }
+  return ahashFromGray8x8(pixels);
+}
+
+export function parseVolumeDetect(stderrText) {
+  const meanMatch = stderrText.match(/mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i);
+  const maxMatch = stderrText.match(/max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i);
+  return {
+    meanVolume: meanMatch ? Number(meanMatch[1]) : null,
+    maxVolume: maxMatch ? Number(maxMatch[1]) : null
+  };
+}
+
+export function scoreAudio({ meanVolume, maxVolume }) {
+  if (meanVolume === null) return DEFAULT_AUDIO_SCORE;
+  let score;
+  if (meanVolume < -46) score = 0.25;
+  else if (meanVolume < -34) score = 0.55;
+  else if (meanVolume < -9) score = 1;
+  else if (meanVolume < -4) score = 0.75;
+  else score = 0.45;
+
+  if (maxVolume !== null && maxVolume > -0.5) score -= 0.2;
+  return clamp(score);
+}
+
+async function analyzeAudio(candidate, tools) {
+  if (!candidate.hasAudio) {
+    return {
+      score: 0.55,
+      details: {
+        meanVolume: null,
+        maxVolume: null
+      }
+    };
+  }
+
+  try {
+    const result = await runProcess(tools.ffmpegPath, [
+      '-hide_banner',
+      '-nostats',
+      '-ss',
+      candidate.start.toFixed(3),
+      '-i',
+      candidate.filePath,
+      '-t',
+      candidate.duration.toFixed(3),
+      '-vn',
+      '-af',
+      'volumedetect',
+      '-f',
+      'null',
+      '-'
+    ], { collectStdout: false, collectStderr: true, timeoutMs: 600_000 });
+
+    const details = parseVolumeDetect(result.stderrText);
+    return {
+      score: scoreAudio(details),
+      details
+    };
+  } catch {
+    return {
+      score: DEFAULT_AUDIO_SCORE,
+      details: {
+        meanVolume: null,
+        maxVolume: null
+      }
+    };
+  }
+}
+
+function combineScores(visualScore, audioScore) {
+  return clamp(visualScore * 0.84 + audioScore * 0.16);
+}
+
+function calculateAttractiveScore(visualScore, audioScore, segment) {
+  const baseScore = combineScores(visualScore, audioScore);
+  
+  // Boost for motion (dynamic content looks more interesting)
+  const motionBoost = segment.motionScore && segment.motionScore > 0.6 ? 1.08 : 1;
+  
+  // Boost for contrast (more visually striking)
+  const contrastBoost = segment.contrastScore && segment.contrastScore > 0.65 ? 1.05 : 1;
+  
+  // Boost for audio presence (keeps viewer engaged)
+  const audioBoost = audioScore > 0.65 ? 1.06 : 1;
+  
+  return clamp(baseScore * motionBoost * contrastBoost * audioBoost);
+}
+
+function createCandidates(video, sourceIndex, config) {
+  const segmentSeconds = ensureNumber(config.segmentSeconds, 6);
+  const minSegmentSeconds = ensureNumber(config.minSegmentSeconds, 2);
+  const trimHeadSeconds = ensureNumber(config.trimHeadSeconds, 0.75);
+  const trimTailSeconds = ensureNumber(config.trimTailSeconds, 0.75);
+  const baseMax = Math.max(1, Math.floor(ensureNumber(config.maxCandidatesPerVideo, 80)));
+  const fullJourney = isFullDurationMode(config);
+  const durationFactor = fullJourney ? 1 : video.duration > 1800 ? 0.35 : video.duration > 900 ? 0.55 : 1;
+
+  const segmentLength = Math.min(segmentSeconds, video.duration);
+  const canTrim = video.duration > segmentLength + trimHeadSeconds + trimTailSeconds + minSegmentSeconds;
+  const firstStart = canTrim ? trimHeadSeconds : 0;
+  const lastEnd = canTrim ? video.duration - trimTailSeconds : video.duration;
+  const usableDuration = Math.max(0, lastEnd - firstStart);
+
+  if (usableDuration < minSegmentSeconds) {
+    return [];
+  }
+
+  const estimatedCount = Math.max(1, Math.ceil(usableDuration / segmentSeconds));
+  const fullJourneyCap = Math.max(baseMax, Math.floor(ensureNumber(config.fullTripMaxCandidatesPerVideo, baseMax)));
+  const maxCandidates = fullJourney
+    ? Math.min(estimatedCount, fullJourneyCap)
+    : Math.max(10, Math.floor(baseMax * durationFactor));
+  const stride = estimatedCount > maxCandidates
+    ? Math.max(segmentSeconds, (usableDuration - segmentLength) / Math.max(1, maxCandidates - 1))
+    : segmentSeconds;
+
+  const candidates = [];
+  for (let start = firstStart; start < lastEnd - 0.1 && candidates.length < maxCandidates; start += stride) {
+    const duration = Math.min(segmentLength, lastEnd - start);
+    if (duration >= minSegmentSeconds) {
+      candidates.push({
+        id: `${sourceIndex}:${start.toFixed(2)}`,
+        sourceIndex,
+        filePath: video.filePath,
+        sourceName: video.name,
+        width: video.width,
+        height: video.height,
+        orientation: video.orientation,
+        sourceDuration: video.duration,
+        start,
+        duration,
+        createdAt: video.createdAt,
+        hasAudio: video.hasAudio
+      });
+    }
+  }
+
+  return candidates;
+}
+
+function overlapsExisting(candidate, selected, config) {
+  const gap = ensureNumber(config.minGapBetweenSegments, 1.5);
+  return selected.some((item) => {
+    if (item.filePath !== candidate.filePath) return false;
+    const candidateStart = candidate.start - gap;
+    const candidateEnd = candidate.start + candidate.duration + gap;
+    const itemStart = item.start;
+    const itemEnd = item.start + item.duration;
+    return candidateStart < itemEnd && candidateEnd > itemStart;
+  });
+}
+
+function rankForCoverage(candidate) {
+  const motion = ensureNumber(candidate.metrics?.visual?.motionScore, 0.5);
+  const stability = ensureNumber(candidate.metrics?.visual?.stabilityScore, 0.5);
+  return candidate.score * 0.78 + motion * 0.16 + stability * 0.06;
+}
+
+function buildJourneyCoverage(scoredCandidates, config, allowBelowThreshold) {
+  if (config.journeyCoverageMode === 'off') return [];
+
+  const minScore = ensureNumber(config.minScore, 0.52);
+  const allBySource = new Map();
+  for (const candidate of scoredCandidates) {
+    const key = candidate.filePath || candidate.sourceName || String(candidate.sourceIndex);
+    const previous = allBySource.get(key);
+    if (!previous || rankForCoverage(candidate) > rankForCoverage(previous)) {
+      allBySource.set(key, candidate);
+    }
+  }
+
+  const usable = [...scoredCandidates]
+    .filter((candidate) => allowBelowThreshold || candidate.score >= minScore)
+    .filter((candidate) => !isGarbageCandidate(candidate, config));
+
+  const fallback = usable.length
+    ? usable
+    : [...scoredCandidates]
+      .filter((candidate) => allowBelowThreshold || candidate.score >= minScore);
+
+  if (!fallback.length) return [];
+
+  const bySource = new Map();
+  for (const candidate of fallback.sort((a, b) => rankForCoverage(b) - rankForCoverage(a))) {
+    const key = candidate.filePath || candidate.sourceName || String(candidate.sourceIndex);
+    if (!bySource.has(key)) bySource.set(key, candidate);
+  }
+
+  for (const [key, candidate] of allBySource.entries()) {
+    if (!bySource.has(key)) bySource.set(key, candidate);
+  }
+
+  return [...bySource.values()].sort((a, b) => {
+    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+    if (a.sourceIndex !== b.sourceIndex) return a.sourceIndex - b.sourceIndex;
+    return a.start - b.start;
+  });
+}
+
+function pickSegments(scoredCandidates, config, allowBelowThreshold = false) {
+  if (isFullDurationMode(config)) {
+    return pickFullJourneySegments(scoredCandidates, config, allowBelowThreshold);
+  }
+
+  let targetDuration = ensureNumber(config.targetDuration, 90);
+  const minScore = ensureNumber(config.minScore, 0.52);
+  const minSegmentSeconds = ensureNumber(config.minSegmentSeconds, 2);
+  const journeyMinClipSeconds = Math.max(0.75, ensureNumber(config.journeyCoverageClipSeconds, 1.5));
+  const maxSegmentsPerVideo = Math.max(1, Math.floor(ensureNumber(config.maxSegmentsPerVideo, 12)));
+  const maxSimilarSegments = Math.max(1, Math.floor(ensureNumber(config.maxSimilarSegments, 2)));
+  const sourceCounts = new Map();
+  const clusterCounts = new Map();
+  const selected = [];
+  let totalDuration = 0;
+
+  const sorted = [...scoredCandidates]
+    .filter((candidate) => allowBelowThreshold || candidate.score >= minScore)
+    .filter((candidate) => !isGarbageCandidate(candidate, config))
+    .sort((a, b) => b.score - a.score);
+
+  const coverage = buildJourneyCoverage(scoredCandidates, config, allowBelowThreshold);
+  if (coverage.length && config.extendTargetForJourneyCoverage !== false) {
+    const requiredDuration = coverage.length * journeyMinClipSeconds;
+    if (requiredDuration > targetDuration) targetDuration = requiredDuration;
+  }
+
+  for (const candidate of coverage) {
+    if (overlapsExisting(candidate, selected, config)) continue;
+
+    const currentCount = sourceCounts.get(candidate.filePath) || 0;
+    if (currentCount >= maxSegmentsPerVideo) continue;
+
+    const remaining = targetDuration - totalDuration;
+    if (remaining < 0.5) break;
+
+    const duration = Math.min(candidate.duration, Math.max(0.75, Math.min(journeyMinClipSeconds, remaining)));
+    selected.push({ ...candidate, duration, isJourneyCoverage: true });
+    sourceCounts.set(candidate.filePath, currentCount + 1);
+    totalDuration += duration;
+  }
+
+  for (const candidate of sorted) {
+    if (totalDuration >= targetDuration - 0.25) break;
+    if (overlapsExisting(candidate, selected, config)) continue;
+
+    const currentCount = sourceCounts.get(candidate.filePath) || 0;
+    if (currentCount >= maxSegmentsPerVideo) continue;
+
+    const clusterId = candidate.similarityCluster || candidate.id;
+    const clusterCount = clusterCounts.get(clusterId) || 0;
+    if (clusterCount >= maxSimilarSegments) continue;
+
+    const remaining = targetDuration - totalDuration;
+    let duration = candidate.duration;
+    if (duration > remaining) {
+      if (remaining < minSegmentSeconds) break;
+      duration = remaining;
+    }
+
+    selected.push({ ...candidate, duration });
+    sourceCounts.set(candidate.filePath, currentCount + 1);
+    clusterCounts.set(clusterId, clusterCount + 1);
+    totalDuration += duration;
+  }
+
+  return selected.sort((a, b) => {
+    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+    if (a.sourceIndex !== b.sourceIndex) return a.sourceIndex - b.sourceIndex;
+    return a.start - b.start;
+  });
+}
+
+function pickFullJourneySegments(scoredCandidates, config, allowBelowThreshold = false) {
+  const configuredMinScore = ensureNumber(config.minScore, 0.52);
+  const fullMinScore = ensureNumber(config.fullTripMinScore, 0.36);
+  const minScore = allowBelowThreshold ? -1 : Math.min(configuredMinScore, fullMinScore);
+  const maxSimilarSegments = Math.max(1, Math.floor(ensureNumber(config.maxSimilarSegments, 2)));
+  const fullRepeatLimit = Math.max(maxSimilarSegments + 1, Math.floor(ensureNumber(config.fullTripMaxSimilarSegments, maxSimilarSegments * 3)));
+  const diversityOn = config.diversityMode === 'on';
+  const sourceSeen = new Set();
+  const clusterCounts = new Map();
+  const selected = [];
+
+  const sorted = [...scoredCandidates]
+    .filter((candidate) => allowBelowThreshold || candidate.score >= minScore)
+    .filter((candidate) => !isGarbageCandidate(candidate, config))
+    .sort((a, b) => {
+      if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+      if (a.sourceIndex !== b.sourceIndex) return a.sourceIndex - b.sourceIndex;
+      return a.start - b.start;
+    });
+
+  for (const candidate of sorted) {
+    const sourceKey = candidate.filePath || candidate.sourceName || String(candidate.sourceIndex);
+    const clusterId = candidate.similarityCluster;
+    if (diversityOn && clusterId) {
+      const clusterCount = clusterCounts.get(clusterId) || 0;
+      const sourceNeedsCoverage = !sourceSeen.has(sourceKey);
+      const strongClip = candidate.score >= Math.max(0.68, minScore + 0.22);
+      if (clusterCount >= fullRepeatLimit && !sourceNeedsCoverage && !strongClip) {
+        continue;
+      }
+      clusterCounts.set(clusterId, clusterCount + 1);
+    }
+
+    selected.push({ ...candidate, isFullJourney: true });
+    sourceSeen.add(sourceKey);
+  }
+
+  if (selected.length) return selected;
+
+  return [...scoredCandidates]
+    .filter((candidate) => allowBelowThreshold || candidate.score >= minScore)
+    .sort((a, b) => b.score - a.score)
+    .map((candidate) => ({ ...candidate, isFullJourney: true }));
+}
+
+export async function scoreAndSelectSegments(videos, tools, config, onLog = () => {}) {
+  const candidates = await scoreCandidates(videos, tools, config, onLog);
+  const selected = selectSegmentsFromCandidates(candidates, config, onLog);
+  return { candidates, selected };
+}
+
+function candidateCacheKey(prefix, candidate, extra = '') {
+  return `${prefix}:${candidate.start.toFixed(2)}:${candidate.duration.toFixed(2)}${extra ? `:${extra}` : ''}`;
+}
+
+// The perceptual hash is a BigInt, which JSON cannot represent directly.
+function serializeVisual(visual) {
+  const hash = visual.details?.hash;
+  return { ...visual, details: { ...visual.details, hash: typeof hash === 'bigint' ? hash.toString() : null } };
+}
+
+function reviveVisual(cached) {
+  const hash = cached.details?.hash;
+  return { ...cached, details: { ...cached.details, hash: typeof hash === 'string' ? BigInt(hash) : null } };
+}
+
+export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
+  const candidates = videos.flatMap((video, sourceIndex) => createCandidates(video, sourceIndex, config));
+  const concurrency = Math.max(1, Math.floor(ensureNumber(config.analysisConcurrency, 3)));
+
+  onLog(`Created ${candidates.length} candidate segment${candidates.length === 1 ? '' : 's'} from ${videos.length} video${videos.length === 1 ? '' : 's'}.`);
+  onLog(`Scoring with ${concurrency} worker${concurrency === 1 ? '' : 's'} in ${config.performanceMode || 'balanced'} mode.`);
+
+  const caches = new Map();
+  for (const video of videos) {
+    caches.set(video.filePath, await openAnalysisCache(video.filePath));
+  }
+  const sampleFps = ensureNumber(config.sampleFps, 2);
+  let visualCacheHits = 0;
+
+  const scoredCandidates = await mapLimit(candidates, concurrency, async (candidate, index) => {
+    const cache = caches.get(candidate.filePath);
+    const visualKey = candidateCacheKey('v', candidate, String(sampleFps));
+
+    try {
+      let visual;
+      const cached = cache?.get(visualKey);
+      if (cached) {
+        visual = reviveVisual(cached);
+        visualCacheHits += 1;
+      } else {
+        onLog(`Visual pass ${index + 1}/${candidates.length}: ${path.basename(candidate.filePath)} at ${candidate.start.toFixed(1)}s`);
+        visual = await analyzeVisuals(candidate, tools, config);
+        cache?.set(visualKey, serializeVisual(visual));
+      }
+
+      return {
+        ...candidate,
+        score: combineScores(visual.score, DEFAULT_AUDIO_SCORE),
+        visualScore: visual.score,
+        audioScore: DEFAULT_AUDIO_SCORE,
+        metrics: {
+          visual: visual.details,
+          audio: null
+        }
+      };
+    } catch (error) {
+      return {
+        ...candidate,
+        score: 0,
+        visualScore: 0,
+        audioScore: DEFAULT_AUDIO_SCORE,
+        metrics: {
+          error: error.message
+        }
+      };
+    }
+  });
+
+  if (visualCacheHits) {
+    onLog(`Analysis cache: reused ${visualCacheHits}/${candidates.length} visual results from previous runs.`);
+  }
+
+  const fullJourney = isFullDurationMode(config);
+  const targetDuration = ensureNumber(config.targetDuration, 90);
+  const segmentSeconds = Math.max(1, ensureNumber(config.segmentSeconds, 6));
+  const baseShortlistSize = Math.min(
+    scoredCandidates.length,
+    fullJourney
+      ? Math.max(48, Math.ceil(scoredCandidates.length * 0.25))
+      : Math.max(18, Math.ceil((targetDuration / segmentSeconds) * 4))
+  );
+
+  const audioMode = config.skipAudioAnalysis ? 'off' : config.audioAnalysisMode || 'shortlist';
+  if (audioMode !== 'off') {
+    const shortlistSize = audioMode === 'all' ? scoredCandidates.length : baseShortlistSize;
+
+    const audioCandidates = [...scoredCandidates]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, shortlistSize);
+    const audioIds = new Map(audioCandidates.map((candidate, index) => [candidate.id, index]));
+
+    onLog(`Audio pass on ${audioCandidates.length} candidate${audioCandidates.length === 1 ? '' : 's'}.`);
+    const audioResults = await mapLimit(audioCandidates, concurrency, async (candidate, index) => {
+      const cache = caches.get(candidate.filePath);
+      const audioKey = candidateCacheKey('a', candidate);
+      const cached = cache?.get(audioKey);
+      if (cached) return cached;
+      onLog(`Audio pass ${index + 1}/${audioCandidates.length}: ${path.basename(candidate.filePath)} at ${candidate.start.toFixed(1)}s`);
+      const result = await analyzeAudio(candidate, tools);
+      cache?.set(audioKey, result);
+      return result;
+    });
+
+    for (const candidate of scoredCandidates) {
+      const audioIndex = audioIds.get(candidate.id);
+      if (audioIndex === undefined) continue;
+      const audio = audioResults[audioIndex];
+      candidate.audioScore = audio.score;
+      candidate.metrics.audio = audio.details;
+      candidate.score = combineScores(candidate.visualScore, candidate.audioScore);
+    }
+  }
+
+  await assignSimilarityClusters(scoredCandidates, tools, config, onLog);
+
+   for (const candidate of scoredCandidates) {
+     if (candidate.visualScore > 0 && candidate.audioScore > 0) {
+       const attractiveScore = calculateAttractiveScore(
+         candidate.visualScore,
+         candidate.audioScore,
+         candidate.metrics?.visual || {}
+       );
+       candidate.score = attractiveScore;
+     }
+   }
+
+  const aiMode = config.aiAnalysisMode || 'off';
+  if (aiMode !== 'off') {
+    let aiCount = aiMode === 'all' ? scoredCandidates.length : baseShortlistSize;
+    const aiCap = Math.floor(ensureNumber(config.aiMaxCandidates, 0));
+    if (aiCap > 0) aiCount = Math.min(aiCount, aiCap);
+    const aiCandidates = [...scoredCandidates].sort((a, b) => b.score - a.score).slice(0, aiCount);
+    const aiIds = new Map(aiCandidates.map((candidate, index) => [candidate.id, index]));
+    onLog(`Local AI pass (MobileNetV2) on ${aiCandidates.length} candidate${aiCandidates.length === 1 ? '' : 's'}.`);
+    const aiResults = await mapLimit(aiCandidates, Math.min(concurrency, 3), async (candidate, index) => {
+      const cache = caches.get(candidate.filePath);
+      const aiKey = candidateCacheKey('ai3', candidate);
+      const cached = cache?.get(aiKey);
+      if (cached) return cached;
+      onLog(`AI pass ${index + 1}/${aiCandidates.length}: ${path.basename(candidate.filePath)} at ${candidate.start.toFixed(1)}s`);
+      try {
+        const result = await scoreLocalAiCandidate(candidate, tools);
+        cache?.set(aiKey, result);
+        return result;
+      } catch (error) {
+        return { score: null, error: error.message };
+      }
+    });
+
+    const aiWeight = clamp(ensureNumber(config.aiWeight, 0.2), 0, 0.6);
+    for (const candidate of scoredCandidates) {
+      const aiIndex = aiIds.get(candidate.id);
+      if (aiIndex === undefined) continue;
+      const ai = aiResults[aiIndex];
+      candidate.metrics.ai = ai;
+      if (Number.isFinite(ai.score)) {
+        candidate.aiScore = ai.score;
+        candidate.score = clamp(candidate.score * (1 - aiWeight) + ai.score * aiWeight);
+      }
+    }
+  }
+
+  await flushAnalysisCaches();
+  return scoredCandidates;
+}
+
+export function selectSegmentsFromCandidates(scoredCandidates, config, onLog = () => {}) {
+  let selected = pickSegments(scoredCandidates, config);
+  if (!selected.length && scoredCandidates.length) {
+    onLog('No segments passed the quality threshold; using the best available footage instead.');
+    selected = pickSegments(scoredCandidates, config, true);
+  }
+  if (selected.length && config.journeyCoverageMode !== 'off') {
+    const totalSources = new Set(scoredCandidates.map((candidate) => candidate.filePath)).size;
+    const selectedSources = new Set(selected.map((candidate) => candidate.filePath)).size;
+    onLog(`Journey coverage summary: ${selectedSources}/${totalSources} source videos represented.`);
+  }
+  return selected;
+}

@@ -1,0 +1,1332 @@
+import path from 'node:path';
+import { checkTools, resolveFfmpegPath, resolveFfprobePath } from './ffmpeg.js';
+import { discoverVideos } from './metadata.js';
+import { renderTimeline } from './render.js';
+import { scoreCandidates, selectSegmentsFromCandidates } from './analyzer.js';
+import { runProcess } from './ffmpeg.js';
+import { ensureNumber, formatSeconds, orientationResolution, resolutionToString, toAbsolutePath } from './utils.js';
+
+export const DEFAULT_CONFIG = {
+  recursive: true,
+  durationMode: 'full',
+  targetDuration: 90,
+  segmentSeconds: 12,
+  minSegmentSeconds: 2,
+  minScore: 0.38,
+  fullTripMinScore: 0.36,
+  fullTripMaxCandidatesPerVideo: 600,
+  sampleFps: 1,
+  trimHeadSeconds: 0.75,
+  trimTailSeconds: 0.75,
+  maxCandidatesPerVideo: 32,
+  maxSegmentsPerVideo: 12,
+  minGapBetweenSegments: 1.5,
+  performanceMode: 'balanced',
+  analysisConcurrency: 3,
+  renderConcurrency: 2,
+  audioAnalysisMode: 'shortlist',
+  diversityMode: 'on',
+  similarityThreshold: 4,
+  maxSimilarSegments: 1,
+  fullTripMaxSimilarSegments: 4,
+  rejectGarbage: true,
+  aiWeight: 0.2,
+  aiMaxCandidates: 0,
+  minSharpnessScore: 0.22,
+  minExposureScore: 0.25,
+  minStabilityScore: 0.30,
+  voiceEnhance: true,
+  audioMastering: true,
+  snapToSpeech: true,
+  maxSpeechTailExtendSeconds: 12,
+  silenceNoiseDb: -30,
+  silenceMinDuration: 0.35,
+  snapSpeechMaxSegments: 22,
+  recapEnabled: true,
+  recapSeconds: 25,
+  recapClipSeconds: 1,
+  recapMaxClipsPerSource: 2,
+  journeyCoverageMode: 'on',
+  journeyCoverageClipSeconds: 1.5,
+  extendTargetForJourneyCoverage: true,
+  overlayText: '',
+  overlayEverySeconds: 60,
+  overlayDurationSeconds: 4,
+  overlayStyle: 'creator',
+  transitionEnabled: true,
+  transitionSeconds: 0.45,
+  transitionBatchSize: 8,
+  fastJourneyTransitions: false,
+  transitionStyle: 'fade',
+
+  resolution: '1920x1080',
+  outputMode: 'auto',
+  fitMode: 'blur',
+  landscapeResolution: '1920x1080',
+  portraitResolution: '1080x1920',
+  squareResolution: '1080x1080',
+  fps: 30,
+  crf: 20,
+  preset: 'veryfast',
+  keepTemp: false,
+  dryRun: false,
+  skipAudioAnalysis: false,
+  gpuMode: 'auto',
+  autoMusic: false,
+  autoMusicStyle: 'ambient',
+  autoMusicPadSeconds: 1.2,
+  timelineEdit: false,
+
+};
+
+function isFullDurationMode(config = {}) {
+  return ['full', 'full_journey', 'all', 'auto'].includes(String(config.durationMode || DEFAULT_CONFIG.durationMode).toLowerCase());
+}
+
+function emitProgress(onProgress, event) {
+  if (!onProgress) return;
+  const total = Math.max(1, Number(event.total || 1));
+  const current = Math.max(0, Math.min(total, Number(event.current || 0)));
+  onProgress({
+    ...event,
+    total,
+    current,
+    percent: Math.round((current / total) * 100),
+    status: event.status || (current >= total ? 'done' : 'running')
+  });
+}
+
+export function normalizeConfig(rawConfig = {}) {
+  const config = {
+    ...DEFAULT_CONFIG,
+    ...rawConfig
+  };
+
+  if (!config.input) {
+    throw new Error('Missing input path. Pass --input or set "input" in the job config.');
+  }
+
+  config.input = toAbsolutePath(config.input);
+  config.output = toAbsolutePath(config.output || path.join(process.cwd(), 'output', 'meera-edits.mp4'));
+  if (config.music) config.music = toAbsolutePath(config.music);
+
+  const allowedOutputModes = new Set(['auto', 'landscape', 'portrait', 'square', 'manual']);
+  if (!allowedOutputModes.has(config.outputMode)) config.outputMode = DEFAULT_CONFIG.outputMode;
+
+  const allowedFitModes = new Set(['blur', 'pad', 'smart']);
+  if (!allowedFitModes.has(config.fitMode)) config.fitMode = DEFAULT_CONFIG.fitMode;
+
+  const allowedGpuModes = new Set(['auto', 'on', 'off']);
+  if (!allowedGpuModes.has(config.gpuMode)) config.gpuMode = DEFAULT_CONFIG.gpuMode;
+
+  const allowedDurationModes = new Set(['full', 'target']);
+  if (rawConfig.durationMode === undefined && rawConfig.targetMinutes !== undefined) config.durationMode = 'target';
+  if (!allowedDurationModes.has(config.durationMode)) config.durationMode = DEFAULT_CONFIG.durationMode;
+
+  if (rawConfig.targetMinutes !== undefined && rawConfig.targetDuration === undefined) {
+    config.targetDuration = Number(rawConfig.targetMinutes) * 60;
+  }
+
+  if (rawConfig.segmentMinutes !== undefined && rawConfig.segmentSeconds === undefined) {
+    config.segmentSeconds = Number(rawConfig.segmentMinutes) * 60;
+  }
+
+  const allowedPerformanceModes = new Set(['turbo', 'balanced', 'quality']);
+  if (!allowedPerformanceModes.has(config.performanceMode)) config.performanceMode = DEFAULT_CONFIG.performanceMode;
+
+  const performanceDefaults = {
+    turbo: {
+      sampleFps: 0.5,
+      maxCandidatesPerVideo: 14,
+      fullTripMaxCandidatesPerVideo: 300,
+      analysisConcurrency: 5,
+      renderConcurrency: 4,
+      audioAnalysisMode: 'off',
+      aiAnalysisMode: 'off',
+      snapSpeechMaxSegments: 10,
+      crf: 22,
+      preset: 'ultrafast'
+    },
+    balanced: {
+      sampleFps: 0.5,
+      maxCandidatesPerVideo: 24,
+      fullTripMaxCandidatesPerVideo: 600,
+      analysisConcurrency: 4,
+      renderConcurrency: 3,
+      audioAnalysisMode: 'shortlist',
+      aiAnalysisMode: 'shortlist',
+      snapSpeechMaxSegments: 20,
+      crf: 20,
+      preset: 'veryfast'
+    },
+    quality: {
+      sampleFps: 1,
+      maxCandidatesPerVideo: 56,
+      fullTripMaxCandidatesPerVideo: 1200,
+      analysisConcurrency: 3,
+      renderConcurrency: 2,
+      audioAnalysisMode: 'all',
+      aiAnalysisMode: 'all',
+      snapSpeechMaxSegments: 28,
+      crf: 18,
+      preset: 'medium'
+    }
+  }[config.performanceMode];
+
+  for (const [key, value] of Object.entries(performanceDefaults)) {
+    if (rawConfig[key] === undefined) config[key] = value;
+  }
+
+  if (isFullDurationMode(config)) {
+    if (rawConfig.minScore === undefined) config.minScore = DEFAULT_CONFIG.minScore;
+    if (rawConfig.segmentSeconds === undefined && rawConfig.segmentMinutes === undefined) {
+      config.segmentSeconds = DEFAULT_CONFIG.segmentSeconds;
+    }
+    if (rawConfig.snapSpeechMaxSegments === undefined) {
+      config.snapSpeechMaxSegments = config.performanceMode === 'turbo' ? 40 : config.performanceMode === 'quality' ? 120 : 80;
+    }
+    if (rawConfig.transitionBatchSize === undefined) {
+      config.transitionBatchSize = config.performanceMode === 'quality' ? 12 : 16;
+    }
+  }
+
+  const allowedAudioModes = new Set(['off', 'shortlist', 'all']);
+  if (!allowedAudioModes.has(config.audioAnalysisMode)) config.audioAnalysisMode = performanceDefaults.audioAnalysisMode;
+
+  if (rawConfig.aiAnalysisMode === undefined) config.aiAnalysisMode = performanceDefaults.aiAnalysisMode;
+
+  const allowedDiversityModes = new Set(['on', 'off']);
+  if (!allowedDiversityModes.has(config.diversityMode)) config.diversityMode = DEFAULT_CONFIG.diversityMode;
+
+  for (const key of [
+    'targetDuration',
+    'segmentSeconds',
+    'minSegmentSeconds',
+    'minScore',
+    'fullTripMinScore',
+    'fullTripMaxCandidatesPerVideo',
+    'sampleFps',
+    'trimHeadSeconds',
+    'trimTailSeconds',
+    'maxCandidatesPerVideo',
+    'maxSegmentsPerVideo',
+    'minGapBetweenSegments',
+    'analysisConcurrency',
+    'renderConcurrency',
+    'similarityThreshold',
+    'maxSimilarSegments',
+    'fullTripMaxSimilarSegments',
+    'aiMaxCandidates',
+    'aiWeight',
+    'minSharpnessScore',
+    'minExposureScore',
+    'minStabilityScore',
+    'maxSpeechTailExtendSeconds',
+    'silenceNoiseDb',
+    'silenceMinDuration',
+    'snapSpeechMaxSegments',
+    'recapSeconds',
+    'recapClipSeconds',
+    'recapMaxClipsPerSource',
+    'journeyCoverageClipSeconds',
+    'autoMusicPadSeconds',
+    'overlayEverySeconds',
+    'overlayDurationSeconds',
+    'transitionSeconds',
+    'transitionBatchSize',
+    'fps',
+    'crf'
+  ]) {
+    config[key] = ensureNumber(config[key], DEFAULT_CONFIG[key]);
+  }
+
+  config.segmentSeconds = Math.max(0.5, config.segmentSeconds);
+  config.minSegmentSeconds = Math.max(0.3, config.minSegmentSeconds);
+  config.targetDuration = Math.max(5, config.targetDuration);
+  config.fps = Math.max(1, Math.min(120, config.fps));
+  config.crf = Math.max(0, Math.min(51, config.crf));
+  config.minScore = Math.max(0, Math.min(1, config.minScore));
+  config.sampleFps = Math.max(0.1, Math.min(10, config.sampleFps));
+  config.maxCandidatesPerVideo = Math.max(1, config.maxCandidatesPerVideo);
+  config.maxSegmentsPerVideo = Math.max(1, config.maxSegmentsPerVideo);
+  config.analysisConcurrency = Math.max(1, Math.min(16, config.analysisConcurrency));
+  config.renderConcurrency = Math.max(1, Math.min(16, config.renderConcurrency));
+
+  config.recursive = config.recursive !== false && config.recursive !== 'false';
+  config.keepTemp = config.keepTemp === true || config.keepTemp === 'true';
+  config.dryRun = config.dryRun === true || config.dryRun === 'true';
+  config.skipAudioAnalysis = config.skipAudioAnalysis === true || config.skipAudioAnalysis === 'true';
+  config.rejectGarbage = config.rejectGarbage !== false && config.rejectGarbage !== 'false';
+  config.voiceEnhance = config.voiceEnhance !== false && config.voiceEnhance !== 'false';
+  config.audioMastering = config.audioMastering !== false && config.audioMastering !== 'false';
+  config.autoMusic = config.autoMusic === true || config.autoMusic === 'true';
+  config.timelineEdit = config.timelineEdit === true || config.timelineEdit === 'true';
+  config.snapToSpeech = config.snapToSpeech !== false && config.snapToSpeech !== 'false';
+  config.recapEnabled = config.recapEnabled === true || config.recapEnabled === 'true';
+  if (typeof config.overlayText !== 'string') config.overlayText = String(config.overlayText || '');
+  if (!new Set(['clean', 'creator']).has(String(config.overlayStyle))) config.overlayStyle = DEFAULT_CONFIG.overlayStyle;
+  config.transitionEnabled = config.transitionEnabled !== false && config.transitionEnabled !== 'false';
+  config.fastJourneyTransitions = config.fastJourneyTransitions !== false && config.fastJourneyTransitions !== 'false';
+  if (!new Set(['fade', 'fadeblack', 'fadewhite', 'wipeleft', 'smoothleft']).has(String(config.transitionStyle))) {
+    config.transitionStyle = DEFAULT_CONFIG.transitionStyle;
+  }
+  config.extendTargetForJourneyCoverage = config.extendTargetForJourneyCoverage !== false && config.extendTargetForJourneyCoverage !== 'false';
+  if (!new Set(['on', 'off']).has(String(config.journeyCoverageMode))) config.journeyCoverageMode = DEFAULT_CONFIG.journeyCoverageMode;
+
+  return config;
+}
+
+function applyAccelerationConfig(config, tools, onLog) {
+  const mode = String(config.gpuMode || 'auto').toLowerCase();
+  const acceleration = tools.acceleration || {
+    available: false,
+    encoder: 'libx264',
+    label: 'CPU libx264'
+  };
+  const next = { ...config };
+
+  if (mode === 'off') {
+    next.videoEncoder = 'libx264';
+    next.gpuActive = false;
+    next.gpuLabel = 'CPU libx264';
+    onLog('GPU acceleration disabled; using CPU libx264 encoding.');
+    return next;
+  }
+
+  if (acceleration.available) {
+    next.videoEncoder = acceleration.encoder;
+    next.gpuActive = true;
+    next.gpuLabel = acceleration.label;
+    onLog(`GPU acceleration enabled: ${acceleration.label} (${acceleration.encoder}).`);
+    return next;
+  }
+
+  next.videoEncoder = 'libx264';
+  next.gpuActive = false;
+  next.gpuLabel = 'CPU libx264';
+  if (mode === 'on') {
+    onLog('GPU acceleration requested but no supported FFmpeg GPU encoder was found; falling back to CPU.');
+  } else {
+    onLog('No supported GPU encoder detected; using CPU libx264.');
+  }
+  return next;
+}
+
+function formatLogTime(date = new Date()) {
+  const value = date instanceof Date ? date : new Date(date);
+  const hh = String(value.getHours()).padStart(2, '0');
+  const mm = String(value.getMinutes()).padStart(2, '0');
+  const ss = String(value.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function withTimestampedCallbacks(callbacks = {}) {
+  const onLogRaw = callbacks.onLog || (() => {});
+  const onProgress = callbacks.onProgress || null;
+  return {
+    ...callbacks,
+    onProgress,
+    onLog: (message) => {
+      const line = String(message || '');
+      if (/^\[\d{2}:\d{2}:\d{2}\]\s/.test(line)) {
+        onLogRaw(line);
+        return;
+      }
+      onLogRaw(`[${formatLogTime()}] ${line}`);
+    }
+  };
+}
+
+function parseSilenceEnds(stderrText) {
+  const ends = [];
+  const regex = /silence_end:\s*([0-9]+(?:\.[0-9]+)?)/gi;
+  let match;
+  while ((match = regex.exec(stderrText)) !== null) ends.push(Number(match[1]));
+  return ends.filter((value) => Number.isFinite(value)).sort((a, b) => a - b);
+}
+
+async function snapSegmentToSpeechEnd(segment, tools, config, onLog) {
+  if (!config.snapToSpeech) return segment;
+  if (!segment.hasAudio) return segment;
+
+  const maxExtend = Math.max(0, ensureNumber(config.maxSpeechTailExtendSeconds, 2.5));
+  if (maxExtend <= 0.01) return segment;
+
+  const remaining = segment.sourceDuration
+    ? Math.max(0, segment.sourceDuration - segment.start)
+    : null;
+  const windowDuration = remaining === null
+    ? segment.duration + maxExtend
+    : Math.min(remaining, segment.duration + maxExtend);
+
+  if (windowDuration <= segment.duration + 0.05) return segment;
+
+  const noiseDb = ensureNumber(config.silenceNoiseDb, -30);
+  const silenceMin = Math.max(0.15, ensureNumber(config.silenceMinDuration, 0.35));
+
+  try {
+    const result = await runProcess(tools.ffmpegPath, [
+      '-hide_banner',
+      '-nostats',
+      '-ss',
+      segment.start.toFixed(3),
+      '-i',
+      segment.filePath,
+      '-t',
+      windowDuration.toFixed(3),
+      '-vn',
+      '-af',
+      `silencedetect=noise=${noiseDb}dB:d=${silenceMin}`,
+      '-f',
+      'null',
+      '-'
+    ], { collectStdout: false, collectStderr: true, timeoutMs: 600_000 });
+
+    const silenceEnds = parseSilenceEnds(result.stderrText);
+    const minAfter = segment.duration + silenceMin;
+    const nextSilence = silenceEnds.find((end) => end >= minAfter && end <= windowDuration + 0.001);
+
+    if (nextSilence !== undefined) {
+      const snapped = Math.min(nextSilence, windowDuration);
+      if (snapped > segment.duration + 0.15) {
+        onLog(`Snapped speech end +${(snapped - segment.duration).toFixed(2)}s`);
+      }
+      return { ...segment, duration: snapped };
+    }
+  } catch {
+    // If silence detect fails, fall back below.
+  }
+
+  // Do not use an arbitrary fallback extension: it is exactly what can split a
+  // sentence at a worse place. Keep the original boundary when no reliable
+  // natural pause was detected in the configured speech window.
+  onLog('No natural speech pause found within the speech window; preserving the existing cut.');
+  return segment;
+}
+
+async function snapTimelineToSpeechEnds(segments, tools, config, onLog) {
+  if (!config.snapToSpeech) return segments;
+  onLog('Snapping cuts to speech ends.');
+  const cap = Math.max(1, Math.floor(ensureNumber(config.snapSpeechMaxSegments, 22)));
+  const snapCandidates = segments
+    .map((segment, index) => {
+      if (segment.isRecap || !segment.hasAudio) return { index, score: -1 };
+      const audio = segment.metrics?.audio || {};
+      const maxVolume = Number(audio.maxVolume);
+      const voiceHint = Number.isFinite(maxVolume)
+        ? maxVolume > -10
+          ? 1
+          : maxVolume > -22
+            ? 0.65
+            : 0.35
+        : ensureNumber(segment.audioScore, 0.5);
+      return { index, score: segment.score * 0.7 + voiceHint * 0.3 };
+    })
+    .filter((item) => item.score >= 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, cap);
+  const snapIndexSet = new Set(snapCandidates.map((item) => item.index));
+  if (snapCandidates.length < segments.length) {
+    onLog(`Speech snap optimization: ${snapCandidates.length}/${segments.length} segments.`);
+  }
+
+  const result = [];
+  for (const [index, segment] of segments.entries()) {
+    if (segment.isRecap) {
+      result.push(segment);
+      continue;
+    }
+    if (segment.isJourneyCoverage) {
+      result.push(segment);
+      continue;
+    }
+    if (!snapIndexSet.has(index)) {
+      result.push(segment);
+      continue;
+    }
+    result.push(await snapSegmentToSpeechEnd(segment, tools, config, onLog));
+  }
+  return result;
+}
+
+function tuneLargeJourneyRuntime(config, videoCount, rawConfig, onLog) {
+  if (videoCount < 25) return config;
+
+  const tuned = { ...config };
+  const notes = [];
+  const fullJourney = isFullDurationMode(tuned);
+
+  if (!fullJourney && rawConfig.maxCandidatesPerVideo === undefined) {
+    const next = Math.max(10, Math.min(tuned.maxCandidatesPerVideo, videoCount > 60 ? 14 : 18));
+    if (next !== tuned.maxCandidatesPerVideo) {
+      tuned.maxCandidatesPerVideo = next;
+      notes.push(`maxCandidatesPerVideo=${next}`);
+    }
+  }
+
+  if (fullJourney && rawConfig.fullTripMaxCandidatesPerVideo === undefined) {
+    const next = tuned.performanceMode === 'turbo' ? 300 : tuned.performanceMode === 'quality' ? 1200 : 600;
+    if (next !== tuned.fullTripMaxCandidatesPerVideo) {
+      tuned.fullTripMaxCandidatesPerVideo = next;
+      notes.push(`fullTripMaxCandidatesPerVideo=${next}`);
+    }
+  }
+
+  if (rawConfig.audioAnalysisMode === undefined && tuned.audioAnalysisMode === 'all') {
+    tuned.audioAnalysisMode = 'shortlist';
+    notes.push('audioAnalysisMode=shortlist');
+  }
+
+  if (rawConfig.analysisConcurrency === undefined) {
+    const next = Math.min(6, Math.max(3, tuned.analysisConcurrency + 1));
+    if (next !== tuned.analysisConcurrency) {
+      tuned.analysisConcurrency = next;
+      notes.push(`analysisConcurrency=${next}`);
+    }
+  }
+
+  if (rawConfig.renderConcurrency === undefined) {
+    const next = Math.min(4, Math.max(2, tuned.renderConcurrency + 1));
+    if (next !== tuned.renderConcurrency) {
+      tuned.renderConcurrency = next;
+      notes.push(`renderConcurrency=${next}`);
+    }
+  }
+
+  if (!fullJourney && rawConfig.snapSpeechMaxSegments === undefined) {
+    const next = Math.min(tuned.snapSpeechMaxSegments, videoCount > 60 ? 12 : 16);
+    if (next !== tuned.snapSpeechMaxSegments) {
+      tuned.snapSpeechMaxSegments = next;
+      notes.push(`snapSpeechMaxSegments=${next}`);
+    }
+  }
+
+  if (notes.length) onLog(`Large journey optimization (${videoCount} videos): ${notes.join(', ')}.`);
+  return tuned;
+}
+
+function logJourneyCoverage(selected, videos, onLog) {
+  if (!selected.length || !videos.length) return;
+  const selectedSources = new Set(selected.map((segment) => segment.filePath));
+  const missing = videos.filter((video) => !selectedSources.has(video.filePath));
+  if (!missing.length) {
+    onLog(`Journey coverage: included all ${videos.length} source videos.`);
+    return;
+  }
+  onLog(`Journey coverage: ${selectedSources.size}/${videos.length} source videos represented.`);
+}
+
+function ensureAllVideosRepresented(selected, candidates, videos, config, onLog) {
+  if (config.journeyCoverageMode === 'off') return selected;
+  if (!videos.length) return selected;
+
+  const existing = [...selected];
+  const selectedSources = new Set(existing.map((segment) => segment.filePath));
+  const missing = videos.filter((video) => !selectedSources.has(video.filePath));
+  if (!missing.length) return existing;
+
+  const coverageSeconds = isFullDurationMode(config)
+    ? Math.max(0.5, ensureNumber(config.segmentSeconds, DEFAULT_CONFIG.segmentSeconds), ensureNumber(config.journeyCoverageClipSeconds, 1.5))
+    : Math.max(0.5, ensureNumber(config.journeyCoverageClipSeconds, 1.5));
+  const candidateBySource = new Map();
+  for (const candidate of [...candidates].sort((a, b) => b.score - a.score)) {
+    if (!candidateBySource.has(candidate.filePath)) candidateBySource.set(candidate.filePath, candidate);
+  }
+
+  const injected = [];
+  for (const video of missing) {
+    const best = candidateBySource.get(video.filePath);
+    if (best) {
+      injected.push({
+        ...best,
+        id: `${best.id || `${best.filePath}:${best.start}`}:journey`,
+        duration: Math.min(best.duration, coverageSeconds),
+        isJourneyCoverage: true
+      });
+      continue;
+    }
+
+    const fallbackDuration = Math.max(0.4, Math.min(Number(video.duration || 0), coverageSeconds));
+    if (!Number.isFinite(fallbackDuration) || fallbackDuration <= 0.15) continue;
+    const fallbackStart = Math.max(0, (Number(video.duration || 0) - fallbackDuration) * 0.3);
+    injected.push({
+      id: `journey:${video.filePath}`,
+      sourceIndex: -1,
+      filePath: video.filePath,
+      sourceName: video.name,
+      width: video.width,
+      height: video.height,
+      orientation: video.orientation,
+      sourceDuration: video.duration,
+      start: fallbackStart,
+      duration: fallbackDuration,
+      createdAt: video.createdAt,
+      hasAudio: video.hasAudio,
+      score: 0.4,
+      visualScore: 0.4,
+      audioScore: 0.55,
+      metrics: {
+        visual: { motionScore: 0.5, contrastScore: 0.5, stabilityScore: 0.5 },
+        audio: null
+      },
+      isJourneyCoverage: true
+    });
+  }
+
+  if (!injected.length) return existing;
+  onLog(`Journey coverage backfill: added ${injected.length} missing source video segment${injected.length === 1 ? '' : 's'}.`);
+
+  const merged = [...existing, ...injected];
+  return merged.sort((a, b) => {
+    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+    if (a.sourceIndex !== b.sourceIndex) return a.sourceIndex - b.sourceIndex;
+    return a.start - b.start;
+  });
+}
+
+function boundedScore(value, fallback = 0) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.max(0, Math.min(1, numeric));
+}
+
+function recapInterestScore(segment) {
+  if (!segment) return 0;
+  
+  const visual = segment.metrics?.visual || {};
+  const audio = segment.metrics?.audio || {};
+  const maxVolume = Number(audio.maxVolume);
+  
+  const audioLift = Number.isFinite(maxVolume)
+    ? maxVolume > -6
+      ? 0.72
+      : maxVolume > -18
+        ? 1
+        : 0.58
+    : boundedScore(segment.audioScore, 0.55);
+
+  const score = boundedScore(segment.score, 0.5) * 0.48
+    + boundedScore(segment.visualScore, 0.5) * 0.14
+    + boundedScore(visual.motionScore, 0.5) * 0.16
+    + boundedScore(visual.contrastScore, 0.5) * 0.08
+    + boundedScore(visual.stabilityScore, 0.5) * 0.06
+    + audioLift * 0.08;
+
+  return Math.max(0, Math.min(1, score));
+}
+
+function buildRecapSegments(selected, config) {
+  if (!config.recapEnabled) return [];
+  const recapSeconds = Math.max(0, ensureNumber(config.recapSeconds, 25));
+  const clipSeconds = Math.max(0.5, ensureNumber(config.recapClipSeconds, 1));
+  
+  if (recapSeconds < 5 || !selected || !selected.length) return [];
+
+  const requestedClips = Math.floor(recapSeconds / clipSeconds);
+  const actualClips = Math.min(
+    requestedClips,
+    selected.length,
+    Math.max(3, Math.floor(selected.length * 0.3))
+  );
+
+  if (actualClips < 1) return [];
+
+  const maxPerSource = Math.max(1, Math.floor(ensureNumber(config.recapMaxClipsPerSource, 2)));
+  const ranked = selected
+    .map((segment, index) => ({
+      segment,
+      index,
+      score: recapInterestScore(segment),
+      sourceKey: segment.filePath || segment.sourceName || String(segment.sourceIndex || index),
+      clusterKey: segment.similarityCluster || `${segment.filePath || segment.sourceName}:${Math.round(segment.start || 0)}`
+    }))
+    .sort((a, b) => b.score - a.score || a.index - b.index);
+
+  const chosen = [];
+  const chosenIds = new Set();
+  const sourceCounts = new Map();
+  const clusterCounts = new Map();
+
+  const takeHighlights = (relaxed) => {
+    for (const item of ranked) {
+      if (chosen.length >= actualClips) return;
+      const identity = item.segment.id || `${item.segment.filePath}:${item.segment.start}`;
+      if (chosenIds.has(identity)) continue;
+
+      const sourceCount = sourceCounts.get(item.sourceKey) || 0;
+      const clusterCount = clusterCounts.get(item.clusterKey) || 0;
+      if (!relaxed && sourceCount >= maxPerSource) continue;
+      if (!relaxed && clusterCount >= 1) continue;
+
+      chosen.push(item);
+      chosenIds.add(identity);
+      sourceCounts.set(item.sourceKey, sourceCount + 1);
+      clusterCounts.set(item.clusterKey, clusterCount + 1);
+    }
+  };
+
+  takeHighlights(false);
+  if (chosen.length < Math.ceil(actualClips * 0.5)) {
+    takeHighlights(true);
+  }
+
+  if (!chosen.length) return [];
+
+  const actualClipSeconds = Math.min(2.5, Math.max(clipSeconds, recapSeconds / Math.max(1, chosen.length)));
+  const recap = [];
+  for (let i = 0; i < chosen.length; i += 1) {
+    const { segment: base, score } = chosen[i];
+    
+    // Ensure minimum duration
+    const maxDuration = Math.max(0.4, base.duration - 0.05);
+    const duration = Math.min(actualClipSeconds, maxDuration);
+    
+    if (duration < 0.4) continue;
+    
+    const start = base.start + Math.max(0, (base.duration - duration) * 0.5);
+    
+    recap.push({
+      ...base,
+      id: `${base.id || `${base.filePath}:${base.start}`}:recap:${i}`,
+      start,
+      duration,
+      isRecap: true,
+      recapScore: Number(score.toFixed(3))
+    });
+  }
+
+  return recap.slice(0, 40);
+}
+
+function removeDuplicateTimelineFootage(timeline, onLog = () => {}) {
+  const normalized = [];
+  const lastEndBySource = new Map();
+  let removed = 0;
+  let trimmed = 0;
+
+  for (const segment of timeline) {
+    if (segment.isRecap) {
+      normalized.push(segment);
+      continue;
+    }
+
+    const sourceKey = segment.filePath || segment.sourceName || String(segment.sourceIndex ?? '');
+    const lastEnd = lastEndBySource.get(sourceKey);
+    let next = segment;
+
+    if (Number.isFinite(lastEnd) && segment.start < lastEnd - 0.05) {
+      const overlap = lastEnd - segment.start;
+      const newDuration = segment.duration - overlap;
+      if (newDuration < Math.max(0.45, Math.min(1, segment.duration * 0.25))) {
+        removed += 1;
+        continue;
+      }
+      next = {
+        ...segment,
+        start: lastEnd,
+        duration: newDuration,
+        id: `${segment.id || `${sourceKey}:${segment.start}`}:dedup`
+      };
+      trimmed += 1;
+    }
+
+    const end = next.start + next.duration;
+    lastEndBySource.set(sourceKey, Math.max(lastEnd || 0, end));
+    normalized.push(next);
+  }
+
+  if (removed || trimmed) {
+    onLog(`Timeline duplicate cleanup: removed ${removed}, trimmed ${trimmed} overlapping main clip${removed + trimmed === 1 ? '' : 's'}.`);
+  }
+
+  return normalized;
+}
+
+function removeConsecutiveSimilar(timeline, config, onLog = () => {}) {
+  if (config.diversityMode === 'off' || timeline.length < 2) return timeline;
+  const filtered = [];
+  let removed = 0;
+  for (let i = 0; i < timeline.length; i += 1) {
+    const current = timeline[i];
+    if (current.isRecap) {
+      filtered.push(current);
+      continue;
+    }
+    const prev = filtered.length > 0 ? filtered[filtered.length - 1] : null;
+    if (prev && !prev.isRecap) {
+      const sameSource = prev.filePath === current.filePath;
+      const sameCluster = current.similarityCluster && prev.similarityCluster === current.similarityCluster;
+      const veryClose = sameSource && Math.abs(current.start - prev.start) < prev.duration + 2;
+      if (sameCluster || veryClose) {
+        if (current.score <= prev.score) {
+          removed += 1;
+          continue;
+        }
+        filtered.pop();
+        removed += 1;
+      }
+    }
+    filtered.push(current);
+  }
+  if (removed > 0) {
+    onLog(`Consecutive-similarity cleanup: removed ${removed} duplicate segment${removed === 1 ? '' : 's'}.`);
+  }
+  return filtered;
+}
+
+function segmentNeedsPeacefulMusic(segment, config) {
+  if (!config.autoMusic) return false;
+  if (!segment || segment.editRemoved) return false;
+  if (segment.isRecap) return true;
+  if (!segment.hasAudio) return true;
+
+  const audio = segment.metrics?.audio || {};
+  const meanVolume = Number(audio.meanVolume);
+  const maxVolume = Number(audio.maxVolume);
+  const audioScore = boundedScore(segment.audioScore, 0.55);
+  const visualScore = boundedScore(segment.visualScore, 0.5);
+  const motionScore = boundedScore(segment.metrics?.visual?.motionScore, 0.5);
+
+  const likelyVoice = Number.isFinite(maxVolume) && maxVolume > -18 && audioScore >= 0.5;
+  if (likelyVoice) return false;
+
+  if (Number.isFinite(meanVolume) && meanVolume < -36) return true;
+  if (Number.isFinite(maxVolume) && maxVolume < -26) return true;
+  if (audioScore < 0.42) return true;
+  if (visualScore > 0.62 && audioScore < 0.52) return true;
+  if (segment.isJourneyCoverage && motionScore >= 0.45 && audioScore < 0.55) return true;
+
+  return false;
+}
+
+function annotateTimelineMusicNeeds(timeline, config) {
+  return timeline.map((segment) => ({
+    ...segment,
+    musicNeeded: segmentNeedsPeacefulMusic(segment, config)
+  }));
+}
+
+function publicSegment(segment) {
+  return {
+    sourceName: segment.sourceName,
+    filePath: segment.filePath,
+    orientation: segment.orientation,
+    start: segment.start,
+    duration: segment.duration,
+    startLabel: formatSeconds(segment.start),
+    durationLabel: formatSeconds(segment.duration),
+    score: Number(segment.score.toFixed(3)),
+    visualScore: Number(segment.visualScore.toFixed(3)),
+    audioScore: Number(segment.audioScore.toFixed(3)),
+    musicNeeded: Boolean(segment.musicNeeded),
+    isRecap: Boolean(segment.isRecap),
+    isJourneyCoverage: Boolean(segment.isJourneyCoverage)
+  };
+}
+
+export async function runAutoEdit(rawConfig, callbacks = {}) {
+  const onLog = callbacks.onLog || (() => {});
+  const onProgress = callbacks.onProgress || null;
+  const config = normalizeConfig(rawConfig);
+  const tools = await checkTools({
+    ffmpegPath: rawConfig.ffmpegPath || resolveFfmpegPath(),
+    ffprobePath: rawConfig.ffprobePath || resolveFfprobePath()
+  });
+
+  emitProgress(onProgress, {
+    id: 'scan',
+    label: 'Scanning',
+    detail: 'reading folder',
+    current: 0,
+    total: 1,
+    status: 'running'
+  });
+  onLog(`Scanning ${config.input}`);
+  const acceleratedConfig = applyAccelerationConfig(config, tools, onLog);
+  const videos = await discoverVideos(acceleratedConfig, tools);
+  if (!videos.length) {
+    throw new Error('No supported video files were found in the input path.');
+  }
+  emitProgress(onProgress, {
+    id: 'scan',
+    label: 'Scanning',
+    detail: `${videos.length} videos found`,
+    current: 1,
+    total: 1,
+    status: 'done'
+  });
+
+  const tunedConfig = tuneLargeJourneyRuntime(acceleratedConfig, videos.length, rawConfig, onLog);
+  onLog(`Found ${videos.length} video${videos.length === 1 ? '' : 's'} sorted by recorded time.`);
+  const orientationCounts = videos.reduce((summary, video) => {
+    summary[video.orientation] = (summary[video.orientation] || 0) + 1;
+    return summary;
+  }, {});
+  onLog(`Orientation mix: ${orientationCounts.landscape || 0} landscape, ${orientationCounts.portrait || 0} portrait, ${orientationCounts.square || 0} square.`);
+
+  emitProgress(onProgress, {
+    id: 'analysis',
+    label: 'Analysis',
+    detail: 'scoring footage',
+    current: 0,
+    total: 1,
+    status: 'running'
+  });
+  const candidates = await scoreCandidates(videos, tools, tunedConfig, onLog);
+  emitProgress(onProgress, {
+    id: 'analysis',
+    label: 'Analysis',
+    detail: `${candidates.length} candidates scored`,
+    current: 1,
+    total: 1,
+    status: 'done'
+  });
+  const selected = selectSegmentsFromCandidates(candidates, tunedConfig, onLog);
+  if (!selected.length) {
+    throw new Error('No usable footage could be selected from the input videos.');
+  }
+  logJourneyCoverage(selected, videos, onLog);
+
+  const recapSegments = buildRecapSegments(selected, tunedConfig);
+  const coveredSelection = ensureAllVideosRepresented(selected, candidates, videos, tunedConfig, onLog);
+  let timeline = recapSegments.length ? [...recapSegments, ...coveredSelection] : coveredSelection;
+  if (recapSegments.length) {
+    onLog(`Prepended recap: ${recapSegments.length} clip${recapSegments.length === 1 ? '' : 's'} (${formatSeconds(recapSegments.reduce((sum, s) => sum + s.duration, 0))}).`);
+  }
+
+  timeline = await snapTimelineToSpeechEnds(timeline, tools, tunedConfig, onLog);
+  timeline = removeDuplicateTimelineFootage(timeline, onLog);
+  timeline = removeConsecutiveSimilar(timeline, tunedConfig, onLog);
+  timeline = annotateTimelineMusicNeeds(timeline, tunedConfig);
+
+  const selectedDuration = timeline.reduce((sum, segment) => sum + segment.duration, 0);
+  onLog(`Selected ${timeline.length} segment${timeline.length === 1 ? '' : 's'} totaling ${formatSeconds(selectedDuration)}.`);
+
+  if (tunedConfig.outputMode !== 'manual') {
+    const selectedCounts = coveredSelection.reduce((summary, segment) => {
+      summary[segment.orientation] = (summary[segment.orientation] || 0) + 1;
+      return summary;
+    }, {});
+    const dominantOrientation = tunedConfig.outputMode === 'auto'
+      ? Object.entries(selectedCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'landscape'
+      : tunedConfig.outputMode;
+    tunedConfig.resolution = resolutionToString(orientationResolution(dominantOrientation, tunedConfig));
+    onLog(`Output mode ${tunedConfig.outputMode} resolved to ${tunedConfig.resolution}.`);
+  }
+
+  if (callbacks.onTimelineReady && tunedConfig.timelineEdit) {
+    onLog('Timeline ready for review.');
+    emitProgress(onProgress, {
+      id: 'timeline-edit',
+      label: 'Timeline Edit',
+      detail: 'waiting for user edits',
+      current: 0,
+      total: 1,
+      status: 'running'
+    });
+    const edited = await callbacks.onTimelineReady(timeline);
+    if (edited && Array.isArray(edited)) {
+      // Preserve all metadata from the original timeline for each segment
+      const editedWithMetadata = edited.map((editedSegment) => {
+        const originalSegment = timeline.find((s) => s.id === editedSegment.id);
+        if (originalSegment) {
+          return {
+            ...originalSegment,
+            ...editedSegment,
+            // Ensure critical metadata is preserved
+            filePath: editedSegment.filePath || originalSegment.filePath,
+            sourceName: editedSegment.sourceName || originalSegment.sourceName,
+            start: Number(editedSegment.start) || originalSegment.start,
+            duration: Number(editedSegment.duration) || originalSegment.duration,
+            sourceDuration: editedSegment.sourceDuration || originalSegment.sourceDuration,
+            hasAudio: editedSegment.hasAudio !== undefined ? editedSegment.hasAudio : originalSegment.hasAudio,
+            score: Number(editedSegment.score) || originalSegment.score,
+            visualScore: Number(editedSegment.visualScore) || originalSegment.visualScore,
+            audioScore: Number(editedSegment.audioScore) || originalSegment.audioScore,
+            metrics: editedSegment.metrics || originalSegment.metrics,
+            orientation: editedSegment.orientation || originalSegment.orientation,
+            width: editedSegment.width || originalSegment.width,
+            height: editedSegment.height || originalSegment.height,
+            createdAt: editedSegment.createdAt || originalSegment.createdAt,
+            isRecap: editedSegment.isRecap !== undefined ? editedSegment.isRecap : originalSegment.isRecap,
+            isJourneyCoverage: editedSegment.isJourneyCoverage !== undefined ? editedSegment.isJourneyCoverage : originalSegment.isJourneyCoverage,
+            musicNeeded: editedSegment.musicNeeded !== undefined ? editedSegment.musicNeeded : originalSegment.musicNeeded
+          };
+        }
+        return editedSegment;
+      });
+      timeline = annotateTimelineMusicNeeds(editedWithMetadata, tunedConfig);
+      onLog(`Timeline updated: ${timeline.length} segment${timeline.length === 1 ? '' : 's'} after edits.`);
+    }
+    emitProgress(onProgress, {
+      id: 'timeline-edit',
+      label: 'Timeline Edit',
+      detail: 'edit complete',
+      current: 1,
+      total: 1,
+      status: 'done'
+    });
+  }
+
+  const finalDuration = timeline.reduce((sum, segment) => sum + segment.duration, 0);
+  if (tunedConfig.autoMusic) {
+    const musicSegments = timeline.filter((segment) => segment.musicNeeded);
+    if (musicSegments.length > 0) {
+      onLog(`Auto-music: ${musicSegments.length} scenic or quiet segment${musicSegments.length === 1 ? '' : 's'} marked for peaceful background music.`);
+      tunedConfig.autoMusicActive = true;
+      if (!tunedConfig.music) tunedConfig.music = '__auto_ambient__';
+    } else if (!tunedConfig.music) {
+      onLog('Auto-music: no section needed background music.');
+    }
+  }
+
+  let render = null;
+  if (!tunedConfig.dryRun) {
+    render = await renderTimeline(timeline, tools, tunedConfig, { onLog, onProgress });
+    onLog(`Finished ${render.outputPath}`);
+  } else {
+    onLog('Dry run finished without rendering.');
+  }
+
+  return {
+    config: tunedConfig,
+    videos,
+    candidateCount: candidates.length,
+    selected: timeline.map(publicSegment),
+    selectedDuration: finalDuration,
+    selectedDurationLabel: formatSeconds(finalDuration),
+    render
+  };
+}
+
+function deriveVariantOutputs(outputPath) {
+  const normalized = toAbsolutePath(outputPath);
+  if (normalized.toLowerCase().endsWith('.mp4')) {
+    const base = normalized.slice(0, -4);
+    return {
+      youtube: `${base}.youtube.mp4`,
+      shorts: `${base}.shorts.mp4`,
+      square: `${base}.square.mp4`,
+      teaser: `${base}.teaser.mp4`,
+      broll: `${base}.broll.mp4`
+    };
+  }
+
+  return {
+    youtube: path.join(normalized, 'youtube.mp4'),
+    shorts: path.join(normalized, 'shorts.mp4'),
+    square: path.join(normalized, 'square.mp4'),
+    teaser: path.join(normalized, 'teaser.mp4'),
+    broll: path.join(normalized, 'broll.mp4')
+  };
+}
+
+function enabledVariantKeys(variants = {}) {
+  return Object.entries(variants)
+    .filter(([, enabled]) => enabled)
+    .map(([key]) => key);
+}
+
+function variantConfigs(baseConfig, outputs) {
+  const baseOverlay = baseConfig.overlayText || '';
+
+  return [
+    baseConfig.variants?.youtube ? {
+      key: 'youtube',
+      name: 'YouTube Full',
+      config: {
+        ...baseConfig,
+        output: outputs.youtube,
+        outputMode: 'landscape',
+        performanceMode: baseConfig.performanceMode || 'balanced',
+        overlayText: baseOverlay
+      }
+    } : null,
+    baseConfig.variants?.shorts ? {
+      key: 'shorts',
+      name: 'Shorts Vertical',
+      config: {
+        ...baseConfig,
+        output: outputs.shorts,
+        outputMode: 'portrait',
+        durationMode: 'target',
+        targetDuration: Math.min(baseConfig.targetDuration, 60),
+        performanceMode: 'balanced',
+        overlayText: baseOverlay
+      }
+    } : null,
+    baseConfig.variants?.square ? {
+      key: 'square',
+      name: 'Square Promo',
+      config: {
+        ...baseConfig,
+        output: outputs.square,
+        outputMode: 'square',
+        durationMode: 'target',
+        targetDuration: Math.min(baseConfig.targetDuration, 60),
+        performanceMode: 'balanced',
+        overlayText: baseOverlay
+      }
+    } : null,
+    baseConfig.variants?.teaser ? {
+      key: 'teaser',
+      name: 'Teaser',
+      config: {
+        ...baseConfig,
+        output: outputs.teaser,
+        outputMode: baseConfig.outputMode,
+        durationMode: 'target',
+        targetDuration: Math.min(ensureNumber(baseConfig.teaserSeconds, 45), 90),
+        snapToSpeech: false,
+        music: baseConfig.music || baseConfig.teaserMusic || null,
+        overlayText: baseOverlay
+      }
+    } : null,
+    baseConfig.variants?.broll ? {
+      key: 'broll',
+      name: 'B-Roll Compilation',
+      config: {
+        ...baseConfig,
+        output: outputs.broll,
+        durationMode: 'target',
+        targetDuration: Math.min(ensureNumber(baseConfig.brollSeconds, 180), 900),
+        minScore: Math.min(baseConfig.minScore, 0.38),
+        snapToSpeech: false,
+        voiceEnhance: false,
+        overlayText: ''
+      }
+    } : null
+  ].filter(Boolean);
+}
+
+function buildSingleVariantConfig(baseConfig, variantKey) {
+  const outputs = {
+    youtube: baseConfig.output,
+    shorts: baseConfig.output,
+    square: baseConfig.output,
+    teaser: baseConfig.output,
+    broll: baseConfig.output
+  };
+
+  return variantConfigs(baseConfig, outputs).find((variant) => variant.key === variantKey)?.config || baseConfig;
+}
+
+export function resolveRunMode(rawConfig = {}) {
+  const keys = enabledVariantKeys(rawConfig.variants);
+  if (keys.length !== 1) {
+    return {
+      multi: keys.length > 1,
+      config: rawConfig,
+      variantKey: keys[0] || null
+    };
+  }
+
+  return {
+    multi: false,
+    config: buildSingleVariantConfig(rawConfig, keys[0]),
+    variantKey: keys[0]
+  };
+}
+
+export async function runConfiguredEdit(rawConfig, callbacks = {}) {
+  const timedCallbacks = withTimestampedCallbacks(callbacks);
+  const resolved = resolveRunMode(rawConfig);
+  return resolved.multi
+    ? runAutoEditMulti(resolved.config, timedCallbacks)
+    : runAutoEdit(resolved.config, timedCallbacks);
+}
+
+function pickTeaserSegments(scoredCandidates, config) {
+  const target = ensureNumber(config.targetDuration, 45);
+  const minSeg = Math.max(0.5, ensureNumber(config.minSegmentSeconds, 2));
+  const sorted = [...scoredCandidates]
+    .filter((c) => c.score >= Math.min(0.7, ensureNumber(config.minScore, 0.52)))
+    .sort((a, b) => {
+      const motionA = ensureNumber(a.metrics?.visual?.motionScore, 0);
+      const motionB = ensureNumber(b.metrics?.visual?.motionScore, 0);
+      const comboA = a.score * 0.7 + motionA * 0.3;
+      const comboB = b.score * 0.7 + motionB * 0.3;
+      return comboB - comboA;
+    });
+
+  const picked = [];
+  let total = 0;
+  for (const candidate of sorted) {
+    if (total >= target - 0.1) break;
+    const duration = Math.min(candidate.duration, Math.max(minSeg, target - total));
+    picked.push({ ...candidate, duration });
+    total += duration;
+  }
+  return picked;
+}
+
+function pickBrollSegments(scoredCandidates, config, onLog) {
+  const target = ensureNumber(config.targetDuration, 180);
+  const minSeg = Math.max(1, ensureNumber(config.minSegmentSeconds, 2));
+  const sorted = [...scoredCandidates]
+    .filter((c) => c.score >= Math.min(0.6, ensureNumber(config.minScore, 0.38)))
+    .sort((a, b) => {
+      const motionA = ensureNumber(a.metrics?.visual?.motionScore, 0);
+      const motionB = ensureNumber(b.metrics?.visual?.motionScore, 0);
+      return (motionB * 0.55 + b.score * 0.45) - (motionA * 0.55 + a.score * 0.45);
+    });
+
+  const picked = [];
+  let total = 0;
+  for (const candidate of sorted) {
+    if (total >= target - 0.1) break;
+    const duration = Math.min(candidate.duration, Math.max(minSeg, target - total));
+    picked.push({ ...candidate, duration });
+    total += duration;
+  }
+
+  if (!picked.length) onLog('B-roll selection produced no segments; check min score settings.');
+  return picked;
+}
+
+export async function runAutoEditMulti(rawConfig, callbacks = {}) {
+  const onLog = callbacks.onLog || (() => {});
+  const onProgress = callbacks.onProgress || null;
+  let baseConfig = normalizeConfig(rawConfig);
+  const tools = await checkTools({
+    ffmpegPath: rawConfig.ffmpegPath || resolveFfmpegPath(),
+    ffprobePath: rawConfig.ffprobePath || resolveFfprobePath()
+  });
+
+  emitProgress(onProgress, {
+    id: 'scan',
+    label: 'Scanning',
+    detail: 'reading folder',
+    current: 0,
+    total: 1,
+    status: 'running'
+  });
+  onLog(`Scanning ${baseConfig.input}`);
+  baseConfig = applyAccelerationConfig(baseConfig, tools, onLog);
+  const videos = await discoverVideos(baseConfig, tools);
+  if (!videos.length) throw new Error('No supported video files were found in the input path.');
+  emitProgress(onProgress, {
+    id: 'scan',
+    label: 'Scanning',
+    detail: `${videos.length} videos found`,
+    current: 1,
+    total: 1,
+    status: 'done'
+  });
+
+  baseConfig = tuneLargeJourneyRuntime(baseConfig, videos.length, rawConfig, onLog);
+  const outputs = deriveVariantOutputs(baseConfig.output);
+  const variants = variantConfigs(baseConfig, outputs);
+  if (!variants.length) {
+    throw new Error('No variants selected. Enable at least one output variant.');
+  }
+
+  onLog(`Analyzing footage once for ${variants.length} export variant${variants.length === 1 ? '' : 's'}.`);
+  emitProgress(onProgress, {
+    id: 'analysis',
+    label: 'Analysis',
+    detail: `scoring for ${variants.length} variants`,
+    current: 0,
+    total: 1,
+    status: 'running'
+  });
+  const scoredCandidates = await scoreCandidates(videos, tools, baseConfig, onLog);
+  emitProgress(onProgress, {
+    id: 'analysis',
+    label: 'Analysis',
+    detail: `${scoredCandidates.length} candidates scored`,
+    current: 1,
+    total: 1,
+    status: 'done'
+  });
+
+  const results = [];
+  for (const [variantIndex, variant] of variants.entries()) {
+    onLog(`\n=== Export: ${variant.name} ===`);
+    emitProgress(onProgress, {
+      id: 'variants',
+      label: 'Variants',
+      detail: variant.name,
+      current: variantIndex,
+      total: variants.length,
+      status: 'running'
+    });
+    const config = normalizeConfig(variant.config);
+    let selected;
+
+    if (variant.key === 'teaser') {
+      selected = pickTeaserSegments(scoredCandidates, config);
+    } else if (variant.key === 'broll') {
+      selected = pickBrollSegments(scoredCandidates, config, onLog);
+    } else {
+      selected = selectSegmentsFromCandidates(scoredCandidates, config, onLog);
+      selected = ensureAllVideosRepresented(selected, scoredCandidates, videos, config, onLog);
+      logJourneyCoverage(selected, videos, onLog);
+    }
+
+    const recapSegments = buildRecapSegments(selected, config);
+    let timeline = recapSegments.length ? [...recapSegments, ...selected] : selected;
+    timeline = await snapTimelineToSpeechEnds(timeline, tools, config, onLog);
+    timeline = removeDuplicateTimelineFootage(timeline, onLog);
+    timeline = removeConsecutiveSimilar(timeline, config, onLog);
+    timeline = annotateTimelineMusicNeeds(timeline, config);
+
+    const selectedDuration = timeline.reduce((sum, segment) => sum + segment.duration, 0);
+    onLog(`Variant selected ${timeline.length} segments totaling ${formatSeconds(selectedDuration)}.`);
+
+    if (config.outputMode !== 'manual') {
+      const selectedCounts = selected.reduce((summary, segment) => {
+        summary[segment.orientation] = (summary[segment.orientation] || 0) + 1;
+        return summary;
+      }, {});
+      const dominantOrientation = config.outputMode === 'auto'
+        ? Object.entries(selectedCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'landscape'
+        : config.outputMode;
+      config.resolution = resolutionToString(orientationResolution(dominantOrientation, config));
+      onLog(`Variant output mode ${config.outputMode} resolved to ${config.resolution}.`);
+    }
+
+    let render = null;
+    let renderError = null;
+    if (!config.dryRun) {
+      try {
+        render = await renderTimeline(timeline, tools, config, { onLog, onProgress });
+        onLog(`Finished ${render.outputPath}`);
+      } catch (error) {
+        // One broken variant must not cancel the remaining exports on a long
+        // unattended run; record the failure and keep going.
+        renderError = error.message;
+        onLog(`Variant ${variant.name} failed: ${error.message.split('\n')[0]}`);
+      }
+    }
+
+    results.push({
+      key: variant.key,
+      name: variant.name,
+      output: config.output,
+      selectedCount: timeline.length,
+      selectedDuration,
+      selectedDurationLabel: formatSeconds(selectedDuration),
+      selected: timeline.map(publicSegment),
+      render,
+      error: renderError
+    });
+    emitProgress(onProgress, {
+      id: 'variants',
+      label: 'Variants',
+      detail: `${variant.name} complete`,
+      current: variantIndex + 1,
+      total: variants.length,
+      status: variantIndex + 1 >= variants.length ? 'done' : 'running'
+    });
+  }
+
+  return {
+    config: baseConfig,
+    videos,
+    candidateCount: scoredCandidates.length,
+    variants: results
+  };
+}
+
+
