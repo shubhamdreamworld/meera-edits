@@ -17,3 +17,6 @@ insta-checker/
 test_timeline_edit.js
 validate_timeline_editor.js
 CLAUDE_HANDOFF.md
+
+# Local Netlify folder
+.netlify
