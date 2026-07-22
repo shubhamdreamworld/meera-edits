@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meera Edits — Offline AI Video Editor for Windows</title>
+<meta name="description" content="A folder of raw clips in. A finished video out. Meera Edits is a free, open-source, 100% offline AI video editor for Windows.">
+<meta property="og:title" content="Meera Edits — Offline AI Video Editor">
+<meta property="og:description" content="A folder of raw clips in. A finished video out. Free, open source, 100% offline.">
+<meta property="og:image" content="assets/poster-wide.png">
+<link rel="icon" href="assets/icon.png">
+<style>
+  :root {
+    --bg: #05050a;
+    --surface: rgba(15,15,25,0.85);
+    --line: rgba(255,255,255,0.08);
+    --ink: #fff;
+    --muted: rgba(255,255,255,0.58);
+    --accent: #00d4ff;
+    --accent-2: #a78bfa;
+    --accent-3: #ff6b9d;
+    --good: #00ff88;
+    --glow: rgba(0,212,255,0.4);
+  }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html { scroll-behavior:smooth; }
+  body { background:var(--bg); color:var(--ink); font-family:'Segoe UI',Inter,system-ui,sans-serif; overflow-x:hidden; line-height:1.6; }
+
+  /* Animated background blobs */
+  .blobs { position:fixed; inset:0; z-index:0; pointer-events:none; overflow:hidden; }
+  .blob { position:absolute; border-radius:50%; filter:blur(90px); opacity:0.32; animation:drift 24s ease-in-out infinite alternate; }
+  .blob.b1 { width:520px; height:520px; background:#0a5c74; top:-140px; left:-120px; }
+  .blob.b2 { width:460px; height:460px; background:#3c2f80; top:24%; right:-160px; animation-delay:-8s; }
+  .blob.b3 { width:420px; height:420px; background:#6e2450; bottom:-140px; left:28%; animation-delay:-16s; }
+  @keyframes drift {
+    0% { transform:translate(0,0) scale(1); }
+    50% { transform:translate(70px,50px) scale(1.15); }
+    100% { transform:translate(-50px,-40px) scale(0.92); }
+  }
+  .grid-overlay { position:fixed; inset:0; z-index:0; pointer-events:none;
+    background-image:linear-gradient(rgba(255,255,255,0.024) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,0.024) 1px,transparent 1px);
+    background-size:54px 54px;
+    mask-image:radial-gradient(ellipse 90% 65% at 50% 30%, #000 30%, transparent 100%);
+    -webkit-mask-image:radial-gradient(ellipse 90% 65% at 50% 30%, #000 30%, transparent 100%);
+  }
+  main, nav, footer { position:relative; z-index:1; }
+
+  .wrap { max-width:1120px; margin:0 auto; padding:0 24px; }
+
+  /* Nav */
+  nav { position:sticky; top:0; z-index:50; backdrop-filter:blur(24px); background:rgba(5,5,10,0.72); border-bottom:1px solid var(--line); }
+  .navrow { display:flex; align-items:center; justify-content:space-between; height:66px; }
+  .logo { display:flex; align-items:center; gap:12px; text-decoration:none; color:var(--ink); font-weight:900; font-size:1.15rem; letter-spacing:-0.02em; }
+  .logo img { width:38px; height:38px; border-radius:10px; box-shadow:0 0 22px var(--glow); }
+  .navlinks { display:flex; gap:26px; align-items:center; }
+  .navlinks a { color:var(--muted); text-decoration:none; font-size:0.92rem; font-weight:600; transition:color .2s; }
+  .navlinks a:hover { color:var(--accent); }
+  .btn { display:inline-flex; align-items:center; gap:10px; border-radius:12px; padding:13px 26px; font-weight:800; font-size:0.98rem; text-decoration:none; cursor:pointer; border:0; transition:transform .2s cubic-bezier(.34,1.4,.64,1), box-shadow .25s; }
+  .btn.primary { background:linear-gradient(135deg,var(--accent),var(--accent-2)); color:#fff; box-shadow:0 8px 30px var(--glow); }
+  .btn.primary:hover { transform:translateY(-3px) scale(1.02); box-shadow:0 14px 44px var(--glow); }
+  .btn.ghost { border:1px solid rgba(0,212,255,0.35); color:var(--accent); background:rgba(0,212,255,0.06); }
+  .btn.ghost:hover { background:rgba(0,212,255,0.14); transform:translateY(-2px); }
+  .btn.small { padding:9px 18px; font-size:0.86rem; border-radius:10px; }
+
+  /* Hero */
+  .hero { padding:110px 0 70px; text-align:center; }
+  .eyebrow { display:inline-flex; align-items:center; gap:9px; border:1px solid rgba(0,255,136,0.35); color:var(--good); background:rgba(0,255,136,0.07); border-radius:99px; padding:7px 18px; font-size:0.82rem; font-weight:700; animation:fadeUp .8s ease-out both; }
+  .eyebrow .dot { width:8px; height:8px; border-radius:50%; background:var(--good); animation:pulse 1.8s infinite; }
+  @keyframes pulse { 0%,100% { box-shadow:0 0 0 0 rgba(0,255,136,0.5);} 55% { box-shadow:0 0 0 8px rgba(0,255,136,0);} }
+  h1 { font-size:clamp(2.5rem,6.2vw,4.6rem); font-weight:900; letter-spacing:-0.04em; line-height:1.05; margin-top:28px; animation:fadeUp .8s ease-out .12s both; }
+  h1 em { font-style:normal; background:linear-gradient(100deg,var(--accent),var(--accent-2) 55%,var(--accent-3)); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; background-size:200% 100%; animation:hue 6s linear infinite; }
+  @keyframes hue { 0%{background-position:0% 0;} 100%{background-position:200% 0;} }
+  .sub { max-width:640px; margin:26px auto 0; color:var(--muted); font-size:1.16rem; animation:fadeUp .8s ease-out .22s both; }
+  .cta { display:flex; gap:16px; justify-content:center; margin-top:40px; flex-wrap:wrap; animation:fadeUp .8s ease-out .32s both; }
+  .cta-note { margin-top:14px; color:var(--muted); font-size:0.82rem; animation:fadeUp .8s ease-out .4s both; }
+  .shot { margin:64px auto 0; max-width:940px; border-radius:18px; overflow:hidden; border:1px solid var(--line); box-shadow:0 30px 90px rgba(0,0,0,0.55), 0 0 60px rgba(0,212,255,0.12); animation:fadeUp .9s ease-out .45s both; transform-style:preserve-3d; transition:transform .3s ease; }
+  .shot img { width:100%; display:block; }
+  @keyframes fadeUp { from { opacity:0; transform:translateY(26px);} to { opacity:1; transform:translateY(0);} }
+
+  /* Stats */
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:16px; margin:70px 0 0; }
+  .stat { border:1px solid var(--line); border-radius:16px; background:var(--surface); padding:26px 18px; text-align:center; }
+  .stat b { display:block; font-size:2rem; font-weight:900; background:linear-gradient(135deg,var(--accent),var(--accent-2)); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent; }
+  .stat span { color:var(--muted); font-size:0.86rem; font-weight:600; }
+
+  /* Sections */
+  section { padding:90px 0; }
+  .sec-head { text-align:center; max-width:640px; margin:0 auto 54px; }
+  .sec-head h2 { font-size:clamp(1.7rem,3.6vw,2.6rem); font-weight:900; letter-spacing:-0.03em; }
+  .sec-head p { color:var(--muted); margin-top:12px; font-size:1.05rem; }
+
+  .features { display:grid; grid-template-columns:repeat(3,1fr); gap:18px; }
+  .card { border:1px solid var(--line); border-radius:18px; background:var(--surface); padding:28px 24px; transition:transform .25s cubic-bezier(.34,1.4,.64,1), border-color .25s, box-shadow .25s; }
+  .card:hover { transform:translateY(-6px); border-color:rgba(0,212,255,0.4); box-shadow:0 18px 44px rgba(0,0,0,0.4), 0 0 30px rgba(0,212,255,0.12); }
+  .card .ic { width:46px; height:46px; border-radius:13px; display:grid; place-items:center; font-size:1.3rem; background:linear-gradient(135deg,rgba(0,212,255,0.16),rgba(167,139,250,0.14)); border:1px solid rgba(0,212,255,0.25); margin-bottom:16px; }
+  .card h3 { font-size:1.08rem; font-weight:800; letter-spacing:-0.01em; }
+  .card p { color:var(--muted); font-size:0.92rem; margin-top:8px; }
+
+  /* Steps */
+  .steps { display:grid; grid-template-columns:repeat(3,1fr); gap:18px; counter-reset:step; }
+  .step { position:relative; border:1px solid var(--line); border-radius:18px; background:var(--surface); padding:34px 26px 28px; }
+  .step::before { counter-increment:step; content:counter(step,decimal-leading-zero); position:absolute; top:-16px; left:22px; font-weight:900; font-size:0.95rem; color:#fff; background:linear-gradient(135deg,var(--accent),var(--accent-2)); border-radius:99px; padding:5px 15px; box-shadow:0 6px 20px var(--glow); }
+  .step h3 { font-size:1.05rem; font-weight:800; }
+  .step p { color:var(--muted); font-size:0.92rem; margin-top:8px; }
+
+  /* Form */
+  .formwrap { max-width:640px; margin:0 auto; border:1px solid var(--line); border-radius:20px; background:var(--surface); padding:38px; box-shadow:0 24px 70px rgba(0,0,0,0.4); }
+  .fgroup { margin-bottom:18px; }
+  .fgroup label { display:block; color:var(--muted); font-size:0.78rem; font-weight:700; text-transform:uppercase; letter-spacing:0.06em; margin-bottom:7px; }
+  .fgroup input, .fgroup select, .fgroup textarea {
+    width:100%; border:1px solid var(--line); border-radius:12px; background:rgba(0,0,0,0.35); color:var(--ink);
+    min-height:46px; padding:11px 15px; font:inherit; outline:none; transition:border-color .2s, box-shadow .2s;
+  }
+  .fgroup textarea { min-height:130px; resize:vertical; }
+  .fgroup input:focus, .fgroup select:focus, .fgroup textarea:focus { border-color:var(--accent); box-shadow:0 0 0 3px rgba(0,212,255,0.22); }
+  .fgroup select { appearance:none; -webkit-appearance:none; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%2300d4ff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 14px center; padding-right:38px; cursor:pointer; }
+  .fgroup select option { background:#0d0d16; }
+  .form-ok { display:none; text-align:center; padding:20px; border:1px solid rgba(0,255,136,0.4); border-radius:12px; background:rgba(0,255,136,0.07); color:var(--good); font-weight:700; margin-top:16px; }
+
+  /* Contact */
+  .contact { display:grid; grid-template-columns:repeat(3,1fr); gap:18px; max-width:900px; margin:0 auto; }
+  .cbox { border:1px solid var(--line); border-radius:16px; background:var(--surface); padding:28px 22px; text-align:center; transition:transform .25s, border-color .25s; }
+  .cbox:hover { transform:translateY(-4px); border-color:rgba(0,212,255,0.35); }
+  .cbox .ic { font-size:1.6rem; margin-bottom:12px; }
+  .cbox b { display:block; font-size:1rem; }
+  .cbox span, .cbox a { color:var(--muted); font-size:0.92rem; text-decoration:none; }
+  .cbox a:hover { color:var(--accent); }
+
+  footer { border-top:1px solid var(--line); padding:40px 0 50px; text-align:center; color:var(--muted); font-size:0.88rem; }
+  footer a { color:var(--accent); text-decoration:none; }
+
+  /* Scroll reveal */
+  .reveal { opacity:0; transform:translateY(30px); transition:opacity .7s ease, transform .7s cubic-bezier(.22,1,.36,1); }
+  .reveal.in { opacity:1; transform:translateY(0); }
+
+  @media (max-width:860px) {
+    .features, .steps, .stats, .contact { grid-template-columns:1fr 1fr; }
+    .navlinks a:not(.btn) { display:none; }
+  }
+  @media (max-width:560px) {
+    .features, .steps, .stats, .contact { grid-template-columns:1fr; }
+    .formwrap { padding:26px 20px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="blobs"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div></div>
+<div class="grid-overlay"></div>
+
+<nav>
+  <div class="wrap navrow">
+    <a class="logo" href="#"><img src="assets/icon.png" alt="">Meera Edits</a>
+    <div class="navlinks">
+      <a href="#features">Features</a>
+      <a href="#how">How it works</a>
+      <a href="#feedback">Feedback</a>
+      <a href="#contact">Contact</a>
+      <a class="btn primary small" href="https://github.com/shubhamdreamworld/meera-edits/releases/download/v0.1.0/Meera.Edits-0.1.0-Setup.exe">&#11015; Download</a>
+    </div>
+  </div>
+</nav>
+
+<main>
+  <header class="hero wrap">
+    <span class="eyebrow"><span class="dot"></span> Free &amp; Open Source &middot; 100% Offline</span>
+    <h1>A folder of raw clips in.<br>A <em>finished video</em> out.</h1>
+    <p class="sub">Meera Edits watches every clip you shot, keeps the best moments, cuts the junk, and renders polished exports for every platform — entirely on your own PC. No cloud. No subscription.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/shubhamdreamworld/meera-edits/releases/download/v0.1.0/Meera.Edits-0.1.0-Setup.exe">&#11015; Download for Windows</a>
+      <a class="btn ghost" href="https://github.com/shubhamdreamworld/meera-edits" target="_blank" rel="noopener">&#11088; Star on GitHub</a>
+    </div>
+    <div class="cta-note">Windows 10/11 &middot; ~300 MB installer &middot; MIT License &middot; no account, no key</div>
+    <div class="shot" id="tiltshot"><img src="assets/poster-wide.png" alt="Meera Edits overview"></div>
+
+    <div class="stats">
+      <div class="stat reveal"><b>100%</b><span>Offline &amp; private</span></div>
+      <div class="stat reveal"><b>5</b><span>Export formats per run</span></div>
+      <div class="stat reveal"><b>1000+</b><span>Clips per overnight batch</span></div>
+      <div class="stat reveal"><b>$0</b><span>Forever — MIT licensed</span></div>
+    </div>
+  </header>
+
+  <section id="features">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <h2>Everything the first cut needs, automated</h2>
+        <p>From folder scan to final render, every stage runs locally with a bundled neural network.</p>
+      </div>
+      <div class="features">
+        <div class="card reveal"><div class="ic">&#129504;</div><h3>Offline AI shot selection</h3><p>A bundled ONNX neural network scores every scene for subject clarity, focus and salience — footage never leaves your PC.</p></div>
+        <div class="card reveal"><div class="ic">&#127916;</div><h3>One run, five formats</h3><p>YouTube 16:9, Shorts 9:16, square 1:1, a 45-second teaser and a b-roll compilation from a single analysis pass.</p></div>
+        <div class="card reveal"><div class="ic">&#128483;</div><h3>Speech-safe cuts</h3><p>Silence detection snaps every cut to a natural pause, so a sentence is never sliced in half.</p></div>
+        <div class="card reveal"><div class="ic">&#127761;</div><h3>Runs all night</h3><p>Crash-resume checkpointing, corrupt-file skipping and hang watchdogs keep 1000-clip batches moving to a guaranteed output.</p></div>
+        <div class="card reveal"><div class="ic">&#9986;&#65039;</div><h3>Visual timeline review</h3><p>Pause before render: preview any clip, trim In/Out points with keyboard shortcuts, drop what you don't want.</p></div>
+        <div class="card reveal"><div class="ic">&#127925;</div><h3>Auto ambient music</h3><p>Generated peaceful music lands only on quiet, scenic sections — automatically ducked under every voice.</p></div>
+        <div class="card reveal"><div class="ic">&#9889;</div><h3>GPU accelerated</h3><p>NVIDIA NVENC, Intel Quick Sync and AMD AMF are auto-detected, with a clean CPU fallback.</p></div>
+        <div class="card reveal"><div class="ic">&#128257;</div><h3>Instant re-runs</h3><p>Analysis and rendered segments are cached, so tweaking settings and re-exporting is near instant.</p></div>
+        <div class="card reveal"><div class="ic">&#128274;</div><h3>Private by design</h3><p>No cloud APIs, no telemetry, no account. Open source under MIT — audit every line.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <h2>Three steps to a finished video</h2>
+        <p>The first cut used to take an evening. Now it takes a coffee break.</p>
+      </div>
+      <div class="steps">
+        <div class="step reveal"><h3>Point it at your footage</h3><p>Choose the folder with your raw clips. Meera Edits sorts everything by recorded time and probes every file.</p></div>
+        <div class="step reveal"><h3>Let the AI make the first cut</h3><p>Scenes are scored, junk is dropped, duplicates removed, speech protected. Optionally review the timeline yourself.</p></div>
+        <div class="step reveal"><h3>Export everywhere at once</h3><p>One run renders your main video plus Shorts, square, teaser and b-roll variants, ready to upload.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="feedback">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <h2>Request a feature or share feedback</h2>
+        <p>Meera Edits is built in the open. Tell us what you need next — every message is read.</p>
+      </div>
+      <div class="formwrap reveal">
+        <form name="feedback" method="POST" data-netlify="true" netlify-honeypot="bot-field" action="/?submitted=1">
+          <input type="hidden" name="form-name" value="feedback">
+          <p style="display:none;"><label>Don't fill this out: <input name="bot-field"></label></p>
+          <div class="fgroup"><label for="f-name">Your name</label><input id="f-name" name="name" required placeholder="Your name"></div>
+          <div class="fgroup"><label for="f-email">Email</label><input id="f-email" name="email" type="email" required placeholder="you@example.com"></div>
+          <div class="fgroup"><label for="f-type">Type</label>
+            <select id="f-type" name="type">
+              <option>Feature request</option>
+              <option>Feedback</option>
+              <option>Bug report</option>
+              <option>Question</option>
+            </select>
+          </div>
+          <div class="fgroup"><label for="f-msg">Message</label><textarea id="f-msg" name="message" required placeholder="Describe the feature you need or the feedback you want to share…"></textarea></div>
+          <button class="btn primary" type="submit" style="width:100%; justify-content:center;">Send message &#10148;</button>
+        </form>
+        <div class="form-ok" id="form-ok">&#10003; Thank you! Your message has been sent.</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="contact">
+    <div class="wrap">
+      <div class="sec-head reveal">
+        <h2>Contact</h2>
+        <p>Built by Shubham at IIT Ropar. Reach out directly any time.</p>
+      </div>
+      <div class="contact">
+        <div class="cbox reveal"><div class="ic">&#128222;</div><b>Phone</b><a href="tel:+917011322673">+91 70113 22673</a></div>
+        <div class="cbox reveal"><div class="ic">&#128231;</div><b>Email</b><a href="mailto:shubh971797@gmail.com">shubh971797@gmail.com</a></div>
+        <div class="cbox reveal"><div class="ic">&#128205;</div><b>Location</b><span>IIT Ropar, Rupnagar,<br>Punjab 140001, India</span></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    Meera Edits &middot; Free &amp; open source under the <a href="https://github.com/shubhamdreamworld/meera-edits/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a> &middot; <a href="https://github.com/shubhamdreamworld/meera-edits" target="_blank" rel="noopener">GitHub</a><br>
+    <span style="opacity:0.7;">&copy; 2026 Shubham Dreamworld &middot; IIT Ropar, Rupnagar, Punjab 140001</span>
+  </div>
+</footer>
+
+<script>
+  // Scroll reveal
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
+  }, { threshold: 0.12 });
+  document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
+
+  // Gentle 3D tilt on the hero shot
+  const shot = document.getElementById('tiltshot');
+  if (shot && matchMedia('(pointer:fine)').matches) {
+    shot.addEventListener('mousemove', (e) => {
+      const r = shot.getBoundingClientRect();
+      const x = (e.clientX - r.left) / r.width - 0.5;
+      const y = (e.clientY - r.top) / r.height - 0.5;
+      shot.style.transform = `perspective(1100px) rotateY(${x * 5}deg) rotateX(${ -y * 5}deg)`;
+    });
+    shot.addEventListener('mouseleave', () => { shot.style.transform = ''; });
+  }
+
+  // Show thank-you note after Netlify form redirect
+  if (new URLSearchParams(location.search).get('submitted')) {
+    const ok = document.getElementById('form-ok');
+    if (ok) { ok.style.display = 'block'; document.getElementById('feedback').scrollIntoView(); }
+  }
+</script>
+</body>
+</html>
