@@ -5,6 +5,16 @@ version are hosted on the [GitHub releases page](https://github.com/shubhamdream
 and the live [download page](https://meeraedits.netlify.app/download.html) lists
 them with this changelog.
 
+## v0.1.2 — 2026-07-23
+
+**Cleaner render logs** (no change to video output)
+
+- Benign ffmpeg metadata warnings ("Incorrect BOM value", "Error reading comment frame") from reading downloaded ambient music are no longer shown in the job log — they never affected output. Genuine errors still surface.
+- The repeated per-clip "No natural speech pause found" messages are collapsed into a single summary line (common and expected on drone / scenic footage).
+- Everything from 0.1.1 is included.
+
+Download: [Meera Edits-0.1.2-Setup.exe](https://github.com/shubhamdreamworld/meera-edits/releases/download/v0.1.2/Meera.Edits-0.1.2-Setup.exe)
+
 ## v0.1.1 — 2026-07-23
 
 **Keyless installer**
