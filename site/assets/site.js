@@ -47,7 +47,7 @@
   }, { threshold: 0.5 });
   document.querySelectorAll('[data-count]').forEach((el) => cio.observe(el));
 
-  // Form thank-you after Netlify redirect (?submitted=1)
+  // Form thank-you after the form relay redirects back with ?submitted=1
   if (new URLSearchParams(location.search).get('submitted')) {
     const ok = document.getElementById('form-ok');
     if (ok) { ok.style.display = 'block'; ok.scrollIntoView({ block: 'center' }); }
