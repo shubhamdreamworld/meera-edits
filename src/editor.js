@@ -345,12 +345,12 @@ function parseSilenceEnds(stderrText) {
   return ends.filter((value) => Number.isFinite(value)).sort((a, b) => a - b);
 }
 
-async function snapSegmentToSpeechEnd(segment, tools, config, onLog) {
-  if (!config.snapToSpeech) return segment;
-  if (!segment.hasAudio) return segment;
+async function snapSegmentToSpeechEnd(segment, tools, config) {
+  if (!config.snapToSpeech) return { segment };
+  if (!segment.hasAudio) return { segment };
 
   const maxExtend = Math.max(0, ensureNumber(config.maxSpeechTailExtendSeconds, 2.5));
-  if (maxExtend <= 0.01) return segment;
+  if (maxExtend <= 0.01) return { segment };
 
   const remaining = segment.sourceDuration
     ? Math.max(0, segment.sourceDuration - segment.start)
@@ -359,7 +359,7 @@ async function snapSegmentToSpeechEnd(segment, tools, config, onLog) {
     ? segment.duration + maxExtend
     : Math.min(remaining, segment.duration + maxExtend);
 
-  if (windowDuration <= segment.duration + 0.05) return segment;
+  if (windowDuration <= segment.duration + 0.05) return { segment };
 
   const noiseDb = ensureNumber(config.silenceNoiseDb, -30);
   const silenceMin = Math.max(0.15, ensureNumber(config.silenceMinDuration, 0.35));
@@ -388,10 +388,8 @@ async function snapSegmentToSpeechEnd(segment, tools, config, onLog) {
 
     if (nextSilence !== undefined) {
       const snapped = Math.min(nextSilence, windowDuration);
-      if (snapped > segment.duration + 0.15) {
-        onLog(`Snapped speech end +${(snapped - segment.duration).toFixed(2)}s`);
-      }
-      return { ...segment, duration: snapped };
+      const extend = snapped - segment.duration;
+      return { segment: { ...segment, duration: snapped }, snappedBy: extend > 0.15 ? extend : 0 };
     }
   } catch {
     // If silence detect fails, fall back below.
@@ -400,8 +398,7 @@ async function snapSegmentToSpeechEnd(segment, tools, config, onLog) {
   // Do not use an arbitrary fallback extension: it is exactly what can split a
   // sentence at a worse place. Keep the original boundary when no reliable
   // natural pause was detected in the configured speech window.
-  onLog('No natural speech pause found within the speech window; preserving the existing cut.');
-  return segment;
+  return { segment, noPause: true };
 }
 
 async function snapTimelineToSpeechEnds(segments, tools, config, onLog) {
@@ -431,20 +428,31 @@ async function snapTimelineToSpeechEnds(segments, tools, config, onLog) {
   }
 
   const result = [];
+  let snappedCount = 0;
+  let maxExtend = 0;
+  let noPauseCount = 0;
   for (const [index, segment] of segments.entries()) {
-    if (segment.isRecap) {
+    if (segment.isRecap || segment.isJourneyCoverage || !snapIndexSet.has(index)) {
       result.push(segment);
       continue;
     }
-    if (segment.isJourneyCoverage) {
-      result.push(segment);
-      continue;
+    const outcome = await snapSegmentToSpeechEnd(segment, tools, config);
+    if (outcome.snappedBy) {
+      snappedCount += 1;
+      maxExtend = Math.max(maxExtend, outcome.snappedBy);
+    } else if (outcome.noPause) {
+      noPauseCount += 1;
     }
-    if (!snapIndexSet.has(index)) {
-      result.push(segment);
-      continue;
-    }
-    result.push(await snapSegmentToSpeechEnd(segment, tools, config, onLog));
+    result.push(outcome.segment);
+  }
+
+  // One summary line instead of a message per clip: drone/scenic footage often
+  // has no speech pause in range, which is expected, not a problem.
+  if (snappedCount) {
+    onLog(`Extended ${snappedCount} cut${snappedCount === 1 ? '' : 's'} to a natural speech pause (up to +${maxExtend.toFixed(1)}s).`);
+  }
+  if (noPauseCount) {
+    onLog(`${noPauseCount} clip${noPauseCount === 1 ? '' : 's'} had no natural pause in range; original cuts kept.`);
   }
   return result;
 }
