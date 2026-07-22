@@ -1,0 +1,55 @@
+{
+  "name": "Meera Built-in AI Ensemble",
+  "defaults": {
+    "source": "onnxmodelzoo/mobilenetv2-10",
+    "sourceUrl": "https://huggingface.co/onnxmodelzoo/mobilenetv2-10",
+    "license": "Apache-2.0",
+    "modelPath": "mobilenetv2-10.onnx",
+    "width": 224,
+    "height": 224,
+    "sampleFps": 0.5,
+    "maxFrames": 2,
+    "layout": "nchw",
+    "mean": [0.485, 0.456, 0.406],
+    "std": [0.229, 0.224, 0.225],
+    "executionProviders": ["cpu"]
+  },
+  "models": [
+    {
+      "id": "object-recognizer",
+      "name": "MobileNetV2 Object Recognizer",
+      "role": "recognizable subject detection",
+      "inputName": "input",
+      "outputName": "output",
+      "outputTransform": "classification_confidence",
+      "weight": 0.42
+    },
+    {
+      "id": "semantic-margin",
+      "name": "MobileNetV2 Semantic Margin",
+      "role": "clear versus ambiguous scene ranking",
+      "inputName": "input",
+      "outputName": "output",
+      "outputTransform": "classification_margin",
+      "weight": 0.24
+    },
+    {
+      "id": "focus-confidence",
+      "name": "MobileNetV2 Focus Confidence",
+      "role": "visually decisive footage scoring",
+      "inputName": "input",
+      "outputName": "output",
+      "outputTransform": "entropy_confidence",
+      "weight": 0.20
+    },
+    {
+      "id": "salience-activation",
+      "name": "MobileNetV2 Salience Activation",
+      "role": "strong visual activation scoring",
+      "inputName": "input",
+      "outputName": "output",
+      "outputTransform": "top_activation",
+      "weight": 0.14
+    }
+  ]
+}

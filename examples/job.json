@@ -1,0 +1,13 @@
+{
+  "input": "C:/Users/HP/Videos/raw",
+  "output": "C:/Users/HP/Videos/final/auto-edit.mp4",
+  "durationMode": "full",
+  "segmentMinutes": 0.2,
+  "performanceMode": "balanced",
+  "minScore": 0.38,
+  "outputMode": "auto",
+  "fitMode": "blur",
+  "resolution": "1920x1080",
+  "fps": 30,
+  "keepTemp": false
+}

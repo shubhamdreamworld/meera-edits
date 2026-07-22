@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Meera Edits — Documentation</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', Inter, system-ui, sans-serif; color: #16181d; line-height: 1.55; font-size: 11pt; }
+  .page { page-break-after: always; padding: 6px 2px; }
+  .page:last-child { page-break-after: auto; }
+  h1 { font-size: 26pt; letter-spacing: -0.02em; font-weight: 900; }
+  h2 { font-size: 16pt; font-weight: 800; margin: 22px 0 8px; padding-bottom: 5px; border-bottom: 2px solid #00b8e0; letter-spacing: -0.01em; }
+  h3 { font-size: 12.5pt; font-weight: 800; margin: 16px 0 5px; color: #0a6c85; }
+  p { margin: 6px 0; }
+  ul, ol { margin: 6px 0 6px 22px; }
+  li { margin: 3px 0; }
+  code { font-family: Consolas, monospace; font-size: 9.5pt; background: #eef3f6; border-radius: 4px; padding: 1px 5px; }
+  pre { font-family: Consolas, monospace; font-size: 9pt; background: #0d1420; color: #d7e5ee; border-radius: 8px; padding: 12px 14px; margin: 8px 0; white-space: pre-wrap; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #d6dde3; padding: 6px 9px; text-align: left; vertical-align: top; }
+  th { background: #eaf6fa; font-weight: 800; }
+  .cover { height: 96vh; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; position: relative; }
+  .cover .mark { width: 110px; height: 110px; border-radius: 26px; overflow: hidden; box-shadow: 0 14px 40px rgba(0,150,190,0.35); margin-bottom: 30px; }
+  .cover .mark img { width: 100%; height: 100%; object-fit: cover; }
+  .cover h1 { font-size: 38pt; }
+  .cover .tag { color: #0090b6; font-weight: 700; text-transform: uppercase; letter-spacing: 0.28em; font-size: 11pt; margin-top: 8px; }
+  .cover .desc { margin-top: 26px; font-size: 13pt; color: #45505c; max-width: 520px; }
+  .cover .foot { position: absolute; bottom: 0; color: #7d8894; font-size: 9.5pt; }
+  .pillrow { display: flex; gap: 8px; margin-top: 26px; }
+  .pill { border: 1.5px solid #00b8e0; color: #0083a6; border-radius: 99px; padding: 5px 16px; font-size: 10pt; font-weight: 700; }
+  .note { background: #fff8e6; border-left: 4px solid #eab308; border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: 10pt; }
+  .tip { background: #e9fbf1; border-left: 4px solid #10b981; border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: 10pt; }
+  .kbd { display: inline-block; border: 1px solid #c3ccd4; border-bottom-width: 2px; border-radius: 5px; background: #f6f8fa; font-family: Consolas, monospace; font-size: 9pt; padding: 1px 7px; }
+</style>
+</head>
+<body>
+
+<div class="page cover">
+  <div class="mark"><img src="../public/app-icon.png" alt=""></div>
+  <h1>Meera Edits</h1>
+  <div class="tag">Offline AI Video Editor &middot; User Guide</div>
+  <div class="desc">Turn a folder of raw clips into a polished, chronological video — automatically. Meera Edits analyzes every clip on your own PC, keeps the strongest moments, protects speech, and renders export-ready videos for every platform.</div>
+  <div class="pillrow"><span class="pill">100% Offline</span><span class="pill">Free &amp; Open Source</span><span class="pill">Windows</span></div>
+  <div class="foot">Meera Edits Documentation &middot; MIT License &middot; github.com &middot; version 0.1.0</div>
+</div>
+
+<div class="page">
+  <h2>1. What Meera Edits does</h2>
+  <p>Point Meera Edits at a folder of footage. It then:</p>
+  <ol>
+    <li><b>Discovers &amp; sorts</b> every video by its recorded time (metadata first, file time as fallback), keeping your story chronological.</li>
+    <li><b>Analyzes</b> each candidate scene for sharpness, exposure, contrast, motion, stability, and audio quality.</li>
+    <li><b>Scores with AI</b> — a bundled offline MobileNetV2 neural network rates each scene at three sampled frames for recognizable subjects, clarity, and salience. No cloud, no upload.</li>
+    <li><b>Rejects junk</b> — very dark, blurry, or shaky footage and near-duplicate scenes are dropped automatically.</li>
+    <li><b>Guarantees coverage</b> — every source video earns at least one moment in the final cut (journey coverage).</li>
+    <li><b>Protects speech</b> — cuts snap to natural pauses so sentences are never sliced mid-word.</li>
+    <li><b>Builds a recap hook</b> — an optional fast teaser of the best moments opens the video.</li>
+    <li><b>Lets you review</b> — an optional visual timeline editor pauses before render for manual trims.</li>
+    <li><b>Adds music intelligently</b> — generated peaceful ambience placed only over quiet, scenic sections, ducked under speech.</li>
+    <li><b>Renders</b> with ffmpeg — GPU-accelerated when available (NVENC / QuickSync / AMF), CPU fallback otherwise.</li>
+  </ol>
+
+  <h2>2. Feature overview</h2>
+  <table>
+    <tr><th>Feature</th><th>What it gives you</th></tr>
+    <tr><td>Offline AI shot selection</td><td>Bundled ONNX neural network scores every scene locally; nothing leaves your PC</td></tr>
+    <tr><td>Multi-format export</td><td>One analysis pass renders YouTube (16:9), Shorts (9:16), Square (1:1), Teaser and B-roll variants</td></tr>
+    <tr><td>Mixed orientation handling</td><td>Portrait, landscape and square clips blend cleanly with blurred-background fill</td></tr>
+    <tr><td>Speech-safe cutting</td><td>Silence detection extends cuts to the nearest natural pause</td></tr>
+    <tr><td>Timeline review editor</td><td>Card-based review with live preview, In/Out trimming, clip removal, keyboard shortcuts</td></tr>
+    <tr><td>Auto ambient music</td><td>Original generated ambience on scenic/quiet sections, side-chain ducked under voices</td></tr>
+    <tr><td>Voice enhancement</td><td>Noise reduction, EQ and loudness normalization on speech</td></tr>
+    <tr><td>Overnight durability</td><td>1000+ clip runs: corrupt files skipped, hung processes killed, crash-resume checkpointing</td></tr>
+    <tr><td>Smart caching</td><td>Analysis and rendered-segment caches make re-runs near instant</td></tr>
+    <tr><td>GPU acceleration</td><td>NVIDIA NVENC, Intel Quick Sync, AMD AMF auto-detected with CPU fallback</td></tr>
+  </table>
+</div>
+
+<div class="page">
+  <h2>3. The interface</h2>
+  <p>Meera Edits uses a dark, studio-style workbench with cyan and violet accents, glassy panels, and smooth micro-animations.</p>
+  <h3>Left panel — Job setup</h3>
+  <ul>
+    <li><b>Input folder</b> — where your raw clips live (subfolders included by default).</li>
+    <li><b>Output file</b> — where the finished MP4 goes.</li>
+    <li><b>Edit goal &amp; Variant pack</b> — one-click presets that configure everything else.</li>
+    <li><b>Toggles</b> — animated switches for recap, speech snapping, auto music, timeline review, and more.</li>
+  </ul>
+  <h3>Status band</h3>
+  <p>Live tiles for job status, selected duration, clip count, speed mode, and export format, with animated progress meters for each stage: scanning, analysis, clip rendering, transitions, audio mix, finalizing.</p>
+  <h3>Timeline Editor</h3>
+  <p>When <i>Review timeline before render</i> is on, the app pauses after analysis and shows every chosen clip as a card: source name, time range, quality score (color-coded), AI score, and status (active / removed / music marked / AI favorite). Click any card to open the trim studio:</p>
+  <ul>
+    <li>Live video preview (an H.264 proxy is generated automatically, so any camera format plays — including HEVC drone footage). It opens <b>paused on the In point</b>.</li>
+    <li>Dual-handle range rail for In/Out points with a moving playhead.</li>
+    <li>Keyboard control: <span class="kbd">Space</span> play/pause &middot; <span class="kbd">I</span>/<span class="kbd">O</span> set In/Out at playhead &middot; <span class="kbd">&larr;</span>/<span class="kbd">&rarr;</span> step 0.5s (<span class="kbd">Shift</span> = 0.05s) &middot; <span class="kbd">Del</span> remove/restore &middot; <span class="kbd">Enter</span> save &middot; <span class="kbd">Esc</span> close.</li>
+  </ul>
+  <p>Press <b>Continue to Render</b> to render your edited timeline, or <b>Skip Editing</b> to accept the AI's selection.</p>
+
+  <h2>4. How to edit a video, step by step</h2>
+  <ol>
+    <li><b>Install &amp; launch</b> Meera Edits (no key or account needed).</li>
+    <li><b>Choose the input folder</b> containing your raw clips.</li>
+    <li><b>Choose the output file</b> location and name.</li>
+    <li><b>Pick an Edit goal</b> — <i>Balanced</i> is the right default for most trips.</li>
+    <li><b>Pick a Variant pack</b> — <i>Full video</i> for one main video, <i>Full + Shorts</i> to add vertical and square cuts, <i>Social pack</i> for everything.</li>
+    <li><b>Toggle extras</b> — turn on <i>Auto music</i> for scenic footage and <i>Review timeline</i> if you want manual control.</li>
+    <li><b>Run</b>. Watch the progress meters; large jobs can be left unattended (even overnight — the run is crash-resumable).</li>
+    <li>If reviewing: trim, remove, or restore clips, then <b>Continue to Render</b>.</li>
+    <li>Open the finished video straight from the app.</li>
+  </ol>
+  <div class="tip"><b>Tip:</b> Re-running with different settings is fast — analysis results and rendered segments are cached, so only what changed gets recomputed.</div>
+</div>
+
+<div class="page">
+  <h2>5. Which options should I choose?</h2>
+  <table>
+    <tr><th>You want&hellip;</th><th>Choose</th></tr>
+    <tr><td>A quick first look at what the app picks</td><td>Speed mode <b>Turbo</b>, Duration <b>Target &middot; 1&ndash;2 minutes</b></td></tr>
+    <tr><td>The best-looking final video</td><td>Speed mode <b>Quality</b> (AI scores every candidate, slower render preset)</td></tr>
+    <tr><td>A full trip film with every location included</td><td>Duration mode <b>Full journey</b> + Journey coverage <b>On</b></td></tr>
+    <tr><td>Instagram / TikTok / Shorts content</td><td>Variant pack <b>Full + Shorts</b> (adds 9:16 max-60s and 1:1 cuts)</td></tr>
+    <tr><td>Cinematic scenic footage with music</td><td><b>Auto music On</b> — music lands only on quiet scenic parts</td></tr>
+    <tr><td>Talking / vlog footage</td><td><b>Speech snapping On</b> (default) + <b>Voice enhance On</b></td></tr>
+    <tr><td>Manual control over the final cut</td><td><b>Review timeline before render On</b></td></tr>
+    <tr><td>An overnight 1000-clip batch</td><td>Speed mode <b>Balanced</b>, leave it running &mdash; durability is automatic</td></tr>
+  </table>
+
+  <h3>Speed modes</h3>
+  <table>
+    <tr><th>Mode</th><th>Analysis</th><th>AI depth</th><th>Render</th><th>Best for</th></tr>
+    <tr><td>Turbo</td><td>Fast scan, no audio pass</td><td>Off</td><td>Fastest preset</td><td>Previews, drafts</td></tr>
+    <tr><td>Balanced</td><td>Concurrent scan, audio on shortlist</td><td>Shortlist</td><td>Good quality</td><td>Everyday edits</td></tr>
+    <tr><td>Quality</td><td>Deep scan, audio on all</td><td>All candidates</td><td>Slow preset, low CRF</td><td>Final masters</td></tr>
+  </table>
+
+  <h2>6. Command line (advanced)</h2>
+<pre>meera-edits --input "C:\Videos\raw" --output "C:\Videos\final\trip.mp4"
+  --duration-mode full --performance-mode balanced
+  --variants youtube,shorts --auto-music true</pre>
+  <p>Key flags: <code>--variants all</code> (five exports from one analysis), <code>--dry-run</code> (selection without rendering), <code>--ai-analysis-mode off|shortlist|all</code>, <code>--gpu-mode auto|on|off</code>, <code>--min-score 0.52</code>, <code>--fit-mode blur|pad</code>, <code>--overlay-text "..."</code>. Run <code>--help</code> for the full list.</p>
+
+  <h2>7. System requirements</h2>
+  <ul>
+    <li>Windows 10/11, 64-bit &middot; 8 GB RAM minimum (16 GB recommended for 4K)</li>
+    <li>Any modern CPU; NVIDIA/Intel/AMD GPU optional for faster encoding</li>
+    <li>Disk space roughly 2&times; the size of your selected footage for temporary renders</li>
+  </ul>
+  <div class="note"><b>Privacy:</b> every stage — analysis, AI scoring, rendering — runs locally. Your footage never leaves your computer.</div>
+</div>
+
+</body>
+</html>
