@@ -1,0 +1,36 @@
+[
+  {
+    "version": "0.1.1",
+    "tag": "v0.1.1",
+    "date": "2026-07-23",
+    "latest": true,
+    "title": "Keyless installer",
+    "size": "~300 MB",
+    "asset": "https://github.com/shubhamdreamworld/meera-edits/releases/download/v0.1.1/Meera.Edits-0.1.1-Setup.exe",
+    "release": "https://github.com/shubhamdreamworld/meera-edits/releases/tag/v0.1.1",
+    "notes": [
+      "Keyless install — the installation-key prompt and license check are fully removed. No key, no account.",
+      "HEVC / H.265 trim preview fix — drone and phone footage now previews correctly in the timeline editor via an on-the-fly H.264 proxy, opening paused on the In point.",
+      "Overnight durability — watchdog timeouts, transient-failure retries, corrupt-file skipping, and crash-resume checkpointing for 1000+ clip batches.",
+      "Correct Meera Edits app & installer icon embedded.",
+      "Timeline trim editor keyboard shortcuts and refreshed UI."
+    ]
+  },
+  {
+    "version": "0.1.0",
+    "tag": "v0.1.0",
+    "date": "2026-07-23",
+    "latest": false,
+    "title": "Initial public release",
+    "size": "~300 MB",
+    "asset": "https://github.com/shubhamdreamworld/meera-edits/releases/download/v0.1.0/Meera.Edits-0.1.0-Setup.exe",
+    "release": "https://github.com/shubhamdreamworld/meera-edits/releases/tag/v0.1.0",
+    "notes": [
+      "First public release of Meera Edits.",
+      "Offline AI shot selection with a bundled ONNX neural network.",
+      "Multi-format export — YouTube, Shorts, square, teaser and b-roll from one analysis pass.",
+      "Speech-safe cutting, journey coverage, junk & duplicate rejection.",
+      "Visual timeline review editor and GPU-accelerated ffmpeg rendering."
+    ]
+  }
+]
