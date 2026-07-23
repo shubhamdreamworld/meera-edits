@@ -145,7 +145,10 @@ Outputs are named from the base `--output` path, e.g. `trip.youtube.mp4`, `trip.
 - `--snap-speech-max-segments 80`: cap costly speech-tail snapping on very large edits
 - `--flat`: scan only the selected folder
 - `--skip-audio-analysis`: faster visual-only scoring
-- `--overlay-style creator`: animated creator-style lower text, or `clean`
+- `maxSimilarVideos` (config/desktop, default 3): when many source videos are near-identical (repeated takes of the same scene), keep only the best few and skip the rest entirely rather than sampling from every one
+- `videoSimilarityThreshold` (config/desktop, default 0.88): how similar two source videos must be (AI embedding cosine similarity, or perceptual hash if AI is off) to count as the same repeated footage
+- `qualityEnhance` (config/desktop, default on for `balanced`/`quality`, off for `turbo`): applies a light denoise + sharpen pass to every rendered clip
+- `recapEnabled` (config/desktop, default off): prepend a fast highlights teaser before the chronological timeline — off by default so a plain run stays strictly in shooting-time order
 
 ## Built-In Offline Deep Learning
 

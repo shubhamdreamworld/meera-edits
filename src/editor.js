@@ -34,6 +34,9 @@ export const DEFAULT_CONFIG = {
   aiWeight: 0.2,
   aiMaxCandidates: 0,
   aiSimilarityThreshold: 0.9,
+  maxSimilarVideos: 3,
+  videoSimilarityThreshold: 0.88,
+  qualityEnhance: true,
   minSharpnessScore: 0.22,
   minExposureScore: 0.25,
   minStabilityScore: 0.30,
@@ -44,7 +47,9 @@ export const DEFAULT_CONFIG = {
   silenceNoiseDb: -30,
   silenceMinDuration: 0.35,
   snapSpeechMaxSegments: 22,
-  recapEnabled: true,
+  // Off by default: prepending a highlights teaser is a deliberate opt-in
+  // effect, not the expected behavior for a plain chronological edit.
+  recapEnabled: false,
   recapSeconds: 25,
   recapClipSeconds: 1,
   recapMaxClipsPerSource: 2,
@@ -152,7 +157,8 @@ export function normalizeConfig(rawConfig = {}) {
       aiAnalysisMode: 'off',
       snapSpeechMaxSegments: 10,
       crf: 22,
-      preset: 'ultrafast'
+      preset: 'ultrafast',
+      qualityEnhance: false
     },
     balanced: {
       sampleFps: 0.5,
@@ -164,7 +170,8 @@ export function normalizeConfig(rawConfig = {}) {
       aiAnalysisMode: 'shortlist',
       snapSpeechMaxSegments: 20,
       crf: 20,
-      preset: 'veryfast'
+      preset: 'veryfast',
+      qualityEnhance: true
     },
     quality: {
       sampleFps: 1,
@@ -176,7 +183,8 @@ export function normalizeConfig(rawConfig = {}) {
       aiAnalysisMode: 'all',
       snapSpeechMaxSegments: 28,
       crf: 18,
-      preset: 'medium'
+      preset: 'medium',
+      qualityEnhance: true
     }
   }[config.performanceMode];
 
@@ -226,6 +234,8 @@ export function normalizeConfig(rawConfig = {}) {
     'aiMaxCandidates',
     'aiWeight',
     'aiSimilarityThreshold',
+    'maxSimilarVideos',
+    'videoSimilarityThreshold',
     'minSharpnessScore',
     'minExposureScore',
     'minStabilityScore',
@@ -267,6 +277,7 @@ export function normalizeConfig(rawConfig = {}) {
   config.rejectGarbage = config.rejectGarbage !== false && config.rejectGarbage !== 'false';
   config.voiceEnhance = config.voiceEnhance !== false && config.voiceEnhance !== 'false';
   config.audioMastering = config.audioMastering !== false && config.audioMastering !== 'false';
+  config.qualityEnhance = config.qualityEnhance !== false && config.qualityEnhance !== 'false';
   // Music: musicMode is the master control. Fall back to the legacy autoMusic
   // boolean when musicMode is not supplied (true -> smart, false -> off).
   const allowedMusicModes = new Set(['off', 'smart', 'full']);
@@ -533,24 +544,38 @@ function tuneLargeJourneyRuntime(config, videoCount, rawConfig, onLog) {
   return tuned;
 }
 
-function logJourneyCoverage(selected, videos, onLog) {
-  if (!selected.length || !videos.length) return;
+// Video-level dedup (see analyzer.js groupAndFilterDuplicateVideos) already
+// dropped whole source videos it judged to be repeats of a kept one. Journey
+// coverage's job is to guarantee every video that was actually meant to be in
+// the edit gets a moment — a video dropped as an intentional duplicate is not
+// "missing," so coverage must only apply to videos that survived that pass.
+function coverageEligibleVideos(videos, candidates) {
+  const survivingPaths = new Set(candidates.map((candidate) => candidate.filePath));
+  return videos.filter((video) => survivingPaths.has(video.filePath));
+}
+
+function logJourneyCoverage(selected, videos, candidates, onLog) {
+  const eligible = coverageEligibleVideos(videos, candidates);
+  if (!selected.length || !eligible.length) return;
+  const skipped = videos.length - eligible.length;
+  const skippedNote = skipped ? ` (${skipped} near-duplicate video${skipped === 1 ? '' : 's'} intentionally skipped)` : '';
   const selectedSources = new Set(selected.map((segment) => segment.filePath));
-  const missing = videos.filter((video) => !selectedSources.has(video.filePath));
+  const missing = eligible.filter((video) => !selectedSources.has(video.filePath));
   if (!missing.length) {
-    onLog(`Journey coverage: included all ${videos.length} source videos.`);
+    onLog(`Journey coverage: included all ${eligible.length} source videos${skippedNote}.`);
     return;
   }
-  onLog(`Journey coverage: ${selectedSources.size}/${videos.length} source videos represented.`);
+  onLog(`Journey coverage: ${selectedSources.size}/${eligible.length} source videos represented${skippedNote}.`);
 }
 
 function ensureAllVideosRepresented(selected, candidates, videos, config, onLog) {
   if (config.journeyCoverageMode === 'off') return selected;
-  if (!videos.length) return selected;
+  const eligible = coverageEligibleVideos(videos, candidates);
+  if (!eligible.length) return selected;
 
   const existing = [...selected];
   const selectedSources = new Set(existing.map((segment) => segment.filePath));
-  const missing = videos.filter((video) => !selectedSources.has(video.filePath));
+  const missing = eligible.filter((video) => !selectedSources.has(video.filePath));
   if (!missing.length) return existing;
 
   const coverageSeconds = isFullDurationMode(config)
@@ -915,7 +940,7 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   if (!selected.length) {
     throw new Error('No usable footage could be selected from the input videos.');
   }
-  logJourneyCoverage(selected, videos, onLog);
+  logJourneyCoverage(selected, videos, candidates, onLog);
 
   const recapSegments = buildRecapSegments(selected, tunedConfig);
   const coveredSelection = ensureAllVideosRepresented(selected, candidates, videos, tunedConfig, onLog);
@@ -1316,7 +1341,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     } else {
       selected = selectSegmentsFromCandidates(scoredCandidates, config, onLog);
       selected = ensureAllVideosRepresented(selected, scoredCandidates, videos, config, onLog);
-      logJourneyCoverage(selected, videos, onLog);
+      logJourneyCoverage(selected, videos, scoredCandidates, onLog);
     }
 
     const recapSegments = buildRecapSegments(selected, config);

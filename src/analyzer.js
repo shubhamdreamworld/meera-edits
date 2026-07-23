@@ -53,6 +53,96 @@ export function cosineSimilarity(a, b) {
   return denom > 0 ? dot / denom : 0;
 }
 
+function bestCandidatePerVideo(scoredCandidates) {
+  const map = new Map();
+  for (const candidate of scoredCandidates) {
+    const previous = map.get(candidate.filePath);
+    if (!previous || candidate.score > previous.score) map.set(candidate.filePath, candidate);
+  }
+  return map;
+}
+
+function videoSimilarity(a, b) {
+  if (Array.isArray(a.aiEmbedding) && Array.isArray(b.aiEmbedding) && a.aiEmbedding.length) {
+    return cosineSimilarity(a.aiEmbedding, b.aiEmbedding);
+  }
+  const hashA = a.metrics?.visual?.hash;
+  const hashB = b.metrics?.visual?.hash;
+  if (typeof hashA === 'bigint' && typeof hashB === 'bigint') {
+    return 1 - hammingDistance64(hashA, hashB) / 64;
+  }
+  return 0;
+}
+
+// When a shoot produces many near-identical source videos (the same rafting
+// run filmed repeatedly, a dozen takes of the same shot, etc.), scoring and
+// selecting from every one of them wastes time and still ends up repeating
+// the same moment in the final edit. This groups whole SOURCE VIDEOS (not
+// segments) by visual similarity of their best moment and keeps only the
+// best few per group; the rest are dropped before selection, except for any
+// individual clip that scores well enough to stand on its own merit.
+function groupAndFilterDuplicateVideos(scoredCandidates, config, onLog) {
+  if (config.diversityMode !== 'on') return scoredCandidates;
+  const maxSimilarVideos = Math.max(1, Math.floor(ensureNumber(config.maxSimilarVideos, 3)));
+  const videoPaths = [...new Set(scoredCandidates.map((c) => c.filePath))];
+  if (videoPaths.length <= maxSimilarVideos) return scoredCandidates;
+
+  const bestPerVideo = bestCandidatePerVideo(scoredCandidates);
+  const threshold = clamp(ensureNumber(config.videoSimilarityThreshold, 0.88), 0.5, 0.999);
+
+  const clusters = [];
+  for (const filePath of videoPaths) {
+    const rep = bestPerVideo.get(filePath);
+    let cluster = clusters.find((c) => videoSimilarity(rep, c.rep) >= threshold);
+    if (!cluster) {
+      cluster = { rep, members: [] };
+      clusters.push(cluster);
+    }
+    cluster.members.push(filePath);
+  }
+
+  const keepSet = new Set();
+  // A dropped video's best clip only survives if it clearly outperforms the
+  // weakest video that WAS kept in its own cluster — not just "good in
+  // isolation". Near-duplicate footage of decent quality (the common case:
+  // many similar takes of the same scene) almost always scores well on its
+  // own, so a flat absolute bar here would let nearly everything back in and
+  // silently defeat the whole point of this pass.
+  const outperformMargin = 0.08;
+  let droppedVideos = 0;
+  let rescuedVideos = 0;
+  let groupCount = 0;
+  for (const cluster of clusters) {
+    if (cluster.members.length <= maxSimilarVideos) {
+      for (const member of cluster.members) keepSet.add(member);
+      continue;
+    }
+    groupCount += 1;
+    const ranked = [...cluster.members].sort((a, b) => (bestPerVideo.get(b)?.score || 0) - (bestPerVideo.get(a)?.score || 0));
+    const cutoff = bestPerVideo.get(ranked[maxSimilarVideos - 1])?.score || 0;
+    ranked.forEach((filePath, index) => {
+      if (index < maxSimilarVideos) {
+        keepSet.add(filePath);
+        return;
+      }
+      const score = bestPerVideo.get(filePath)?.score || 0;
+      if (score >= cutoff + outperformMargin) {
+        keepSet.add(filePath);
+        rescuedVideos += 1;
+      } else {
+        droppedVideos += 1;
+      }
+    });
+  }
+
+  if (!droppedVideos) return scoredCandidates;
+
+  const filtered = scoredCandidates.filter((c) => keepSet.has(c.filePath));
+  const rescueNote = rescuedVideos ? `, ${rescuedVideos} standout${rescuedVideos === 1 ? '' : 's'} kept anyway` : '';
+  onLog(`Video-level dedup: found ${groupCount} group${groupCount === 1 ? '' : 's'} of near-identical footage; kept the best ${maxSimilarVideos} video${maxSimilarVideos === 1 ? '' : 's'} per group and skipped ${droppedVideos} repetitive video${droppedVideos === 1 ? '' : 's'}${rescueNote}.`);
+  return filtered;
+}
+
 // Upgrade the perceptual-hash clusters with the AI embeddings from the scoring
 // pass. Two shots of the same subject from a different angle produce similar
 // embeddings but different hashes, so this merges them into one cluster and the
@@ -824,8 +914,10 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
     refineClustersWithEmbeddings(scoredCandidates, config, onLog);
   }
 
+  const deduplicated = groupAndFilterDuplicateVideos(scoredCandidates, config, onLog);
+
   await flushAnalysisCaches();
-  return scoredCandidates;
+  return deduplicated;
 }
 
 export function selectSegmentsFromCandidates(scoredCandidates, config, onLog = () => {}) {

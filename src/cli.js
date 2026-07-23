@@ -38,7 +38,15 @@ Options:
   --overlay-text              text to show periodically
   --overlay-every-seconds     show interval seconds
   --overlay-duration-seconds  overlay visible seconds
-  --overlay-style             creator or clean
+  --overlay-style             minimal, elegant, bold, lowerthird, or boxed
+  --overlay-font               auto, "segoe ui semibold", calibri, georgia, "times new roman", bahnschrift, impact, verdana
+  --overlay-accent             hex accent colour, e.g. #12b3a6
+  --overlay-position           bottom, center, or top
+  --overlay-animation          fade, slide, or none
+  --music-mode                 off, smart, or full (background music)
+  --max-similar-videos         keep only the best N near-identical source videos, default 3
+  --video-similarity-threshold how similar videos must be to count as repeats, default 0.88
+  --quality-enhance             true or false (light denoise + sharpen pass)
   --transition-enabled        true or false
   --transition-seconds        transition duration seconds
   --transition-style          fade, fadeblack, fadewhite, wipeleft, smoothleft
@@ -99,6 +107,10 @@ function withCliValues(config, values) {
     'overlay-every-seconds': 'overlayEverySeconds',
     'overlay-duration-seconds': 'overlayDurationSeconds',
     'overlay-style': 'overlayStyle',
+    'overlay-font': 'overlayFont',
+    'overlay-accent': 'overlayAccent',
+    'overlay-position': 'overlayPosition',
+    'overlay-animation': 'overlayAnimation',
     'transition-enabled': 'transitionEnabled',
     'transition-seconds': 'transitionSeconds',
     'transition-style': 'transitionStyle',
@@ -110,6 +122,10 @@ function withCliValues(config, values) {
     fps: 'fps',
     music: 'music',
     'auto-music': 'autoMusic',
+    'music-mode': 'musicMode',
+    'max-similar-videos': 'maxSimilarVideos',
+    'video-similarity-threshold': 'videoSimilarityThreshold',
+    'quality-enhance': 'qualityEnhance',
     'timeline-edit': 'timelineEdit',
     'gpu-mode': 'gpuMode'
   };
@@ -173,6 +189,14 @@ async function main() {
       'overlay-every-seconds': { type: 'string' },
       'overlay-duration-seconds': { type: 'string' },
       'overlay-style': { type: 'string' },
+      'overlay-font': { type: 'string' },
+      'overlay-accent': { type: 'string' },
+      'overlay-position': { type: 'string' },
+      'overlay-animation': { type: 'string' },
+      'music-mode': { type: 'string' },
+      'max-similar-videos': { type: 'string' },
+      'video-similarity-threshold': { type: 'string' },
+      'quality-enhance': { type: 'string' },
       'transition-enabled': { type: 'string' },
       'transition-seconds': { type: 'string' },
       'transition-style': { type: 'string' },

@@ -473,13 +473,22 @@ function segmentAudioFilter(config) {
   return voiceFilter(config);
 }
 
+// Light denoise + gentle sharpen applied to the source before scaling.
+// Conservative settings (small hqdn3d radius, mild unsharp) so it stays fast
+// and never looks over-processed; skipped in turbo mode for speed.
+function qualityEnhanceFilter(config) {
+  if (config.qualityEnhance === false) return '';
+  return 'hqdn3d=1.5:1.5:4:4,unsharp=5:5:0.5:5:5:0.0,';
+}
+
 function renderFilter(config) {
   const resolution = parseResolution(config.resolution);
   const fps = ensureNumber(config.fps, 30);
   const fitMode = config.fitMode || 'blur';
+  const pre = qualityEnhanceFilter(config);
 
   if (fitMode === 'smart') {
-    return [
+    return pre + [
       `scale=${resolution.width}:${resolution.height}:force_original_aspect_ratio=increase`,
       `crop=${resolution.width}:${resolution.height}`,
       'setsar=1',
@@ -490,7 +499,7 @@ function renderFilter(config) {
   }
 
   if (fitMode === 'blur') {
-    return [
+    return pre + [
       'split[bg][fg]',
       `[bg]scale=${resolution.width}:${resolution.height}:force_original_aspect_ratio=increase,crop=${resolution.width}:${resolution.height},boxblur=28:1,eq=brightness=-0.05:saturation=0.82[base]`,
       `[fg]scale=${resolution.width}:${resolution.height}:force_original_aspect_ratio=decrease[fit]`,
@@ -498,7 +507,7 @@ function renderFilter(config) {
     ].join(';');
   }
 
-  return [
+  return pre + [
     `scale=${resolution.width}:${resolution.height}:force_original_aspect_ratio=decrease`,
     `pad=${resolution.width}:${resolution.height}:(ow-iw)/2:(oh-ih)/2`,
     'setsar=1',
