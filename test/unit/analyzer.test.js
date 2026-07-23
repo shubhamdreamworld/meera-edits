@@ -10,6 +10,7 @@ import {
   parseVolumeDetect,
   isGarbageCandidate,
   selectSegmentsFromCandidates,
+  cosineSimilarity,
   DEFAULT_AUDIO_SCORE,
   FRAME_WIDTH,
   FRAME_HEIGHT,
@@ -268,5 +269,25 @@ describe('selectSegmentsFromCandidates full journey diversity', () => {
     });
 
     expect(diverse).toHaveLength(3);
+  });
+});
+
+describe('cosineSimilarity', () => {
+  it('returns 1 for identical vectors', () => {
+    expect(cosineSimilarity([1, 2, 3], [1, 2, 3])).toBeCloseTo(1, 5);
+  });
+
+  it('is high for same-direction vectors (same scene, different exposure)', () => {
+    expect(cosineSimilarity([0.9, 0.1, 0.2], [1.0, 0.12, 0.22])).toBeGreaterThan(0.98);
+  });
+
+  it('is low for unrelated vectors', () => {
+    expect(cosineSimilarity([1, 0, 0], [0, 1, 0])).toBeCloseTo(0, 5);
+  });
+
+  it('handles empty or mismatched input safely', () => {
+    expect(cosineSimilarity([], [1, 2])).toBe(0);
+    expect(cosineSimilarity(null, [1, 2])).toBe(0);
+    expect(cosineSimilarity([1, 2, 3], [1, 2])).toBeGreaterThan(0);
   });
 });

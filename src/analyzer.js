@@ -38,6 +38,58 @@ export function ahashFromGray8x8(buffer) {
   return hash;
 }
 
+export function cosineSimilarity(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || !a.length) return 0;
+  const n = Math.min(a.length, b.length);
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < n; i += 1) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom > 0 ? dot / denom : 0;
+}
+
+// Upgrade the perceptual-hash clusters with the AI embeddings from the scoring
+// pass. Two shots of the same subject from a different angle produce similar
+// embeddings but different hashes, so this merges them into one cluster and the
+// selector keeps only a couple of them instead of several near-duplicates.
+function refineClustersWithEmbeddings(scoredCandidates, config, onLog) {
+  if (config.diversityMode !== 'on') return;
+  const threshold = clamp(ensureNumber(config.aiSimilarityThreshold, 0.9), 0.5, 0.999);
+  const embedded = scoredCandidates.filter((c) => Array.isArray(c.aiEmbedding) && c.aiEmbedding.length);
+  if (embedded.length < 2) return;
+
+  const representatives = [];
+  let merges = 0;
+  for (const candidate of embedded) {
+    let matched = null;
+    for (const rep of representatives) {
+      if (cosineSimilarity(candidate.aiEmbedding, rep.embedding) >= threshold) {
+        matched = rep;
+        break;
+      }
+    }
+    if (matched) {
+      if (candidate.similarityCluster !== matched.clusterId) {
+        candidate.similarityCluster = matched.clusterId;
+        merges += 1;
+      }
+    } else {
+      const clusterId = candidate.similarityCluster || `ai-c${representatives.length + 1}`;
+      candidate.similarityCluster = clusterId;
+      representatives.push({ embedding: candidate.aiEmbedding, clusterId });
+    }
+  }
+
+  if (merges) {
+    onLog(`AI scene-similarity: merged ${merges} same-scene candidate${merges === 1 ? '' : 's'} across different angles.`);
+  }
+}
+
 function assignSimilarityClusters(scoredCandidates, tools, config, onLog) {
   if (config.diversityMode !== 'on') return;
   const threshold = Math.max(0, Math.floor(ensureNumber(config.similarityThreshold, 4)));
@@ -743,7 +795,7 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
     onLog(`Local AI pass (MobileNetV2) on ${aiCandidates.length} candidate${aiCandidates.length === 1 ? '' : 's'}.`);
     const aiResults = await mapLimit(aiCandidates, Math.min(concurrency, 3), async (candidate, index) => {
       const cache = caches.get(candidate.filePath);
-      const aiKey = candidateCacheKey('ai3', candidate);
+      const aiKey = candidateCacheKey('ai4', candidate);
       const cached = cache?.get(aiKey);
       if (cached) return cached;
       onLog(`AI pass ${index + 1}/${aiCandidates.length}: ${path.basename(candidate.filePath)} at ${candidate.start.toFixed(1)}s`);
@@ -762,11 +814,14 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
       if (aiIndex === undefined) continue;
       const ai = aiResults[aiIndex];
       candidate.metrics.ai = ai;
+      if (Array.isArray(ai.embedding) && ai.embedding.length) candidate.aiEmbedding = ai.embedding;
       if (Number.isFinite(ai.score)) {
         candidate.aiScore = ai.score;
         candidate.score = clamp(candidate.score * (1 - aiWeight) + ai.score * aiWeight);
       }
     }
+
+    refineClustersWithEmbeddings(scoredCandidates, config, onLog);
   }
 
   await flushAnalysisCaches();

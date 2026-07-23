@@ -192,6 +192,6 @@ The packaged app is hardened for normal desktop use with disabled production dev
 
 The selector applies extra filters to avoid:
 
-- Repeated scenes across different clips (similarity clustering).
+- Repeated scenes across different clips (perceptual-hash clustering, upgraded by AI-embedding cosine similarity so the same scene shot from a different angle is caught too — tune with `aiSimilarityThreshold`, default 0.9).
 - Garbage footage (very dark, very blurry, very unstable).
 - Poor voice presence (noise reduction + normalization during render).

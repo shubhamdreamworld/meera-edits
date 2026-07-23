@@ -77,15 +77,36 @@ export async function scoreLocalAiCandidate(candidate, tools) {
   const frameScores = [];
   let confidenceSum = 0;
   let marginSum = 0;
+  // Accumulate the model's raw output vector across frames. The averaged,
+  // L2-normalized vector is a semantic fingerprint of what is in the shot;
+  // cosine similarity between two such vectors detects the same scene even
+  // from a different angle, which a pixel-layout perceptual hash cannot.
+  let embeddingSum = null;
   for (let index = 0; index < frameCount; index += 1) {
     const rgb = frame.stdout.subarray(index * MODEL_BYTES, (index + 1) * MODEL_BYTES);
     const tensor = new ort.Tensor('float32', toTensorData(rgb), [1, 3, MODEL_HEIGHT, MODEL_WIDTH]);
     const outputs = await session.run({ [inputName]: tensor });
     const firstOutput = outputs[session.outputNames[0]];
-    const { confidence, margin } = softmaxConfidence(firstOutput?.data);
+    const data = firstOutput?.data;
+    const { confidence, margin } = softmaxConfidence(data);
     frameScores.push(clamp(confidence * 0.72 + margin * 0.28));
     confidenceSum += confidence;
     marginSum += margin;
+    if (data && data.length) {
+      if (!embeddingSum) embeddingSum = new Float64Array(data.length);
+      const n = Math.min(embeddingSum.length, data.length);
+      for (let i = 0; i < n; i += 1) embeddingSum[i] += Number(data[i]) || 0;
+    }
+  }
+
+  let embedding = null;
+  if (embeddingSum) {
+    let norm = 0;
+    for (let i = 0; i < embeddingSum.length; i += 1) norm += embeddingSum[i] * embeddingSum[i];
+    norm = Math.sqrt(norm) || 1;
+    // Round to keep the cached vector compact; precision loss is negligible
+    // for cosine similarity.
+    embedding = Array.from(embeddingSum, (value) => Math.round((value / norm) * 1e4) / 1e4);
   }
 
   const best = Math.max(...frameScores);
@@ -95,6 +116,7 @@ export async function scoreLocalAiCandidate(candidate, tools) {
     confidence: confidenceSum / frameCount,
     margin: marginSum / frameCount,
     frames: frameCount,
+    embedding,
     model: 'MobileNetV2'
   };
 }
