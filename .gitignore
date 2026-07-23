@@ -20,3 +20,7 @@ CLAUDE_HANDOFF.md
 
 # Local Netlify folder
 .netlify
+
+# Certificates and signing secrets — never commit
+*.pfx
+*.p12
