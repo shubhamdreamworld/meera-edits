@@ -558,7 +558,8 @@ function createCandidates(video, sourceIndex, config) {
         start,
         duration,
         createdAt: video.createdAt,
-        hasAudio: video.hasAudio
+        hasAudio: video.hasAudio,
+        correctionRotation: video.correctionRotation || 0
       });
     }
   }

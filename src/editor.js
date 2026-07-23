@@ -4,8 +4,9 @@ import { discoverVideos } from './metadata.js';
 import { renderTimeline } from './render.js';
 import { scoreCandidates, selectSegmentsFromCandidates } from './analyzer.js';
 import { runProcess } from './ffmpeg.js';
+import { detectVideoRotation } from './ai.js';
 import { createRunLog } from './runlog.js';
-import { ensureNumber, formatSeconds, orientationResolution, resolutionToString, toAbsolutePath } from './utils.js';
+import { ensureNumber, formatSeconds, mapLimit, orientationResolution, resolutionToString, toAbsolutePath } from './utils.js';
 
 export const DEFAULT_CONFIG = {
   recursive: true,
@@ -37,6 +38,7 @@ export const DEFAULT_CONFIG = {
   maxSimilarVideos: 3,
   videoSimilarityThreshold: 0.88,
   qualityEnhance: true,
+  orientationFix: true,
   minSharpnessScore: 0.22,
   minExposureScore: 0.25,
   minStabilityScore: 0.30,
@@ -554,6 +556,37 @@ function coverageEligibleVideos(videos, candidates) {
   return videos.filter((video) => survivingPaths.has(video.filePath));
 }
 
+// Footage shot with the camera held the wrong way up often carries no rotation
+// metadata, so ffmpeg's automatic rotation cannot fix it. Ask the local model
+// which way is actually upright and record a correction to apply at render.
+async function detectUprightOrientation(videos, tools, config, onLog) {
+  if (config.orientationFix === false || !videos.length) return;
+
+  let corrected = 0;
+  const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 3))));
+  const results = await mapLimit(videos, concurrency, async (video) => {
+    try {
+      return await detectVideoRotation(video, tools);
+    } catch {
+      return { rotation: 0, confident: false };
+    }
+  });
+
+  // Only 180° flips are auto-corrected, which preserves the frame shape, so
+  // the video's orientation label and output sizing stay valid.
+  results.forEach((result, index) => {
+    const video = videos[index];
+    if (!result?.rotation) return;
+    video.correctionRotation = result.rotation;
+    corrected += 1;
+    onLog(`Orientation fix: ${video.name} looks upside down; flipping it the right way up.`);
+  });
+
+  if (corrected) {
+    onLog(`Orientation fix: corrected ${corrected} of ${videos.length} video${videos.length === 1 ? '' : 's'} shot the wrong way up.`);
+  }
+}
+
 function logJourneyCoverage(selected, videos, candidates, onLog) {
   const eligible = coverageEligibleVideos(videos, candidates);
   if (!selected.length || !eligible.length) return;
@@ -913,6 +946,24 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
 
   const tunedConfig = tuneLargeJourneyRuntime(acceleratedConfig, videos.length, rawConfig, onLog);
   onLog(`Found ${videos.length} video${videos.length === 1 ? '' : 's'} sorted by recorded time.`);
+
+  // Show where each shooting time came from. File birth/modified time is the
+  // copy time for footage moved off a memory card, so if the timeline order
+  // looks wrong this line explains why.
+  const timeSources = videos.reduce((summary, video) => {
+    const key = /file (birth|modified) time/.test(video.createdAtSource || '') ? 'file time' : video.createdAtSource;
+    summary[key] = (summary[key] || 0) + 1;
+    return summary;
+  }, {});
+  const timeSummary = Object.entries(timeSources).map(([key, count]) => `${count} by ${key}`).join(', ');
+  onLog(`Shooting time source: ${timeSummary}.`);
+  const fileTimeCount = timeSources['file time'] || 0;
+  if (fileTimeCount && videos.length > 1) {
+    onLog(`Note: ${fileTimeCount} video${fileTimeCount === 1 ? ' has' : 's have'} no embedded or filename timestamp, so file time was used. If those clips look out of order, that is why.`);
+  }
+
+  await detectUprightOrientation(videos, tools, tunedConfig, onLog);
+
   const orientationCounts = videos.reduce((summary, video) => {
     summary[video.orientation] = (summary[video.orientation] || 0) + 1;
     return summary;

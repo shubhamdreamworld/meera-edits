@@ -47,6 +47,7 @@ Options:
   --max-similar-videos         keep only the best N near-identical source videos, default 3
   --video-similarity-threshold how similar videos must be to count as repeats, default 0.88
   --quality-enhance             true or false (light denoise + sharpen pass)
+  --orientation-fix             true or false (flip upside-down footage upright)
   --transition-enabled        true or false
   --transition-seconds        transition duration seconds
   --transition-style          fade, fadeblack, fadewhite, wipeleft, smoothleft
@@ -126,6 +127,7 @@ function withCliValues(config, values) {
     'max-similar-videos': 'maxSimilarVideos',
     'video-similarity-threshold': 'videoSimilarityThreshold',
     'quality-enhance': 'qualityEnhance',
+    'orientation-fix': 'orientationFix',
     'timeline-edit': 'timelineEdit',
     'gpu-mode': 'gpuMode'
   };
@@ -197,6 +199,7 @@ async function main() {
       'max-similar-videos': { type: 'string' },
       'video-similarity-threshold': { type: 'string' },
       'quality-enhance': { type: 'string' },
+      'orientation-fix': { type: 'string' },
       'transition-enabled': { type: 'string' },
       'transition-seconds': { type: 'string' },
       'transition-style': { type: 'string' },

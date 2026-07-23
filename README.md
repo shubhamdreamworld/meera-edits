@@ -149,6 +149,21 @@ Outputs are named from the base `--output` path, e.g. `trip.youtube.mp4`, `trip.
 - `videoSimilarityThreshold` (config/desktop, default 0.88): how similar two source videos must be (AI embedding cosine similarity, or perceptual hash if AI is off) to count as the same repeated footage
 - `qualityEnhance` (config/desktop, default on for `balanced`/`quality`, off for `turbo`): applies a light denoise + sharpen pass to every rendered clip
 - `recapEnabled` (config/desktop, default off): prepend a fast highlights teaser before the chronological timeline — off by default so a plain run stays strictly in shooting-time order
+- `orientationFix` (config/desktop, default on): detects footage shot upside down and flips it the right way up at render time
+
+## Shooting-Time Ordering
+
+Clips are always placed in the order they were actually shot, across mixed cameras and sources. The time is resolved in this priority:
+
+1. **Embedded metadata** (`creation_time`, QuickTime/Apple keys, and similar)
+2. **Timestamp in the file name** — e.g. `DJI_20260308174745_...`, `IMG_20240101_123456`, `PXL_...`, `VID_2024-01-01_12-34-56`
+3. **File birth / modified time**
+
+File time comes last deliberately: once footage is copied off a memory card, the filesystem time becomes the *copy* time — often identical for every file — which would scramble the order. The file name survives copying, so it is a much more trustworthy fallback. Each run logs which source was used, and warns when clips had to fall back to file time.
+
+## Orientation Correction
+
+Sideways footage normally carries rotation metadata, which is applied automatically on decode. Footage shot with the camera held **upside down** usually carries no such metadata, so the bundled model checks whether a clip is more recognizable when flipped 180°, sampling several frames and requiring agreement plus a clear confidence margin before correcting. Ambiguous content with no real "up" (water, sky, abstract texture) is deliberately left untouched — a wrong rotation is worse than a missed one. Only 180° flips are auto-corrected, so the frame shape never changes.
 
 ## Built-In Offline Deep Learning
 

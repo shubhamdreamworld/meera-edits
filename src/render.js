@@ -40,7 +40,9 @@ async function segmentCacheKey(segment, config) {
     encoder: normalizeVideoEncoder(config),
     fitMode: config.fitMode || 'blur',
     voiceEnhance: config.voiceEnhance !== false,
-    audioMastering: config.audioMastering !== false
+    audioMastering: config.audioMastering !== false,
+    qualityEnhance: config.qualityEnhance !== false,
+    correctionRotation: Number(segment.correctionRotation) || 0
   });
   return crypto.createHash('sha1').update(fingerprint).digest('hex');
 }
@@ -481,11 +483,22 @@ function qualityEnhanceFilter(config) {
   return 'hqdn3d=1.5:1.5:4:4,unsharp=5:5:0.5:5:5:0.0,';
 }
 
-function renderFilter(config) {
+// Correction for footage shot the wrong way up (detected by the AI orientation
+// check, since such files usually carry no rotation metadata for ffmpeg's own
+// auto-rotation to act on).
+function orientationFixFilter(rotation) {
+  const degrees = Number(rotation) || 0;
+  if (degrees === 180) return 'hflip,vflip,';
+  if (degrees === 90) return 'transpose=1,';
+  if (degrees === 270) return 'transpose=2,';
+  return '';
+}
+
+function renderFilter(config, correctionRotation = 0) {
   const resolution = parseResolution(config.resolution);
   const fps = ensureNumber(config.fps, 30);
   const fitMode = config.fitMode || 'blur';
-  const pre = qualityEnhanceFilter(config);
+  const pre = orientationFixFilter(correctionRotation) + qualityEnhanceFilter(config);
 
   if (fitMode === 'smart') {
     return pre + [
@@ -525,7 +538,7 @@ async function renderSegment(segment, index, tempDir, tools, config, onLog) {
     throw new Error(`Timeline clip ${index + 1} has an invalid trim range.`);
   }
   const durationSeconds = requestedDuration;
-  const filter = renderFilter(config);
+  const filter = renderFilter(config, segment.correctionRotation);
   const duration = durationSeconds.toFixed(3);
   const start = segment.start.toFixed(3);
 

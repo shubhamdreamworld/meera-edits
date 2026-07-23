@@ -58,6 +58,36 @@ function readCreationTime(probe) {
   return null;
 }
 
+// Cameras embed the real shooting time in the file name:
+//   DJI_20260308174745_0714_D.MP4   IMG_20240101_123456.mp4
+//   PXL_20240101_123456789.mp4      VID_2024-01-01_12-34-56.mp4
+// This matters a lot: once footage is copied off the card, the filesystem
+// birth/modified time becomes the COPY time — identical for every file — so
+// falling back to it destroys the true shooting order. The name survives
+// copying, so it is a far more trustworthy fallback than file time.
+function parseFilenameTimestamp(fileName) {
+  const patterns = [
+    // 20260308174745 / 20240101_123456 / 2024-01-01_12-34-56 / 2024.01.01 12.34.56
+    /(20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})[-_.T ]?(\d{2})[-_.:]?(\d{2})[-_.:]?(\d{2})/
+  ];
+
+  for (const pattern of patterns) {
+    const match = fileName.match(pattern);
+    if (!match) continue;
+    const [, year, month, day, hour, minute, second] = match.map(Number);
+    if (month < 1 || month > 12) continue;
+    if (day < 1 || day > 31) continue;
+    if (hour > 23 || minute > 59 || second > 59) continue;
+    const time = new Date(year, month - 1, day, hour, minute, second).getTime();
+    if (!Number.isFinite(time)) continue;
+    // Reject absurd values (bad match on an unrelated number run).
+    if (year < 2000 || time > Date.now() + 365 * 24 * 60 * 60 * 1000) continue;
+    return time;
+  }
+
+  return null;
+}
+
 function firstVideoStream(probe) {
   return (probe.streams || []).find((stream) => stream.codec_type === 'video') || null;
 }
@@ -133,6 +163,8 @@ export async function discoverVideos(config, tools) {
 
     const videoStream = firstVideoStream(probe);
     const metadataTime = readCreationTime(probe);
+    const fileName = path.basename(filePath);
+    const filenameTime = parseFilenameTimestamp(fileName);
     const fallbackTime = stat.birthtimeMs || stat.mtimeMs;
     const duration = Number(probe.format?.duration || videoStream?.duration || 0);
 
@@ -140,12 +172,19 @@ export async function discoverVideos(config, tools) {
 
     const dimensions = dimensionsWithRotation(videoStream);
 
+    // Priority: embedded metadata -> timestamp in the file name -> file time.
+    // File time is last because it is the copy time for footage moved off a
+    // card, which would scramble the chronological order.
+    const resolvedTime = metadataTime?.time || filenameTime || fallbackTime;
+    const resolvedSource = metadataTime?.source
+      || (filenameTime ? 'file name timestamp' : (stat.birthtimeMs ? 'file birth time' : 'file modified time'));
+
     return {
       filePath,
-      name: path.basename(filePath),
+      name: fileName,
       duration,
-      createdAt: metadataTime?.time || fallbackTime,
-      createdAtSource: metadataTime?.source || (stat.birthtimeMs ? 'file birth time' : 'file modified time'),
+      createdAt: resolvedTime,
+      createdAtSource: resolvedSource,
       width: dimensions.width,
       height: dimensions.height,
       rawWidth: Number(videoStream.width || 0),
