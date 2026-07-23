@@ -864,8 +864,22 @@ function removeDuplicateTimelineFootage(timeline, onLog = () => {}) {
 
 function removeConsecutiveSimilar(timeline, config, onLog = () => {}) {
   if (config.diversityMode === 'off' || timeline.length < 2) return timeline;
+
+  // Journey coverage promises every source video keeps a moment in the cut.
+  // This cleanup used to run afterwards and could delete a source's ONLY
+  // remaining segment, silently dropping a whole video from the export with
+  // nothing in the log to explain it. Count how many segments each source has
+  // so the last one is never removed.
+  const remainingBySource = new Map();
+  for (const segment of timeline) {
+    if (segment.isRecap) continue;
+    remainingBySource.set(segment.filePath, (remainingBySource.get(segment.filePath) || 0) + 1);
+  }
+  const isLastOfSource = (segment) => (remainingBySource.get(segment.filePath) || 0) <= 1;
+
   const filtered = [];
   let removed = 0;
+  let protectedCount = 0;
   for (let i = 0; i < timeline.length; i += 1) {
     const current = timeline[i];
     if (current.isRecap) {
@@ -878,18 +892,31 @@ function removeConsecutiveSimilar(timeline, config, onLog = () => {}) {
       const sameCluster = current.similarityCluster && prev.similarityCluster === current.similarityCluster;
       const veryClose = sameSource && Math.abs(current.start - prev.start) < prev.duration + 2;
       if (sameCluster || veryClose) {
+        // Never drop a source video entirely: keep it if this is its last segment.
         if (current.score <= prev.score) {
+          if (isLastOfSource(current)) {
+            protectedCount += 1;
+          } else {
+            remainingBySource.set(current.filePath, remainingBySource.get(current.filePath) - 1);
+            removed += 1;
+            continue;
+          }
+        } else if (isLastOfSource(prev)) {
+          protectedCount += 1;
+        } else {
+          remainingBySource.set(prev.filePath, remainingBySource.get(prev.filePath) - 1);
+          filtered.pop();
           removed += 1;
-          continue;
         }
-        filtered.pop();
-        removed += 1;
       }
     }
     filtered.push(current);
   }
   if (removed > 0) {
     onLog(`Consecutive-similarity cleanup: removed ${removed} duplicate segment${removed === 1 ? '' : 's'}.`);
+  }
+  if (protectedCount > 0) {
+    onLog(`Kept ${protectedCount} similar segment${protectedCount === 1 ? '' : 's'} to avoid dropping a source video entirely.`);
   }
   return filtered;
 }
