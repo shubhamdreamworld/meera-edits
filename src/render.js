@@ -295,16 +295,54 @@ function voiceFilter(config) {
   return filters.join(',');
 }
 
+// Friendly font name -> Windows font file. Falls back to the first available
+// system font. These are the faces that read best over moving video: clean
+// geometric/humanist sans for captions, a refined serif for an elegant look,
+// and a heavy display face for bold social-style titles.
+const FONT_FILE_MAP = {
+  'segoe ui': 'segoeui.ttf',
+  'segoe ui semibold': 'seguisb.ttf',
+  'segoe ui bold': 'segoeuib.ttf',
+  calibri: 'calibri.ttf',
+  'calibri bold': 'calibrib.ttf',
+  georgia: 'georgia.ttf',
+  'georgia bold': 'georgiab.ttf',
+  'times new roman': 'times.ttf',
+  times: 'times.ttf',
+  bahnschrift: 'bahnschrift.ttf',
+  impact: 'impact.ttf',
+  verdana: 'verdana.ttf',
+  arial: 'arial.ttf',
+  'arial bold': 'arialbd.ttf',
+  tahoma: 'tahoma.ttf'
+};
+
 function resolveFontFile() {
-  const candidates = [
-    'C:/Windows/Fonts/segoeui.ttf',
-    'C:/Windows/Fonts/arial.ttf',
-    'C:/Windows/Fonts/tahoma.ttf'
-  ];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+  const candidates = ['segoeui.ttf', 'arial.ttf', 'tahoma.ttf', 'calibri.ttf'];
+  for (const file of candidates) {
+    const full = `C:/Windows/Fonts/${file}`;
+    if (existsSync(full)) return full;
   }
   return null;
+}
+
+function resolveFontByName(name) {
+  const key = String(name || '').toLowerCase().trim();
+  const file = FONT_FILE_MAP[key];
+  if (file) {
+    const full = `C:/Windows/Fonts/${file}`;
+    if (existsSync(full)) return full;
+  }
+  return resolveFontFile();
+}
+
+// Accept #RRGGBB or 0xRRGGBB or a named ffmpeg color; return ffmpeg 0xRRGGBB.
+function toFfmpegColor(value, fallback) {
+  const raw = String(value || '').trim();
+  const hex = raw.replace(/^#/, '').replace(/^0x/i, '');
+  if (/^[0-9a-f]{6}$/i.test(hex)) return `0x${hex}`;
+  if (/^[a-z]+$/i.test(raw)) return raw.toLowerCase();
+  return fallback;
 }
 
 function escapeDrawtextValue(value) {
@@ -314,71 +352,74 @@ function escapeDrawtextValue(value) {
     .replace(/'/g, "\\\\'");
 }
 
+// World-class text overlay. Presets combine a font, a legibility treatment
+// (outline and/or plate), a colour, a screen position and an entrance
+// animation. Outlines (borderw) keep text readable over any footage, which is
+// the technique professional lower-thirds use.
+const OVERLAY_PRESETS = {
+  minimal:    { font: 'segoe ui semibold', size: 0.046, plate: null,        outline: 3, upper: false, align: 'center' },
+  elegant:    { font: 'georgia',           size: 0.050, plate: 'black@0.32', outline: 2, upper: false, align: 'center' },
+  bold:       { font: 'bahnschrift',       size: 0.072, plate: null,        outline: 6, upper: true,  align: 'center' },
+  lowerthird: { font: 'segoe ui bold',     size: 0.044, plate: 'accent@0.85', outline: 0, upper: false, align: 'left' },
+  boxed:      { font: 'segoe ui semibold', size: 0.046, plate: 'accent@0.80', outline: 0, upper: false, align: 'center' },
+  // Back-compat aliases for older configs.
+  creator:    { font: 'bahnschrift',       size: 0.066, plate: 'accent@0.86', outline: 0, upper: true,  align: 'center' },
+  clean:      { font: 'segoe ui semibold', size: 0.044, plate: 'black@0.45',  outline: 0, upper: false, align: 'center' }
+};
+
 function buildOverlayFilter(config, durationSeconds) {
-  const text = (config.overlayText || '').trim();
+  let text = (config.overlayText || '').trim();
   if (!text) return null;
+
+  const styleKey = String(config.overlayStyle || 'minimal').toLowerCase();
+  const preset = OVERLAY_PRESETS[styleKey] || OVERLAY_PRESETS.minimal;
+  if (preset.upper) text = text.toUpperCase();
 
   const every = Math.max(10, ensureNumber(config.overlayEverySeconds, 60));
   const show = Math.max(1, Math.min(ensureNumber(config.overlayDurationSeconds, 4), every - 1));
-  const fadeIn = Math.min(0.6, show * 0.25);
-  const fadeOut = Math.min(0.6, show * 0.25);
-  const style = String(config.overlayStyle || 'creator').toLowerCase();
-
-  const fontFile = resolveFontFile();
-  const escapedText = escapeDrawtextValue(text);
-  const alphaExpr = `if(lt(mod(t\\,${every})\\,${fadeIn})\\,mod(t\\,${every})/${fadeIn}\\,if(lt(mod(t\\,${every})\\,${show - fadeOut})\\,1\\,if(lt(mod(t\\,${every})\\,${show})\\,(${show}-mod(t\\,${every}))/${fadeOut}\\,0)))`;
-  const common = [
-    fontFile ? `fontfile='${escapeDrawtextValue(fontFile)}'` : null,
-    `text='${escapedText}'`,
-    `alpha='${alphaExpr}'`,
-    'shadowcolor=black@0.75',
-    'shadowx=3',
-    'shadowy=3'
-  ].filter(Boolean);
-
-  if (style === 'clean') {
-    const draw = [
-      'drawtext=',
-      ...common,
-      'fontsize=h*0.042',
-      'fontcolor=white',
-      'box=1',
-      'boxcolor=black@0.45',
-      'boxborderw=10',
-      'x=w-tw-40',
-      'y=h-th-30'
-    ].join(':');
-
-    return `[0:v]${draw}[v]`;
-  }
+  const fadeIn = Math.min(0.7, show * 0.28);
+  const fadeOut = Math.min(0.7, show * 0.28);
+  const animation = String(config.overlayAnimation || 'fade').toLowerCase();
+  const position = String(config.overlayPosition || 'bottom').toLowerCase();
+  const accent = toFfmpegColor(config.overlayAccent, '0x12b3a6');
+  const fontFile = config.overlayFont && config.overlayFont !== 'auto'
+    ? resolveFontByName(config.overlayFont)
+    : resolveFontByName(preset.font);
 
   const phase = `mod(t\\,${every})`;
-  const pulseY = `h-th-50-12*sin(${phase}*8)`;
-  const glow = [
-    'drawtext=',
-    ...common,
-    'fontsize=h*0.052',
-    'fontcolor=0x11110f',
-    'box=1',
-    'boxcolor=0xf1b83a@0.82',
-    'boxborderw=18',
-    'x=(w-tw)/2+3',
-    `y=${pulseY}+3`
-  ].join(':');
+  const alphaExpr = animation === 'none'
+    ? `if(lt(${phase}\\,${show})\\,1\\,0)`
+    : `if(lt(${phase}\\,${fadeIn})\\,${phase}/${fadeIn}\\,if(lt(${phase}\\,${show - fadeOut})\\,1\\,if(lt(${phase}\\,${show})\\,(${show}-${phase})/${fadeOut}\\,0)))`;
 
-  const draw = [
-    'drawtext=',
-    ...common,
-    'fontsize=h*0.052',
+  // Vertical anchor by position, with an optional slide-up entrance.
+  const yBase = position === 'top' ? 'h*0.09' : position === 'center' ? '(h-th)/2' : 'h-th-h*0.09';
+  const slide = animation === 'slide' ? `+30*(1-min(1\\,${phase}/${fadeIn}))` : '';
+  const y = `${yBase}${slide}`;
+  const x = preset.align === 'left' ? 'w*0.06' : '(w-tw)/2';
+
+  const options = [
+    fontFile ? `fontfile='${escapeDrawtextValue(fontFile)}'` : null,
+    `text='${escapeDrawtextValue(text)}'`,
+    `alpha='${alphaExpr}'`,
+    `fontsize=h*${preset.size}`,
     'fontcolor=white',
-    'box=1',
-    'boxcolor=0x0bbf86@0.88',
-    'boxborderw=14',
-    'x=(w-tw)/2',
-    `y=${pulseY}`
-  ].join(':');
+    'shadowcolor=black@0.55',
+    'shadowx=2',
+    'shadowy=2'
+  ].filter(Boolean);
 
-  return `[0:v]${glow},${draw}[v]`;
+  if (preset.outline > 0) {
+    options.push('borderw=' + preset.outline, 'bordercolor=black@0.7');
+  }
+  if (preset.plate) {
+    const [base, alpha] = preset.plate.split('@');
+    const plateColor = base === 'accent' ? accent : base;
+    options.push('box=1', `boxcolor=${plateColor}@${alpha || '0.5'}`, 'boxborderw=18');
+  }
+
+  options.push(`x=${x}`, `y=${y}`);
+  const draw = ['drawtext=', ...options].join(':');
+  return `[0:v]${draw}[v]`;
 }
 
 async function applyTextOverlay(inputPath, outputPath, tools, config, onLog, durationSeconds) {
@@ -753,6 +794,12 @@ function mergeRanges(ranges, gapSeconds = 1.5) {
 
 function detectAutoMusicRanges(selectedSegments, renderedDurations, config, totalDuration) {
   if (!config.autoMusic) return [];
+  // "Full video" mode: gentle music under the entire timeline (still ducked
+  // beneath speech by the side-chain compressor in the mix step).
+  if (String(config.musicMode || '').toLowerCase() === 'full') {
+    const total = Number(totalDuration) || renderedDurations.reduce((sum, d) => sum + Number(d || 0), 0);
+    return total > 0 ? [{ start: 0, end: total }] : [];
+  }
   const pad = Math.max(0.4, ensureNumber(config.autoMusicPadSeconds, 1.2));
   let cursor = 0;
   const ranges = [];

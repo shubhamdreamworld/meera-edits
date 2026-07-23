@@ -136,6 +136,8 @@ Outputs are named from the base `--output` path, e.g. `trip.youtube.mp4`, `trip.
 - `--resolution 1920x1080`: output size when using `--output-mode manual`
 - `--music "C:\path\music.mp3"`: optional background music
 - `--auto-music true`: generate original peaceful music only where the timeline is quiet, scenic, or recap-like
+- `musicMode` (config/desktop): `off`, `smart` (music only on quiet/scenic parts) or `full` (gentle music under the whole video, ducked beneath speech)
+- `overlayStyle`: `minimal`, `elegant`, `bold`, `lowerthird` or `boxed`; tune with `overlayFont`, `overlayAccent` (hex), `overlayPosition` (`bottom`/`center`/`top`) and `overlayAnimation` (`fade`/`slide`/`none`)
 - `--gpu-mode auto`: use GPU encoder if available, otherwise CPU fallback
 - `--ai-analysis-mode shortlist`: use `off`, `shortlist`, or `all` for offline AI scoring depth against the bundled local ONNX ensemble (the depth also defaults from `--performance-mode`: `turbo`=off, `balanced`=shortlist, `quality`=all)
 - `--journey-coverage-mode on`: ensure the timeline includes every source video
