@@ -138,23 +138,37 @@ export async function detectVideoRotation(video, tools, options = {}) {
   const frameCount = Math.min(sampleCount, Math.floor(frame.stdout.length / FRAME));
   if (!frameCount) return { rotation: 0, confident: false };
 
-  // "Sky-likeness" of a horizontal band: bright and blue-dominant.
+  // "Sky-likeness" of a horizontal band: bright, blue-dominant AND smooth.
+  // Smoothness matters: real sky is a near-uniform wash, whereas a blue raft
+  // or life jacket is bright and blue but heavily textured. Without the
+  // uniformity term a blue object low in the frame reads as sky and inverts
+  // correctly-shot footage — which is exactly what happened on rafting video.
   const bandScore = (rgb, fromRow, toRow) => {
     let luma = 0;
     let blueBias = 0;
     let count = 0;
+    const lumas = [];
     for (let y = fromRow; y < toRow; y += 1) {
       for (let x = 0; x < W; x += 1) {
         const i = (y * W + x) * 3;
         const r = rgb[i];
         const g = rgb[i + 1];
         const b = rgb[i + 2];
-        luma += 0.299 * r + 0.587 * g + 0.114 * b;
+        const l = 0.299 * r + 0.587 * g + 0.114 * b;
+        lumas.push(l);
+        luma += l;
         blueBias += b - (r + g) / 2;
         count += 1;
       }
     }
-    return count ? (luma / count) + (blueBias / count) * 1.5 : 0;
+    if (!count) return 0;
+    const meanLuma = luma / count;
+    let variance = 0;
+    for (const l of lumas) variance += (l - meanLuma) * (l - meanLuma);
+    const stdDev = Math.sqrt(variance / count);
+    // Textured bands are penalised, so only a smooth wash scores as sky.
+    const uniformity = Math.max(0, 1 - stdDev / 40);
+    return (meanLuma + (blueBias / count) * 1.5) * uniformity;
   };
 
   const band = Math.max(1, Math.round(H * 0.25));

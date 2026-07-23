@@ -1314,6 +1314,7 @@
                 <label class="check advanced-option" data-advanced="true"><input id="skipAudioAnalysis" name="skipAudioAnalysis" type="checkbox"> Visual only</label>
                 <label class="check advanced-option" data-advanced="true"><input id="keepTemp" name="keepTemp" type="checkbox"> Keep temp</label>
                 <label class="check"><input id="rejectGarbage" name="rejectGarbage" type="checkbox" checked> Reject garbage</label>
+                <label class="check" title="Off by default. Auto-detection can misread blue objects (rafts, jackets) as sky and flip good footage."><input id="orientationFix" name="orientationFix" type="checkbox"> Fix upside-down clips</label>
                 <label class="check advanced-option" data-advanced="true"><input id="diversityMode" name="diversityMode" type="checkbox" checked> Avoid repeats</label>
                 <label class="check"><input id="voiceEnhance" name="voiceEnhance" type="checkbox" checked> Voice clarity</label>
                 <label class="check advanced-option" data-advanced="true"><input id="audioMastering" name="audioMastering" type="checkbox" checked> Audio mastering</label>
@@ -1589,6 +1590,7 @@
           skipAudioAnalysis: data.get('skipAudioAnalysis') === 'on',
           keepTemp: data.get('keepTemp') === 'on',
           rejectGarbage: data.get('rejectGarbage') === 'on',
+          orientationFix: data.get('orientationFix') === 'on',
           diversityMode: data.get('diversityMode') === 'on' ? 'on' : 'off',
           voiceEnhance: data.get('voiceEnhance') === 'on',
           audioMastering: data.get('audioMastering') === 'on',

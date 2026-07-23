@@ -38,7 +38,16 @@ export const DEFAULT_CONFIG = {
   maxSimilarVideos: 3,
   videoSimilarityThreshold: 0.85,
   qualityEnhance: true,
-  orientationFix: true,
+  // OFF by default, deliberately. Automatic upside-down detection was tried
+  // three ways and each one damaged good footage:
+  //   1. 4-way AI rotation      -> rotated ambiguous clips, wrecking aspect.
+  //   2. AI confidence up/down  -> measured worse-than-noise separation
+  //                               (abstract clip 0.050 vs real flip 0.027).
+  //   3. Sky brightness/blue    -> a blue raft low in frame reads as "sky",
+  //                               so it inverted correctly-shot rafting video.
+  // Wrongly rotating good footage is far worse than leaving one clip upside
+  // down, so this is now opt-in rather than a default that can ruin an export.
+  orientationFix: false,
   minSharpnessScore: 0.22,
   minExposureScore: 0.25,
   minStabilityScore: 0.30,
