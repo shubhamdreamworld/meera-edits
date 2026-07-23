@@ -36,7 +36,7 @@ export const DEFAULT_CONFIG = {
   aiMaxCandidates: 0,
   aiSimilarityThreshold: 0.9,
   maxSimilarVideos: 3,
-  videoSimilarityThreshold: 0.88,
+  videoSimilarityThreshold: 0.85,
   qualityEnhance: true,
   orientationFix: true,
   minSharpnessScore: 0.22,

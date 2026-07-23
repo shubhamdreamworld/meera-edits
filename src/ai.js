@@ -106,60 +106,77 @@ function rotateRgb(rgb, degrees) {
 // Thresholds are conservative on purpose: wrongly rotating good footage is much
 // worse than leaving one upside-down clip alone. Ambiguous content (water,
 // sky, fractals, abstract texture) has no reliable "up" and is left untouched.
+// Detection uses a physical cue rather than the classifier. Measuring the
+// model's confidence upright vs flipped was tried first and abandoned: on real
+// measurements an abstract clip with no true "up" scored a HIGHER flip gain
+// (0.050) than a genuinely upside-down clip (0.027), so no threshold could
+// separate them without wrongly rotating good footage.
+//
+// Outdoor footage has a reliable signal instead: the sky is brighter and
+// bluer than the ground. Comparing the top and bottom bands of several frames
+// gives a direct, cheap read on which way is up — and it needs no inference,
+// so it is fast enough to run over a whole shoot.
+//
+// Indoor, night, aerial-down or abstract shots have no such gradient. Those
+// produce a weak signal and are deliberately left alone.
 export async function detectVideoRotation(video, tools, options = {}) {
-  const minGain = Number.isFinite(options.minGain) ? options.minGain : 0.18;
-  const minConfidence = Number.isFinite(options.minConfidence) ? options.minConfidence : 0.30;
+  const minMargin = Number.isFinite(options.minMargin) ? options.minMargin : 18;
+  const W = 64;
+  const H = 64;
+  const FRAME = W * H * 3;
+  const sampleCount = 5;
   const duration = Math.max(0, Number(video.duration) || 0);
-  const sampleCount = 3;
-
-  // Sample a few frames so one unrepresentative moment cannot flip a whole clip.
   const fps = duration > 0.5 ? sampleCount / duration : 1;
+
   const frame = await runProcess(tools.ffmpegPath, [
     '-hide_banner', '-v', 'error', '-i', video.filePath,
     '-frames:v', String(sampleCount), '-an',
-    '-vf', `fps=${fps.toFixed(5)},scale=${MODEL_WIDTH}:${MODEL_HEIGHT}:force_original_aspect_ratio=increase,crop=${MODEL_WIDTH}:${MODEL_HEIGHT},format=rgb24`,
+    '-vf', `fps=${fps.toFixed(5)},scale=${W}:${H},format=rgb24`,
     '-f', 'rawvideo', 'pipe:1'
   ], { collectStderr: true, timeoutMs: 120_000 });
 
-  const frameCount = Math.min(sampleCount, Math.floor(frame.stdout.length / MODEL_BYTES));
+  const frameCount = Math.min(sampleCount, Math.floor(frame.stdout.length / FRAME));
   if (!frameCount) return { rotation: 0, confident: false };
 
-  const { ort, session } = await loadSession();
-  const inputName = session.inputNames[0];
-
-  const scoreAt = async (rgb) => {
-    const tensor = new ort.Tensor('float32', toTensorData(rgb), [1, 3, MODEL_HEIGHT, MODEL_WIDTH]);
-    const outputs = await session.run({ [inputName]: tensor });
-    const { confidence, margin } = softmaxConfidence(outputs[session.outputNames[0]]?.data);
-    return { score: confidence * 0.7 + margin * 0.3, confidence };
+  // "Sky-likeness" of a horizontal band: bright and blue-dominant.
+  const bandScore = (rgb, fromRow, toRow) => {
+    let luma = 0;
+    let blueBias = 0;
+    let count = 0;
+    for (let y = fromRow; y < toRow; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const i = (y * W + x) * 3;
+        const r = rgb[i];
+        const g = rgb[i + 1];
+        const b = rgb[i + 2];
+        luma += 0.299 * r + 0.587 * g + 0.114 * b;
+        blueBias += b - (r + g) / 2;
+        count += 1;
+      }
+    }
+    return count ? (luma / count) + (blueBias / count) * 1.5 : 0;
   };
 
-  let uprightTotal = 0;
-  let flippedTotal = 0;
-  let flippedConfidence = 0;
-  let flippedWins = 0;
+  const band = Math.max(1, Math.round(H * 0.25));
+  let flippedVotes = 0;
+  let marginTotal = 0;
   for (let index = 0; index < frameCount; index += 1) {
-    const rgb = frame.stdout.subarray(index * MODEL_BYTES, (index + 1) * MODEL_BYTES);
-    const upright = await scoreAt(rgb);
-    const flipped = await scoreAt(rotateRgb(rgb, 180));
-    uprightTotal += upright.score;
-    flippedTotal += flipped.score;
-    flippedConfidence += flipped.confidence;
-    if (flipped.score > upright.score) flippedWins += 1;
+    const rgb = frame.stdout.subarray(index * FRAME, (index + 1) * FRAME);
+    const top = bandScore(rgb, 0, band);
+    const bottom = bandScore(rgb, H - band, H);
+    // Positive margin => the BOTTOM looks more like sky => image is upside down.
+    const margin = bottom - top;
+    marginTotal += margin;
+    if (margin >= minMargin) flippedVotes += 1;
   }
 
-  const gain = (flippedTotal - uprightTotal) / frameCount;
-  const avgFlippedConfidence = flippedConfidence / frameCount;
-
-  // Require: a clear average margin, the model actually recognising something
-  // when flipped, and agreement across every sampled frame.
-  const decided = gain >= minGain
-    && avgFlippedConfidence >= minConfidence
-    && flippedWins === frameCount;
+  const avgMargin = marginTotal / frameCount;
+  const votesNeeded = Math.max(2, Math.ceil(frameCount * 0.6));
+  const decided = avgMargin >= minMargin && flippedVotes >= votesNeeded;
 
   return decided
-    ? { rotation: 180, confident: true, gain }
-    : { rotation: 0, confident: false, gain };
+    ? { rotation: 180, confident: true, margin: avgMargin }
+    : { rotation: 0, confident: false, margin: avgMargin };
 }
 
 const TARGET_FRAMES = 3;

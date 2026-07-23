@@ -62,10 +62,38 @@ function bestCandidatePerVideo(scoredCandidates) {
   return map;
 }
 
-function videoSimilarity(a, b) {
-  if (Array.isArray(a.aiEmbedding) && Array.isArray(b.aiEmbedding) && a.aiEmbedding.length) {
-    return cosineSimilarity(a.aiEmbedding, b.aiEmbedding);
+// Average every AI embedding a video produced into one stable fingerprint.
+// A single frame is noisy — averaging across the clip describes "what this
+// video is about", which is what makes repeated takes of the same scene
+// group together reliably.
+function videoFingerprints(scoredCandidates) {
+  const sums = new Map();
+  for (const candidate of scoredCandidates) {
+    if (!Array.isArray(candidate.aiEmbedding) || !candidate.aiEmbedding.length) continue;
+    let entry = sums.get(candidate.filePath);
+    if (!entry) {
+      entry = { vector: new Float64Array(candidate.aiEmbedding.length), count: 0 };
+      sums.set(candidate.filePath, entry);
+    }
+    const n = Math.min(entry.vector.length, candidate.aiEmbedding.length);
+    for (let i = 0; i < n; i += 1) entry.vector[i] += candidate.aiEmbedding[i];
+    entry.count += 1;
   }
+
+  const fingerprints = new Map();
+  for (const [filePath, entry] of sums) {
+    let norm = 0;
+    for (let i = 0; i < entry.vector.length; i += 1) norm += entry.vector[i] * entry.vector[i];
+    norm = Math.sqrt(norm) || 1;
+    fingerprints.set(filePath, Array.from(entry.vector, (value) => value / norm));
+  }
+  return fingerprints;
+}
+
+function videoSimilarity(a, b, fingerprints) {
+  const fa = fingerprints.get(a.filePath);
+  const fb = fingerprints.get(b.filePath);
+  if (fa && fb) return cosineSimilarity(fa, fb);
   const hashA = a.metrics?.visual?.hash;
   const hashB = b.metrics?.visual?.hash;
   if (typeof hashA === 'bigint' && typeof hashB === 'bigint') {
@@ -88,12 +116,18 @@ function groupAndFilterDuplicateVideos(scoredCandidates, config, onLog) {
   if (videoPaths.length <= maxSimilarVideos) return scoredCandidates;
 
   const bestPerVideo = bestCandidatePerVideo(scoredCandidates);
-  const threshold = clamp(ensureNumber(config.videoSimilarityThreshold, 0.88), 0.5, 0.999);
+  const threshold = clamp(ensureNumber(config.videoSimilarityThreshold, 0.85), 0.5, 0.999);
+  const fingerprints = videoFingerprints(scoredCandidates);
+
+  const withFingerprint = videoPaths.filter((filePath) => fingerprints.has(filePath)).length;
+  if (withFingerprint < videoPaths.length) {
+    onLog(`Video-level dedup: ${withFingerprint}/${videoPaths.length} videos have an AI fingerprint; the rest fall back to a weaker visual hash.`);
+  }
 
   const clusters = [];
   for (const filePath of videoPaths) {
     const rep = bestPerVideo.get(filePath);
-    let cluster = clusters.find((c) => videoSimilarity(rep, c.rep) >= threshold);
+    let cluster = clusters.find((c) => videoSimilarity(rep, c.rep, fingerprints) >= threshold);
     if (!cluster) {
       cluster = { rep, members: [] };
       clusters.push(cluster);
@@ -880,7 +914,29 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
     let aiCount = aiMode === 'all' ? scoredCandidates.length : baseShortlistSize;
     const aiCap = Math.floor(ensureNumber(config.aiMaxCandidates, 0));
     if (aiCap > 0) aiCount = Math.min(aiCount, aiCap);
-    const aiCandidates = [...scoredCandidates].sort((a, b) => b.score - a.score).slice(0, aiCount);
+    const ranked = [...scoredCandidates].sort((a, b) => b.score - a.score);
+    const aiCandidates = ranked.slice(0, aiCount);
+
+    // Guarantee at least one AI-scored candidate per SOURCE VIDEO. Without
+    // this, a video whose best moment misses the shortlist gets no embedding,
+    // and the video-level dedup below silently falls back to a perceptual
+    // hash — which cannot tell "another take of the same rafting run" from a
+    // different scene, so repetitive footage was never grouped. The extra cost
+    // is small (one inference per otherwise-uncovered video).
+    if (config.diversityMode === 'on') {
+      const covered = new Set(aiCandidates.map((candidate) => candidate.filePath));
+      let added = 0;
+      for (const candidate of ranked) {
+        if (covered.has(candidate.filePath)) continue;
+        aiCandidates.push(candidate);
+        covered.add(candidate.filePath);
+        added += 1;
+      }
+      if (added) {
+        onLog(`AI coverage: added ${added} clip${added === 1 ? '' : 's'} so every source video has a fingerprint for duplicate detection.`);
+      }
+    }
+
     const aiIds = new Map(aiCandidates.map((candidate, index) => [candidate.id, index]));
     onLog(`Local AI pass (MobileNetV2) on ${aiCandidates.length} candidate${aiCandidates.length === 1 ? '' : 's'}.`);
     const aiResults = await mapLimit(aiCandidates, Math.min(concurrency, 3), async (candidate, index) => {
