@@ -621,6 +621,36 @@ async function applyOrientationFix(timeline, tools, config, onLog) {
   });
 }
 
+// Clips are always ordered by their recorded time, but that is only as good as
+// the clock in the camera. A camera whose date was reset (common on GoPros
+// after a battery change) stamps its files days away from the rest of the
+// shoot, so they pile up at the start of the timeline and the edit looks
+// scrambled — even though the sort is correct.
+//
+// Splitting the footage on large time gaps makes that visible instead of
+// leaving the user to guess why their timeline is wrong.
+function reportTimelineGaps(videos, onLog, gapHours = 12) {
+  if (videos.length < 2) return;
+  const gapMs = gapHours * 60 * 60 * 1000;
+
+  const clusters = [[videos[0]]];
+  for (let i = 1; i < videos.length; i += 1) {
+    if (videos[i].createdAt - videos[i - 1].createdAt > gapMs) clusters.push([]);
+    clusters[clusters.length - 1].push(videos[i]);
+  }
+  if (clusters.length < 2) return;
+
+  const day = (v) => new Date(v.createdAt).toISOString().slice(0, 10);
+  onLog(`Heads up: recorded times split into ${clusters.length} groups more than ${gapHours}h apart, so the timeline jumps between them:`);
+  for (const cluster of clusters) {
+    const from = day(cluster[0]);
+    const to = day(cluster[cluster.length - 1]);
+    const span = from === to ? from : `${from} to ${to}`;
+    onLog(`  - ${cluster.length} clip${cluster.length === 1 ? '' : 's'} on ${span} (e.g. ${cluster[0].name})`);
+  }
+  onLog('  If those were all filmed on the same trip, one camera\'s clock was wrong. Fix its date and re-copy, or edit that group separately.');
+}
+
 function logJourneyCoverage(selected, videos, candidates, onLog) {
   const eligible = coverageEligibleVideos(videos, candidates);
   if (!selected.length || !eligible.length) return;
@@ -1022,6 +1052,8 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   if (fileTimeCount && videos.length > 1) {
     onLog(`Note: ${fileTimeCount} video${fileTimeCount === 1 ? ' has' : 's have'} no embedded or filename timestamp, so file time was used. If those clips look out of order, that is why.`);
   }
+
+  reportTimelineGaps(videos, onLog);
 
   const orientationCounts = videos.reduce((summary, video) => {
     summary[video.orientation] = (summary[video.orientation] || 0) + 1;
