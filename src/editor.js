@@ -558,33 +558,58 @@ function coverageEligibleVideos(videos, candidates) {
 
 // Footage shot with the camera held the wrong way up often carries no rotation
 // metadata, so ffmpeg's automatic rotation cannot fix it. Ask the local model
-// which way is actually upright and record a correction to apply at render.
-async function detectUprightOrientation(videos, tools, config, onLog) {
-  if (config.orientationFix === false || !videos.length) return;
+// which way is actually upright and stamp a correction onto the timeline
+// segments to apply at render.
+//
+// This runs on the DISTINCT source videos of the FINAL timeline only — never
+// the whole input folder. On a large shoot that is a handful of files instead
+// of hundreds, so it never becomes a silent multi-minute stall before
+// analysis. Because only 180° flips are corrected (which preserve frame
+// shape), detection safely happens after selection.
+async function applyOrientationFix(timeline, tools, config, onLog) {
+  if (config.orientationFix === false || !timeline.length) return timeline;
 
-  let corrected = 0;
-  const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 3))));
-  const results = await mapLimit(videos, concurrency, async (video) => {
-    try {
-      return await detectVideoRotation(video, tools);
-    } catch {
-      return { rotation: 0, confident: false };
+  const bySource = new Map();
+  for (const segment of timeline) {
+    if (segment.filePath && !bySource.has(segment.filePath)) {
+      bySource.set(segment.filePath, segment);
     }
-  });
-
-  // Only 180° flips are auto-corrected, which preserves the frame shape, so
-  // the video's orientation label and output sizing stay valid.
-  results.forEach((result, index) => {
-    const video = videos[index];
-    if (!result?.rotation) return;
-    video.correctionRotation = result.rotation;
-    corrected += 1;
-    onLog(`Orientation fix: ${video.name} looks upside down; flipping it the right way up.`);
-  });
-
-  if (corrected) {
-    onLog(`Orientation fix: corrected ${corrected} of ${videos.length} video${videos.length === 1 ? '' : 's'} shot the wrong way up.`);
   }
+  const sources = [...bySource.values()];
+  if (!sources.length) return timeline;
+
+  onLog(`Checking orientation of ${sources.length} clip${sources.length === 1 ? '' : 's'} in the final cut.`);
+  const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 3))));
+  const rotations = new Map();
+  let done = 0;
+  const results = await mapLimit(sources, concurrency, async (segment) => {
+    let result;
+    try {
+      result = await detectVideoRotation({ filePath: segment.filePath, duration: segment.sourceDuration || segment.duration }, tools);
+    } catch {
+      result = { rotation: 0, confident: false };
+    }
+    done += 1;
+    // Progress heartbeat so a large full-journey cut never looks frozen.
+    if (sources.length > 12 && (done % 10 === 0 || done === sources.length)) {
+      onLog(`Orientation check ${done}/${sources.length}.`);
+    }
+    return result;
+  });
+  results.forEach((result, index) => {
+    if (result?.rotation) rotations.set(sources[index].filePath, result.rotation);
+  });
+
+  if (!rotations.size) return timeline;
+  for (const [filePath] of rotations) {
+    onLog(`Orientation fix: ${path.basename(filePath)} looks upside down; flipping it the right way up.`);
+  }
+  onLog(`Orientation fix: corrected ${rotations.size} clip${rotations.size === 1 ? '' : 's'} shot the wrong way up.`);
+
+  return timeline.map((segment) => {
+    const rotation = rotations.get(segment.filePath);
+    return rotation ? { ...segment, correctionRotation: rotation } : segment;
+  });
 }
 
 function logJourneyCoverage(selected, videos, candidates, onLog) {
@@ -962,8 +987,6 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
     onLog(`Note: ${fileTimeCount} video${fileTimeCount === 1 ? ' has' : 's have'} no embedded or filename timestamp, so file time was used. If those clips look out of order, that is why.`);
   }
 
-  await detectUprightOrientation(videos, tools, tunedConfig, onLog);
-
   const orientationCounts = videos.reduce((summary, video) => {
     summary[video.orientation] = (summary[video.orientation] || 0) + 1;
     return summary;
@@ -1004,6 +1027,7 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   timeline = removeDuplicateTimelineFootage(timeline, onLog);
   timeline = removeConsecutiveSimilar(timeline, tunedConfig, onLog);
   timeline = annotateTimelineMusicNeeds(timeline, tunedConfig);
+  timeline = await applyOrientationFix(timeline, tools, tunedConfig, onLog);
 
   const selectedDuration = timeline.reduce((sum, segment) => sum + segment.duration, 0);
   onLog(`Selected ${timeline.length} segment${timeline.length === 1 ? '' : 's'} totaling ${formatSeconds(selectedDuration)}.`);
@@ -1401,6 +1425,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     timeline = removeDuplicateTimelineFootage(timeline, onLog);
     timeline = removeConsecutiveSimilar(timeline, config, onLog);
     timeline = annotateTimelineMusicNeeds(timeline, config);
+    timeline = await applyOrientationFix(timeline, tools, config, onLog);
 
     const selectedDuration = timeline.reduce((sum, segment) => sum + segment.duration, 0);
     onLog(`Variant selected ${timeline.length} segments totaling ${formatSeconds(selectedDuration)}.`);
