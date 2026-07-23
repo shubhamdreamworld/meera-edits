@@ -4,6 +4,7 @@ import { discoverVideos } from './metadata.js';
 import { renderTimeline } from './render.js';
 import { scoreCandidates, selectSegmentsFromCandidates } from './analyzer.js';
 import { runProcess } from './ffmpeg.js';
+import { createRunLog } from './runlog.js';
 import { ensureNumber, formatSeconds, orientationResolution, resolutionToString, toAbsolutePath } from './utils.js';
 
 export const DEFAULT_CONFIG = {
@@ -1158,9 +1159,34 @@ export function resolveRunMode(rawConfig = {}) {
 export async function runConfiguredEdit(rawConfig, callbacks = {}) {
   const timedCallbacks = withTimestampedCallbacks(callbacks);
   const resolved = resolveRunMode(rawConfig);
-  return resolved.multi
-    ? runAutoEditMulti(resolved.config, timedCallbacks)
-    : runAutoEdit(resolved.config, timedCallbacks);
+
+  // Mirror the entire run into a log file beside the source footage. Lines are
+  // appended synchronously, so even a hard crash or power loss leaves a
+  // readable record of how far the edit got and what went wrong.
+  const runLog = createRunLog(resolved.config.input || rawConfig.input, resolved.config);
+  const loggedCallbacks = {
+    ...timedCallbacks,
+    onLog: (message) => {
+      runLog.log(message);
+      timedCallbacks.onLog(message);
+    }
+  };
+
+  if (runLog.filePath) {
+    timedCallbacks.onLog(`Writing run log to ${runLog.filePath}`);
+  }
+
+  try {
+    const result = resolved.multi
+      ? await runAutoEditMulti(resolved.config, loggedCallbacks)
+      : await runAutoEdit(resolved.config, loggedCallbacks);
+    runLog.finish('completed successfully');
+    return result;
+  } catch (error) {
+    runLog.error('RUN FAILED', error);
+    runLog.finish('failed', error?.message || '');
+    throw error;
+  }
 }
 
 function pickTeaserSegments(scoredCandidates, config) {

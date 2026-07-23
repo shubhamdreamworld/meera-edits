@@ -100,6 +100,13 @@ function dimensionsWithRotation(videoStream) {
 
 export async function discoverVideos(config, tools) {
   const inputPath = toAbsolutePath(config.input);
+  // A missing or unreadable input path is the most common user mistake; report
+  // it plainly instead of leaking a raw ENOENT from the directory walk.
+  try {
+    await fs.stat(inputPath);
+  } catch {
+    throw new Error(`Input folder not found or not readable: ${inputPath}`);
+  }
   const files = await walkFiles(inputPath, config.recursive !== false);
 
   // Metadata probing is independent per file. Parallelizing it is particularly

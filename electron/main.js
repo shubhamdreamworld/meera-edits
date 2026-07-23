@@ -7,7 +7,26 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { checkTools, resolveFfmpegPath, runProcess } from '../src/ffmpeg.js';
 import { runConfiguredEdit } from '../src/editor.js';
+import { getActiveRunLog } from '../src/runlog.js';
 import { uniqueId } from '../src/utils.js';
+
+// A crash in the main process would otherwise kill the app silently. Record it
+// in the run log next to the user's footage so there is always evidence.
+function recordCrash(label, error) {
+  try {
+    const runLog = getActiveRunLog();
+    if (runLog) {
+      runLog.error(label, error);
+      runLog.finish('crashed', error?.message || String(error));
+    }
+  } catch {
+    // Never let crash reporting throw.
+  }
+  console.error(label, error);
+}
+
+process.on('uncaughtException', (error) => recordCrash('UNCAUGHT EXCEPTION (app crash)', error));
+process.on('unhandledRejection', (reason) => recordCrash('UNHANDLED REJECTION', reason));
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'local-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
