@@ -52,7 +52,7 @@ export const DEFAULT_CONFIG = {
   overlayText: '',
   overlayEverySeconds: 60,
   overlayDurationSeconds: 4,
-  overlayStyle: 'creator',
+  overlayStyle: 'minimal',
   transitionEnabled: true,
   transitionSeconds: 0.45,
   transitionBatchSize: 8,
@@ -73,8 +73,13 @@ export const DEFAULT_CONFIG = {
   skipAudioAnalysis: false,
   gpuMode: 'auto',
   autoMusic: false,
+  musicMode: 'smart',
   autoMusicStyle: 'ambient',
   autoMusicPadSeconds: 1.2,
+  overlayFont: 'auto',
+  overlayAccent: '#12b3a6',
+  overlayPosition: 'bottom',
+  overlayAnimation: 'fade',
   timelineEdit: false,
 
 };
@@ -259,12 +264,24 @@ export function normalizeConfig(rawConfig = {}) {
   config.rejectGarbage = config.rejectGarbage !== false && config.rejectGarbage !== 'false';
   config.voiceEnhance = config.voiceEnhance !== false && config.voiceEnhance !== 'false';
   config.audioMastering = config.audioMastering !== false && config.audioMastering !== 'false';
-  config.autoMusic = config.autoMusic === true || config.autoMusic === 'true';
+  // Music: musicMode is the master control. Fall back to the legacy autoMusic
+  // boolean when musicMode is not supplied (true -> smart, false -> off).
+  const allowedMusicModes = new Set(['off', 'smart', 'full']);
+  if (!allowedMusicModes.has(String(config.musicMode))) {
+    const legacyOn = config.autoMusic === true || config.autoMusic === 'true';
+    config.musicMode = legacyOn ? 'smart' : 'off';
+  }
+  config.autoMusic = config.musicMode !== 'off';
   config.timelineEdit = config.timelineEdit === true || config.timelineEdit === 'true';
   config.snapToSpeech = config.snapToSpeech !== false && config.snapToSpeech !== 'false';
   config.recapEnabled = config.recapEnabled === true || config.recapEnabled === 'true';
   if (typeof config.overlayText !== 'string') config.overlayText = String(config.overlayText || '');
-  if (!new Set(['clean', 'creator']).has(String(config.overlayStyle))) config.overlayStyle = DEFAULT_CONFIG.overlayStyle;
+  const allowedOverlayStyles = new Set(['minimal', 'elegant', 'bold', 'lowerthird', 'boxed', 'clean', 'creator']);
+  if (!allowedOverlayStyles.has(String(config.overlayStyle))) config.overlayStyle = DEFAULT_CONFIG.overlayStyle;
+  if (typeof config.overlayFont !== 'string' || !config.overlayFont) config.overlayFont = DEFAULT_CONFIG.overlayFont;
+  if (typeof config.overlayAccent !== 'string' || !/^#?[0-9a-fA-F]{6}$/.test(config.overlayAccent)) config.overlayAccent = DEFAULT_CONFIG.overlayAccent;
+  if (!new Set(['bottom', 'center', 'top']).has(String(config.overlayPosition))) config.overlayPosition = DEFAULT_CONFIG.overlayPosition;
+  if (!new Set(['fade', 'slide', 'none']).has(String(config.overlayAnimation))) config.overlayAnimation = DEFAULT_CONFIG.overlayAnimation;
   config.transitionEnabled = config.transitionEnabled !== false && config.transitionEnabled !== 'false';
   config.fastJourneyTransitions = config.fastJourneyTransitions !== false && config.fastJourneyTransitions !== 'false';
   if (!new Set(['fade', 'fadeblack', 'fadewhite', 'wipeleft', 'smoothleft']).has(String(config.transitionStyle))) {
@@ -785,6 +802,8 @@ function removeConsecutiveSimilar(timeline, config, onLog = () => {}) {
 function segmentNeedsPeacefulMusic(segment, config) {
   if (!config.autoMusic) return false;
   if (!segment || segment.editRemoved) return false;
+  // Full-video mode: music under every kept segment (ducked under speech later).
+  if (String(config.musicMode || '').toLowerCase() === 'full') return true;
   if (segment.isRecap) return true;
   if (!segment.hasAudio) return true;
 

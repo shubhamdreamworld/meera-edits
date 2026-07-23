@@ -1155,17 +1155,57 @@
                 <label for="overlayText">Overlay text</label>
                 <input id="overlayText" name="overlayText" placeholder="Like | Subscribe | Share">
               </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="overlayStyle">Overlay style</label>
+                  <select id="overlayStyle" name="overlayStyle">
+                    <option value="minimal">Minimal — clean caption</option>
+                    <option value="elegant">Elegant — refined serif</option>
+                    <option value="bold">Bold — big social caption</option>
+                    <option value="lowerthird">Lower third — broadcast bar</option>
+                    <option value="boxed">Boxed — colour plate</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="overlayFont">Font</label>
+                  <select id="overlayFont" name="overlayFont">
+                    <option value="auto">Auto (match style)</option>
+                    <option value="segoe ui semibold">Segoe UI</option>
+                    <option value="calibri">Calibri</option>
+                    <option value="georgia">Georgia</option>
+                    <option value="times new roman">Times New Roman</option>
+                    <option value="bahnschrift">Bahnschrift</option>
+                    <option value="impact">Impact</option>
+                    <option value="verdana">Verdana</option>
+                  </select>
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="overlayPosition">Position</label>
+                  <select id="overlayPosition" name="overlayPosition">
+                    <option value="bottom">Bottom</option>
+                    <option value="center">Center</option>
+                    <option value="top">Top</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="overlayAnimation">Animation</label>
+                  <select id="overlayAnimation" name="overlayAnimation">
+                    <option value="fade">Fade in / out</option>
+                    <option value="slide">Slide up</option>
+                    <option value="none">Instant</option>
+                  </select>
+                </div>
+              </div>
               <div class="grid-2 advanced-option" data-advanced="true">
                 <div class="field">
                   <label for="overlayDurationMinutes">Overlay minutes</label>
                   <input id="overlayDurationMinutes" name="overlayDurationMinutes" type="number" min="0.03" max="0.2" step="0.01" value="0.07">
                 </div>
                 <div class="field">
-                  <label for="overlayStyle">Overlay style</label>
-                  <select id="overlayStyle" name="overlayStyle">
-                    <option value="creator">Creator pop</option>
-                    <option value="clean">Clean lower-third</option>
-                  </select>
+                  <label for="overlayAccent">Accent colour</label>
+                  <input id="overlayAccent" name="overlayAccent" type="color" value="#12b3a6" style="height:46px; padding:4px 6px; cursor:pointer;">
                 </div>
               </div>
             </section>
@@ -1277,7 +1317,14 @@
                 <label class="check advanced-option" data-advanced="true"><input id="diversityMode" name="diversityMode" type="checkbox" checked> Avoid repeats</label>
                 <label class="check"><input id="voiceEnhance" name="voiceEnhance" type="checkbox" checked> Voice clarity</label>
                 <label class="check advanced-option" data-advanced="true"><input id="audioMastering" name="audioMastering" type="checkbox" checked> Audio mastering</label>
-                <label class="check" style="grid-column: 1 / -1;"><input id="autoMusic" name="autoMusic" type="checkbox" checked> Auto peaceful music</label>
+              </div>
+              <div class="field" style="margin-top: 12px;">
+                <label for="musicMode">Background music</label>
+                <select id="musicMode" name="musicMode">
+                  <option value="smart">Smart — music on scenic / quiet parts</option>
+                  <option value="full">Whole video — gentle music throughout</option>
+                  <option value="off">None</option>
+                </select>
               </div>
             </section>
           </form>
@@ -1531,7 +1578,11 @@
           overlayText: data.get('overlayText') || '',
           overlayEverySeconds: toSeconds('overlayEveryMinutes'),
           overlayDurationSeconds: toSeconds('overlayDurationMinutes'),
-          overlayStyle: data.get('overlayStyle') || 'creator',
+          overlayStyle: data.get('overlayStyle') || 'minimal',
+          overlayFont: data.get('overlayFont') || 'auto',
+          overlayAccent: data.get('overlayAccent') || '#12b3a6',
+          overlayPosition: data.get('overlayPosition') || 'bottom',
+          overlayAnimation: data.get('overlayAnimation') || 'fade',
           maxSimilarSegments: Number(data.get('maxSimilarSegments')),
           recursive: data.get('recursive') === 'on',
           dryRun: data.get('dryRun') === 'on',
@@ -1541,7 +1592,7 @@
           diversityMode: data.get('diversityMode') === 'on' ? 'on' : 'off',
           voiceEnhance: data.get('voiceEnhance') === 'on',
           audioMastering: data.get('audioMastering') === 'on',
-          autoMusic: data.get('autoMusic') === 'on',
+          musicMode: data.get('musicMode') || 'smart',
           timelineEdit: data.get('timelineEdit') === 'on',
           journeyCoverageMode: data.get('journeyCoverageEnabled') === 'on' ? 'on' : 'off',
           journeyCoverageClipSeconds: toSeconds('journeyCoverageClipMinutes'),
