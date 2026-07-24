@@ -472,6 +472,34 @@ export function parseVolumeDetect(stderrText) {
   };
 }
 
+// Audio "excitement": how much the loudest moment in a clip pops above its own
+// baseline. Multimodal-highlight research (golf/sports curation, audio-visual
+// recurrence) finds these transient swells — a laugh, a cheer, a splash, an
+// exclamation — are among the strongest highlight cues in consumer footage.
+// We read ffmpeg's ebur128 per-frame momentary loudness (M:) series and measure
+// the gap between a high percentile and the median, in LU. A steady ambient
+// clip has a small gap; a clip with a stand-out moment has a large one.
+export function parseEbur128Excitement(stderrText) {
+  const values = [];
+  const re = /\bM:\s*(-?\d+(?:\.\d+)?)/g;
+  let m;
+  while ((m = re.exec(stderrText)) !== null) {
+    const v = Number(m[1]);
+    // ebur128 emits -120.7 for silence/below-threshold frames; ignore those so
+    // a mostly-quiet clip with one real sound still reads as dynamic.
+    if (Number.isFinite(v) && v > -70) values.push(v);
+  }
+  if (values.length < 4) return { excitement: null, peakOverBaselineLu: null, frames: values.length };
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (q) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))))];
+  const median = at(0.5);
+  const high = at(0.95);
+  const peakOverBaselineLu = high - median;
+  // Map 0..12 LU of pop onto 0..1; 12 LU is already a very dynamic moment.
+  const excitement = clamp(peakOverBaselineLu / 12);
+  return { excitement, peakOverBaselineLu, frames: values.length };
+}
+
 export function scoreAudio({ meanVolume, maxVolume }) {
   if (meanVolume === null) return DEFAULT_AUDIO_SCORE;
   let score;
@@ -485,18 +513,24 @@ export function scoreAudio({ meanVolume, maxVolume }) {
   return clamp(score);
 }
 
-async function analyzeAudio(candidate, tools) {
+async function analyzeAudio(candidate, tools, config = {}) {
+  const wantExcitement = config.audioExcitement === true;
   if (!candidate.hasAudio) {
     return {
       score: 0.55,
       details: {
         meanVolume: null,
-        maxVolume: null
+        maxVolume: null,
+        excitement: wantExcitement ? 0 : null
       }
     };
   }
 
   try {
+    // Chain ebur128 into the same pass only when excitement is on, so the loud-
+    // moment measurement costs no extra ffmpeg process and off-by-default runs
+    // are completely unchanged.
+    const filter = wantExcitement ? 'volumedetect,ebur128=peak=none' : 'volumedetect';
     const result = await runProcess(tools.ffmpegPath, [
       '-hide_banner',
       '-nostats',
@@ -508,13 +542,17 @@ async function analyzeAudio(candidate, tools) {
       candidate.duration.toFixed(3),
       '-vn',
       '-af',
-      'volumedetect',
+      filter,
       '-f',
       'null',
       '-'
     ], { collectStdout: false, collectStderr: true, timeoutMs: 600_000 });
 
     const details = parseVolumeDetect(result.stderrText);
+    if (wantExcitement) {
+      const { excitement } = parseEbur128Excitement(result.stderrText);
+      details.excitement = excitement;
+    }
     return {
       score: scoreAudio(details),
       details
@@ -524,7 +562,8 @@ async function analyzeAudio(candidate, tools) {
       score: DEFAULT_AUDIO_SCORE,
       details: {
         meanVolume: null,
-        maxVolume: null
+        maxVolume: null,
+        excitement: wantExcitement ? 0 : null
       }
     };
   }
@@ -878,11 +917,13 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
     onLog(`Audio pass on ${audioCandidates.length} candidate${audioCandidates.length === 1 ? '' : 's'}.`);
     const audioResults = await mapLimit(audioCandidates, concurrency, async (candidate, index) => {
       const cache = caches.get(candidate.filePath);
-      const audioKey = candidateCacheKey('a', candidate);
+      // Excitement adds fields to the audio result, so key it separately to
+      // avoid returning a cached plain-audio entry that lacks them.
+      const audioKey = candidateCacheKey(config.audioExcitement === true ? 'ax' : 'a', candidate);
       const cached = cache?.get(audioKey);
       if (cached) return cached;
       onLog(`Audio pass ${index + 1}/${audioCandidates.length}: ${path.basename(candidate.filePath)} at ${candidate.start.toFixed(1)}s`);
-      const result = await analyzeAudio(candidate, tools);
+      const result = await analyzeAudio(candidate, tools, config);
       cache?.set(audioKey, result);
       return result;
     });
@@ -893,6 +934,7 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
       const audio = audioResults[audioIndex];
       candidate.audioScore = audio.score;
       candidate.metrics.audio = audio.details;
+      if (Number.isFinite(audio.details?.excitement)) candidate.audioExcitement = audio.details.excitement;
       candidate.score = combineScores(candidate.visualScore, candidate.audioScore);
     }
   }
@@ -972,6 +1014,8 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
   }
 
   applyTasteModel(scoredCandidates, config, onLog);
+  applyRepresentativeness(scoredCandidates, config, onLog);
+  applyAudioExcitement(scoredCandidates, config, onLog);
 
   const deduplicated = groupAndFilterDuplicateVideos(scoredCandidates, config, onLog);
 
@@ -996,6 +1040,76 @@ function applyTasteModel(scoredCandidates, config, onLog) {
     candidate.score = clamp(candidate.score * (1 - weight) + t * weight);
   }
   onLog(`Personal taste model active: gently reordering by what you tend to keep (trained on ${model.count} decisions, weight ${weight.toFixed(2)}).`);
+}
+
+// Representativeness (DR-DSN, AAAI 2018; audio-visual recurrence, 2024): within
+// each cluster of near-identical footage, prefer the shot that is most *typical*
+// of that moment — the one nearest the cluster's average look — over an
+// off-angle or transitional outlier. It reuses the MobileNetV2 embeddings we
+// already compute, costs no extra decoding, and is a bounded re-rank that only
+// reorders within a scene; scene-to-scene coverage is still handled by dedup
+// and journey coverage, so this can never collapse variety. Default off.
+function applyRepresentativeness(scoredCandidates, config, onLog) {
+  if (config.representativeness !== true) return;
+  const weight = clamp(ensureNumber(config.representativenessWeight, 0.15), 0, 0.3);
+  if (weight <= 0) return;
+
+  // Group embeddings by similarity cluster and build each cluster's centroid.
+  const groups = new Map();
+  for (const candidate of scoredCandidates) {
+    if (!Array.isArray(candidate.aiEmbedding) || !candidate.aiEmbedding.length) continue;
+    const key = candidate.similarityCluster || candidate.filePath;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(candidate);
+  }
+  if (!groups.size) return;
+
+  let adjusted = 0;
+  for (const members of groups.values()) {
+    if (members.length < 2) continue; // A lone shot is trivially representative.
+    const dim = members[0].aiEmbedding.length;
+    const centroid = new Array(dim).fill(0);
+    for (const member of members) {
+      const emb = member.aiEmbedding;
+      for (let i = 0; i < dim; i += 1) centroid[i] += emb[i] || 0;
+    }
+    for (let i = 0; i < dim; i += 1) centroid[i] /= members.length;
+    for (const member of members) {
+      // Cosine similarity to the cluster centre, remapped from [~0.5,1] to [0,1]
+      // so only genuinely central shots get the full bonus.
+      const sim = cosineSimilarity(member.aiEmbedding, centroid);
+      const rep = clamp((sim - 0.5) / 0.5);
+      member.representativeness = rep;
+      member.score = clamp(member.score * (1 - weight) + rep * weight);
+      adjusted += 1;
+    }
+  }
+  if (adjusted) {
+    onLog(`Representativeness re-rank: favoured the most typical shot in ${groups.size} scene group${groups.size === 1 ? '' : 's'} (weight ${weight.toFixed(2)}).`);
+  }
+}
+
+// Audio-excitement boost (multimodal highlight curation): nudge clips that
+// contain a stand-out sound — a laugh, cheer, splash, or exclamation — up the
+// ranking. The excitement value was measured in the audio pass (ebur128 loud-
+// moment prominence) only when enabled, so this is a bounded re-rank over data
+// already collected. Default off.
+function applyAudioExcitement(scoredCandidates, config, onLog) {
+  if (config.audioExcitement !== true) return;
+  const weight = clamp(ensureNumber(config.audioExcitementWeight, 0.12), 0, 0.3);
+  if (weight <= 0) return;
+
+  let boosted = 0;
+  for (const candidate of scoredCandidates) {
+    const ex = candidate.audioExcitement;
+    if (!Number.isFinite(ex)) continue;
+    const before = candidate.score;
+    candidate.score = clamp(candidate.score * (1 - weight) + ex * weight);
+    if (candidate.score > before + 1e-6) boosted += 1;
+  }
+  if (boosted) {
+    onLog(`Audio-excitement re-rank: lifted ${boosted} clip${boosted === 1 ? '' : 's'} with a stand-out moment (laugh, cheer, splash; weight ${weight.toFixed(2)}).`);
+  }
 }
 
 export function selectSegmentsFromCandidates(scoredCandidates, config, onLog = () => {}) {

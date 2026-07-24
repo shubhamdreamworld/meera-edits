@@ -61,6 +61,14 @@ export const DEFAULT_CONFIG = {
   colorGradeStrength: 0.5,
   smartZoom: false,
   windReduction: false,
+  // Research-backed selection re-ranks (pure reordering, never alter footage).
+  // representativeness: prefer the most typical shot within each repeated-scene
+  // group (DR-DSN diversity-representativeness reward). audioExcitement: favour
+  // clips with a stand-out sound (laugh/cheer/splash). Both opt-in and bounded.
+  representativeness: false,
+  representativenessWeight: 0.15,
+  audioExcitement: false,
+  audioExcitementWeight: 0.12,
   minSharpnessScore: 0.22,
   minExposureScore: 0.25,
   minStabilityScore: 0.30,
@@ -306,6 +314,8 @@ export function normalizeConfig(rawConfig = {}) {
   config.colorGrade = config.colorGrade === true || config.colorGrade === 'true';
   config.smartZoom = config.smartZoom === true || config.smartZoom === 'true';
   config.windReduction = config.windReduction === true || config.windReduction === 'true';
+  config.representativeness = config.representativeness === true || config.representativeness === 'true';
+  config.audioExcitement = config.audioExcitement === true || config.audioExcitement === 'true';
   // Music: musicMode is the master control. Fall back to the legacy autoMusic
   // boolean when musicMode is not supplied (true -> smart, false -> off).
   const allowedMusicModes = new Set(['off', 'smart', 'full']);

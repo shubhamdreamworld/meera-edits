@@ -51,6 +51,8 @@ Options:
   --color-grade                 true or false (match colour across different cameras)
   --wind-reduction              true or false (cut low-frequency wind roar in audio)
   --smart-zoom                  true or false (subtle Ken Burns push-in on scenic shots)
+  --representativeness          true or false (keep the most typical shot of each repeated scene)
+  --audio-excitement            true or false (favour clips with a stand-out sound)
   --transition-enabled        true or false
   --transition-seconds        transition duration seconds
   --transition-style          fade, fadeblack, fadewhite, wipeleft, smoothleft
@@ -134,6 +136,8 @@ function withCliValues(config, values) {
     'color-grade': 'colorGrade',
     'wind-reduction': 'windReduction',
     'smart-zoom': 'smartZoom',
+    'representativeness': 'representativeness',
+    'audio-excitement': 'audioExcitement',
     'timeline-edit': 'timelineEdit',
     'gpu-mode': 'gpuMode'
   };
@@ -209,6 +213,8 @@ async function main() {
       'color-grade': { type: 'string' },
       'wind-reduction': { type: 'string' },
       'smart-zoom': { type: 'string' },
+      'representativeness': { type: 'string' },
+      'audio-excitement': { type: 'string' },
       'transition-enabled': { type: 'string' },
       'transition-seconds': { type: 'string' },
       'transition-style': { type: 'string' },

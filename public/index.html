@@ -1321,6 +1321,8 @@
                 <label class="check" title="Off by default. Colour-matches clips from different cameras toward one consistent look."><input id="colorGrade" name="colorGrade" type="checkbox"> Colour match cameras</label>
                 <label class="check" title="Off by default. Cuts low-frequency wind roar common on action-cam and drone audio."><input id="windReduction" name="windReduction" type="checkbox"> Reduce wind noise</label>
                 <label class="check advanced-option" data-advanced="true" title="Off by default. Subtle slow push-in on long scenic shots."><input id="smartZoom" name="smartZoom" type="checkbox"> Smart zoom</label>
+                <label class="check" title="Off by default. Among repeated takes of the same scene, keeps the most typical, best-framed shot (research: DR-DSN representativeness)."><input id="representativeness" name="representativeness" type="checkbox"> Pick most representative shot</label>
+                <label class="check" title="Off by default. Favours clips with a stand-out sound — a laugh, cheer, or splash — as highlight moments."><input id="audioExcitement" name="audioExcitement" type="checkbox"> Favour exciting audio moments</label>
               </div>
               <div class="field" style="margin-top: 12px;">
                 <label for="musicMode">Background music</label>
@@ -1597,6 +1599,8 @@
           colorGrade: data.get('colorGrade') === 'on',
           windReduction: data.get('windReduction') === 'on',
           smartZoom: data.get('smartZoom') === 'on',
+          representativeness: data.get('representativeness') === 'on',
+          audioExcitement: data.get('audioExcitement') === 'on',
           diversityMode: data.get('diversityMode') === 'on' ? 'on' : 'off',
           voiceEnhance: data.get('voiceEnhance') === 'on',
           audioMastering: data.get('audioMastering') === 'on',
