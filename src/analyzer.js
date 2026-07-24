@@ -2,6 +2,7 @@
 import { runProcess } from './ffmpeg.js';
 import { scoreLocalAiCandidate } from './ai.js';
 import { openAnalysisCache, flushAnalysisCaches } from './cache.js';
+import { extractFeatures, loadTasteModel, tasteScore, isTasteReady } from './taste.js';
 
 import { clamp, ensureNumber, mapLimit, mean, standardDeviation } from './utils.js';
 
@@ -970,10 +971,31 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
     refineClustersWithEmbeddings(scoredCandidates, config, onLog);
   }
 
+  applyTasteModel(scoredCandidates, config, onLog);
+
   const deduplicated = groupAndFilterDuplicateVideos(scoredCandidates, config, onLog);
 
   await flushAnalysisCaches();
   return deduplicated;
+}
+
+// Nudge scores toward what the user tends to keep, learned from their timeline
+// edits (see taste.js). Deliberately a small, capped blend so a wrong or
+// early-stage model can never override the quality scoring — it only breaks
+// ties and gently reorders.
+function applyTasteModel(scoredCandidates, config, onLog) {
+  if (config.tasteLearning === false) return;
+  const model = loadTasteModel();
+  if (!isTasteReady(model)) return;
+  const weight = clamp(ensureNumber(config.tasteWeight, 0.15), 0, 0.3);
+  if (weight <= 0) return;
+
+  for (const candidate of scoredCandidates) {
+    const t = tasteScore(model, extractFeatures(candidate));
+    candidate.tasteScore = t;
+    candidate.score = clamp(candidate.score * (1 - weight) + t * weight);
+  }
+  onLog(`Personal taste model active: gently reordering by what you tend to keep (trained on ${model.count} decisions, weight ${weight.toFixed(2)}).`);
 }
 
 export function selectSegmentsFromCandidates(scoredCandidates, config, onLog = () => {}) {

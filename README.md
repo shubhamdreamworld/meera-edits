@@ -165,6 +165,14 @@ File time comes last deliberately: once footage is copied off a memory card, the
 
 Sideways footage normally carries rotation metadata, which is applied automatically on decode. Footage shot with the camera held **upside down** usually carries no such metadata, so the bundled model checks whether a clip is more recognizable when flipped 180°, sampling several frames and requiring agreement plus a clear confidence margin before correcting. Ambiguous content with no real "up" (water, sky, abstract texture) is deliberately left untouched — a wrong rotation is worse than a missed one. Only 180° flips are auto-corrected, so the frame shape never changes.
 
+## Learns Your Taste Over Time
+
+Meera Edits includes a small self-learning ranker that adapts to which clips you personally keep. It does **not** download or train any heavy model — it learns a lightweight logistic-regression on top of the quality features already computed for every clip (sharpness, exposure, contrast, motion, stability, audio, and the offline AI score).
+
+- **How it learns:** each time you use the timeline review editor, the clips you keep become positive examples and the clips you remove become negative ones. These are stored locally (in `~/.meera-edits/`) and the model retrains automatically.
+- **How it's applied:** once enough of your decisions are collected (30+), the learned preference gently nudges future selections toward what you tend to keep. It is a small, capped blend (`tasteWeight`, default 0.15, max 0.30), so it only breaks ties and reorders — it can never override the quality scoring or drop good footage.
+- **Fully offline and private.** Nothing leaves your machine. Delete `~/.meera-edits/` to reset it, or set `tasteLearning: false` to turn it off entirely.
+
 ## Built-In Offline Deep Learning
 
 The app includes a bundled ONNX ensemble. Users do not need to download or configure AI files after installation.

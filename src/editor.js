@@ -5,6 +5,7 @@ import { renderTimeline } from './render.js';
 import { scoreCandidates, selectSegmentsFromCandidates } from './analyzer.js';
 import { runProcess } from './ffmpeg.js';
 import { detectVideoRotation } from './ai.js';
+import { extractFeatures, recordExamples, trainTasteModel } from './taste.js';
 import { createRunLog } from './runlog.js';
 import { ensureNumber, formatSeconds, mapLimit, orientationResolution, resolutionToString, toAbsolutePath } from './utils.js';
 
@@ -48,6 +49,11 @@ export const DEFAULT_CONFIG = {
   // Wrongly rotating good footage is far worse than leaving one clip upside
   // down, so this is now opt-in rather than a default that can ruin an export.
   orientationFix: false,
+  // Self-learning preference ranker (see taste.js). Collection + a small,
+  // capped influence are both on by default; set tasteLearning:false to opt
+  // out, or tasteWeight to change how strongly it nudges (0-0.3).
+  tasteLearning: true,
+  tasteWeight: 0.15,
   minSharpnessScore: 0.22,
   minExposureScore: 0.25,
   minStabilityScore: 0.30,
@@ -1122,7 +1128,35 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
       total: 1,
       status: 'running'
     });
+    const preReviewTimeline = timeline;
     const edited = await callbacks.onTimelineReady(timeline);
+
+    // Learn from this review: clips you kept are positive examples, clips you
+    // removed are negative. This is the genuine preference signal the taste
+    // ranker trains on.
+    if (edited && Array.isArray(edited) && tunedConfig.tasteLearning !== false) {
+      try {
+        const keptIds = new Set(edited.map((s) => s.id));
+        const examples = preReviewTimeline
+          .filter((s) => !s.isRecap)
+          .map((s) => ({ features: extractFeatures(s), label: keptIds.has(s.id) ? 1 : 0 }));
+        const positives = examples.filter((e) => e.label === 1).length;
+        const negatives = examples.length - positives;
+        // Only learn when the review actually expressed a preference (some
+        // clips removed AND some kept); a run where nothing was touched carries
+        // no signal.
+        if (positives >= 1 && negatives >= 1) {
+          const saved = recordExamples(examples);
+          if (saved) {
+            onLog(`Learning from your edits: recorded ${positives} kept and ${negatives} removed clip${examples.length === 1 ? '' : 's'}.`);
+            trainTasteModel(onLog);
+          }
+        }
+      } catch {
+        // Learning is best-effort and must never affect the edit.
+      }
+    }
+
     if (edited && Array.isArray(edited)) {
       // Preserve all metadata from the original timeline for each segment
       const editedWithMetadata = edited.map((editedSegment) => {
