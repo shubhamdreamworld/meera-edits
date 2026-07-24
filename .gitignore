@@ -24,3 +24,7 @@ CLAUDE_HANDOFF.md
 # Certificates and signing secrets — never commit
 *.pfx
 *.p12
+
+# Large CLIP vision weight (~85MB) — fetched by scripts/fetch-clip-model.cjs,
+# bundled into the installer at build time. prompts.json IS committed.
+models/builtin/clip/vision_model_int8.onnx

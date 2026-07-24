@@ -53,6 +53,7 @@ Options:
   --smart-zoom                  true or false (subtle Ken Burns push-in on scenic shots)
   --representativeness          true or false (keep the most typical shot of each repeated scene)
   --audio-excitement            true or false (favour clips with a stand-out sound)
+  --ai-backbone                 mobilenet (default) or clip (CLIP ViT-B/32, understands shot quality)
   --transition-enabled        true or false
   --transition-seconds        transition duration seconds
   --transition-style          fade, fadeblack, fadewhite, wipeleft, smoothleft
@@ -138,6 +139,7 @@ function withCliValues(config, values) {
     'smart-zoom': 'smartZoom',
     'representativeness': 'representativeness',
     'audio-excitement': 'audioExcitement',
+    'ai-backbone': 'aiBackbone',
     'timeline-edit': 'timelineEdit',
     'gpu-mode': 'gpuMode'
   };
@@ -215,6 +217,7 @@ async function main() {
       'smart-zoom': { type: 'string' },
       'representativeness': { type: 'string' },
       'audio-excitement': { type: 'string' },
+      'ai-backbone': { type: 'string' },
       'transition-enabled': { type: 'string' },
       'transition-seconds': { type: 'string' },
       'transition-style': { type: 'string' },

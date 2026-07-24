@@ -13,9 +13,10 @@
     "desktop": "electron .",
     "edit": "node src/cli.js",
     "pack": "electron-builder --dir",
-    "dist": "node scripts/build-protected.cjs",
+    "fetch:clip": "node scripts/fetch-clip-model.cjs",
+    "dist": "node scripts/fetch-clip-model.cjs && node scripts/build-protected.cjs",
     "dist:plain": "electron-builder --win nsis",
-    "check": "node --check src/ai.js && node --check src/cache.js && node --check src/runlog.js && node --check src/taste.js && node --check src/grade.js && node --check src/music.js && node --check src/cli.js && node --check src/server.js && node --check src/editor.js && node --check src/analyzer.js && node --check src/ffmpeg.js && node --check src/metadata.js && node --check src/render.js && node --check src/utils.js && node --check electron/main.js && node --check electron/preload.cjs",
+    "check": "node --check src/ai.js && node --check src/cache.js && node --check src/runlog.js && node --check src/taste.js && node --check src/grade.js && node --check src/clip.js && node --check src/music.js && node --check src/cli.js && node --check src/server.js && node --check src/editor.js && node --check src/analyzer.js && node --check src/ffmpeg.js && node --check src/metadata.js && node --check src/render.js && node --check src/utils.js && node --check electron/main.js && node --check electron/preload.cjs",
     "check:all": "npm run check && npm test",
     "test": "vitest run",
     "test:watch": "vitest"

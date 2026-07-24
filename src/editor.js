@@ -37,6 +37,10 @@ export const DEFAULT_CONFIG = {
   aiWeight: 0.2,
   aiMaxCandidates: 0,
   aiSimilarityThreshold: 0.9,
+  // AI backbone: 'mobilenet' (bundled, fast, generic) or 'clip' (bundled CLIP
+  // ViT-B/32 — understands shot quality/appeal, far better selection). Default
+  // stays mobilenet until CLIP is validated on real footage, then can flip.
+  aiBackbone: 'mobilenet',
   maxSimilarVideos: 3,
   videoSimilarityThreshold: 0.85,
   qualityEnhance: true,
@@ -241,6 +245,9 @@ export function normalizeConfig(rawConfig = {}) {
   if (!allowedAudioModes.has(config.audioAnalysisMode)) config.audioAnalysisMode = performanceDefaults.audioAnalysisMode;
 
   if (rawConfig.aiAnalysisMode === undefined) config.aiAnalysisMode = performanceDefaults.aiAnalysisMode;
+
+  const allowedBackbones = new Set(['mobilenet', 'clip']);
+  if (!allowedBackbones.has(config.aiBackbone)) config.aiBackbone = DEFAULT_CONFIG.aiBackbone;
 
   const allowedDiversityModes = new Set(['on', 'off']);
   if (!allowedDiversityModes.has(config.diversityMode)) config.diversityMode = DEFAULT_CONFIG.diversityMode;

@@ -1332,6 +1332,13 @@
                   <option value="off">None</option>
                 </select>
               </div>
+              <div class="field" style="margin-top: 12px;">
+                <label for="aiBackbone">AI model</label>
+                <select id="aiBackbone" name="aiBackbone">
+                  <option value="mobilenet">Standard — fast (MobileNetV2)</option>
+                  <option value="clip">Best quality — understands good shots (CLIP)</option>
+                </select>
+              </div>
             </section>
           </form>
 
@@ -1601,6 +1608,7 @@
           smartZoom: data.get('smartZoom') === 'on',
           representativeness: data.get('representativeness') === 'on',
           audioExcitement: data.get('audioExcitement') === 'on',
+          aiBackbone: data.get('aiBackbone') || 'mobilenet',
           diversityMode: data.get('diversityMode') === 'on' ? 'on' : 'off',
           voiceEnhance: data.get('voiceEnhance') === 'on',
           audioMastering: data.get('audioMastering') === 'on',

@@ -1,6 +1,7 @@
 ﻿import path from 'node:path';
 import { runProcess } from './ffmpeg.js';
 import { scoreLocalAiCandidate } from './ai.js';
+import { scoreClipCandidate, isClipAvailable } from './clip.js';
 import { openAnalysisCache, flushAnalysisCaches } from './cache.js';
 import { extractFeatures, loadTasteModel, tasteScore, isTasteReady } from './taste.js';
 
@@ -980,16 +981,27 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
       }
     }
 
+    // Backbone selection. CLIP ViT-B/32 (opt-in) understands image *quality* and
+    // appeal — something MobileNetV2 cannot — and yields a stronger 512-d scene
+    // fingerprint. Falls back to MobileNetV2 if CLIP is requested but its bundled
+    // files are missing, so a run never fails over the model choice.
+    const useClip = config.aiBackbone === 'clip' && isClipAvailable();
+    if (config.aiBackbone === 'clip' && !useClip) {
+      onLog('CLIP backbone requested but its model files are unavailable; using MobileNetV2.');
+    }
+    const scoreFn = useClip ? scoreClipCandidate : scoreLocalAiCandidate;
+    const aiKeyTag = useClip ? 'clip1' : 'ai4';
+
     const aiIds = new Map(aiCandidates.map((candidate, index) => [candidate.id, index]));
-    onLog(`Local AI pass (MobileNetV2) on ${aiCandidates.length} candidate${aiCandidates.length === 1 ? '' : 's'}.`);
+    onLog(`Local AI pass (${useClip ? 'CLIP ViT-B/32' : 'MobileNetV2'}) on ${aiCandidates.length} candidate${aiCandidates.length === 1 ? '' : 's'}.`);
     const aiResults = await mapLimit(aiCandidates, Math.min(concurrency, 3), async (candidate, index) => {
       const cache = caches.get(candidate.filePath);
-      const aiKey = candidateCacheKey('ai4', candidate);
+      const aiKey = candidateCacheKey(aiKeyTag, candidate);
       const cached = cache?.get(aiKey);
       if (cached) return cached;
       onLog(`AI pass ${index + 1}/${aiCandidates.length}: ${path.basename(candidate.filePath)} at ${candidate.start.toFixed(1)}s`);
       try {
-        const result = await scoreLocalAiCandidate(candidate, tools);
+        const result = await scoreFn(candidate, tools);
         cache?.set(aiKey, result);
         return result;
       } catch (error) {

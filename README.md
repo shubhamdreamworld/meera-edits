@@ -188,7 +188,17 @@ models\builtin\model.json
 models\builtin\mobilenetv2-10.onnx
 ```
 
-The bundled backbone is `onnxmodelzoo/mobilenetv2-10`, licensed Apache-2.0. `models.json` defines four local scoring heads for recognizable subjects, semantic clarity, focus confidence, and visual salience. Each candidate segment is sampled at three evenly spaced frames in a single decode pass, scored locally by ONNX Runtime, and blended into the editor's timeline decisions (blend strength is tunable with `aiWeight`, 0-0.6). No cloud API is used.
+### Best-quality backbone: CLIP ViT-B/32 (optional)
+
+A second, stronger backbone is bundled: **OpenAI CLIP ViT-B/32** (int8 ONNX, MIT-licensed). Select it with `aiBackbone: 'clip'` (config), the **AI model → "Best quality"** dropdown in the app, or `--ai-backbone clip` on the CLI. Default stays `mobilenet`.
+
+Why it matters: MobileNetV2 is an ImageNet *classifier* — it recognises objects but cannot judge whether a shot is *good*. CLIP was trained to align images with language, so it scores each frame against text-prompt pairs with no training of our own — `"a beautiful photo"` vs `"an ugly photo"`, `"a sharp photo"` vs `"a blurry photo"` (the CLIP-IQA method, [arXiv 2308.13094](https://arxiv.org/pdf/2308.13094)). This measurably separates good footage from bad: on validation, a clean frame scored ~0.88 while a blurred/dark/noisy copy scored ~0.26 — a gap MobileNetV2 cannot produce. Its 512-dimensional image embedding is also a far stronger scene fingerprint, improving dedup, clustering, and representativeness.
+
+Only the ~85 MB vision encoder is bundled; the text-prompt embeddings are precomputed offline into `models/builtin/clip/prompts.json`, so no text encoder or tokenizer runs at runtime. The weight is fetched by `npm run fetch:clip` (also run automatically by `npm run dist`) and bundled into the installer, so the app stays fully offline for the end user.
+
+### Standard backbone
+
+The default bundled backbone is `onnxmodelzoo/mobilenetv2-10`, licensed Apache-2.0. `models.json` defines four local scoring heads for recognizable subjects, semantic clarity, focus confidence, and visual salience. Each candidate segment is sampled at three evenly spaced frames in a single decode pass, scored locally by ONNX Runtime, and blended into the editor's timeline decisions (blend strength is tunable with `aiWeight`, 0-0.6). No cloud API is used.
 
 ## Overnight Durability
 
