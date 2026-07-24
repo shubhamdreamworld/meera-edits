@@ -150,6 +150,9 @@ Outputs are named from the base `--output` path, e.g. `trip.youtube.mp4`, `trip.
 - `qualityEnhance` (config/desktop, default on for `balanced`/`quality`, off for `turbo`): applies a light denoise + sharpen pass to every rendered clip
 - `recapEnabled` (config/desktop, default off): prepend a fast highlights teaser before the chronological timeline — off by default so a plain run stays strictly in shooting-time order
 - `orientationFix` (config/desktop, default on): detects footage shot upside down and flips it the right way up at render time
+- `colorGrade` (config/desktop/`--color-grade`, default off): colour-matches the final-cut clips toward one consistent look, so footage from different cameras (e.g. a drone and an action cam) stops jumping in tone. Conservative and clamped — a legitimately warm sunset or blue river is nudged, not neutralised. Tune with `colorGradeStrength` (0-1, default 0.5)
+- `windReduction` (config/desktop/`--wind-reduction`, default off): raises the voice high-pass to 120 Hz and denoises harder to cut the low-frequency wind roar common on action-cam and drone audio
+- `smartZoom` (config/desktop/`--smart-zoom`, default off): adds a subtle slow push-in (Ken Burns, ~4% over the clip) to keep long scenic shots feeling alive; kept gentle so it never looks gimmicky
 
 ## Shooting-Time Ordering
 
