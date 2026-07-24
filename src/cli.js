@@ -48,6 +48,9 @@ Options:
   --video-similarity-threshold how similar videos must be to count as repeats, default 0.88
   --quality-enhance             true or false (light denoise + sharpen pass)
   --orientation-fix             true or false (flip upside-down footage upright)
+  --color-grade                 true or false (match colour across different cameras)
+  --wind-reduction              true or false (cut low-frequency wind roar in audio)
+  --smart-zoom                  true or false (subtle Ken Burns push-in on scenic shots)
   --transition-enabled        true or false
   --transition-seconds        transition duration seconds
   --transition-style          fade, fadeblack, fadewhite, wipeleft, smoothleft
@@ -128,6 +131,9 @@ function withCliValues(config, values) {
     'video-similarity-threshold': 'videoSimilarityThreshold',
     'quality-enhance': 'qualityEnhance',
     'orientation-fix': 'orientationFix',
+    'color-grade': 'colorGrade',
+    'wind-reduction': 'windReduction',
+    'smart-zoom': 'smartZoom',
     'timeline-edit': 'timelineEdit',
     'gpu-mode': 'gpuMode'
   };
@@ -200,6 +206,9 @@ async function main() {
       'video-similarity-threshold': { type: 'string' },
       'quality-enhance': { type: 'string' },
       'orientation-fix': { type: 'string' },
+      'color-grade': { type: 'string' },
+      'wind-reduction': { type: 'string' },
+      'smart-zoom': { type: 'string' },
       'transition-enabled': { type: 'string' },
       'transition-seconds': { type: 'string' },
       'transition-style': { type: 'string' },

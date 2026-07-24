@@ -302,6 +302,10 @@ export function normalizeConfig(rawConfig = {}) {
   config.voiceEnhance = config.voiceEnhance !== false && config.voiceEnhance !== 'false';
   config.audioMastering = config.audioMastering !== false && config.audioMastering !== 'false';
   config.qualityEnhance = config.qualityEnhance !== false && config.qualityEnhance !== 'false';
+  // Visual finishing (opt-in): default off unless explicitly turned on.
+  config.colorGrade = config.colorGrade === true || config.colorGrade === 'true';
+  config.smartZoom = config.smartZoom === true || config.smartZoom === 'true';
+  config.windReduction = config.windReduction === true || config.windReduction === 'true';
   // Music: musicMode is the master control. Fall back to the legacy autoMusic
   // boolean when musicMode is not supplied (true -> smart, false -> off).
   const allowedMusicModes = new Set(['off', 'smart', 'full']);

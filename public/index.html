@@ -1318,6 +1318,9 @@
                 <label class="check advanced-option" data-advanced="true"><input id="diversityMode" name="diversityMode" type="checkbox" checked> Avoid repeats</label>
                 <label class="check"><input id="voiceEnhance" name="voiceEnhance" type="checkbox" checked> Voice clarity</label>
                 <label class="check advanced-option" data-advanced="true"><input id="audioMastering" name="audioMastering" type="checkbox" checked> Audio mastering</label>
+                <label class="check" title="Off by default. Colour-matches clips from different cameras toward one consistent look."><input id="colorGrade" name="colorGrade" type="checkbox"> Colour match cameras</label>
+                <label class="check" title="Off by default. Cuts low-frequency wind roar common on action-cam and drone audio."><input id="windReduction" name="windReduction" type="checkbox"> Reduce wind noise</label>
+                <label class="check advanced-option" data-advanced="true" title="Off by default. Subtle slow push-in on long scenic shots."><input id="smartZoom" name="smartZoom" type="checkbox"> Smart zoom</label>
               </div>
               <div class="field" style="margin-top: 12px;">
                 <label for="musicMode">Background music</label>
@@ -1591,6 +1594,9 @@
           keepTemp: data.get('keepTemp') === 'on',
           rejectGarbage: data.get('rejectGarbage') === 'on',
           orientationFix: data.get('orientationFix') === 'on',
+          colorGrade: data.get('colorGrade') === 'on',
+          windReduction: data.get('windReduction') === 'on',
+          smartZoom: data.get('smartZoom') === 'on',
           diversityMode: data.get('diversityMode') === 'on' ? 'on' : 'off',
           voiceEnhance: data.get('voiceEnhance') === 'on',
           audioMastering: data.get('audioMastering') === 'on',
