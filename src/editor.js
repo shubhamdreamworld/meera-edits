@@ -6,6 +6,7 @@ import { scoreCandidates, selectSegmentsFromCandidates } from './analyzer.js';
 import { runProcess } from './ffmpeg.js';
 import { detectVideoRotation } from './ai.js';
 import { extractFeatures, recordExamples, trainTasteModel } from './taste.js';
+import { sampleColorStats, computeColorCorrections } from './grade.js';
 import { createRunLog } from './runlog.js';
 import { ensureNumber, formatSeconds, mapLimit, orientationResolution, resolutionToString, toAbsolutePath } from './utils.js';
 
@@ -36,6 +37,10 @@ export const DEFAULT_CONFIG = {
   aiWeight: 0.2,
   aiMaxCandidates: 0,
   aiSimilarityThreshold: 0.9,
+  // AI backbone: 'mobilenet' (bundled, fast, generic) or 'clip' (bundled CLIP
+  // ViT-B/32 — understands shot quality/appeal, far better selection). Default
+  // stays mobilenet until CLIP is validated on real footage, then can flip.
+  aiBackbone: 'mobilenet',
   maxSimilarVideos: 3,
   videoSimilarityThreshold: 0.85,
   qualityEnhance: true,
@@ -54,6 +59,20 @@ export const DEFAULT_CONFIG = {
   // out, or tasteWeight to change how strongly it nudges (0-0.3).
   tasteLearning: true,
   tasteWeight: 0.15,
+  // Visual finishing (all opt-in; default off so behavior matches previous
+  // versions until deliberately enabled).
+  colorGrade: false,
+  colorGradeStrength: 0.5,
+  smartZoom: false,
+  windReduction: false,
+  // Research-backed selection re-ranks (pure reordering, never alter footage).
+  // representativeness: prefer the most typical shot within each repeated-scene
+  // group (DR-DSN diversity-representativeness reward). audioExcitement: favour
+  // clips with a stand-out sound (laugh/cheer/splash). Both opt-in and bounded.
+  representativeness: false,
+  representativenessWeight: 0.15,
+  audioExcitement: false,
+  audioExcitementWeight: 0.12,
   minSharpnessScore: 0.22,
   minExposureScore: 0.25,
   minStabilityScore: 0.30,
@@ -227,6 +246,9 @@ export function normalizeConfig(rawConfig = {}) {
 
   if (rawConfig.aiAnalysisMode === undefined) config.aiAnalysisMode = performanceDefaults.aiAnalysisMode;
 
+  const allowedBackbones = new Set(['mobilenet', 'clip']);
+  if (!allowedBackbones.has(config.aiBackbone)) config.aiBackbone = DEFAULT_CONFIG.aiBackbone;
+
   const allowedDiversityModes = new Set(['on', 'off']);
   if (!allowedDiversityModes.has(config.diversityMode)) config.diversityMode = DEFAULT_CONFIG.diversityMode;
 
@@ -295,6 +317,12 @@ export function normalizeConfig(rawConfig = {}) {
   config.voiceEnhance = config.voiceEnhance !== false && config.voiceEnhance !== 'false';
   config.audioMastering = config.audioMastering !== false && config.audioMastering !== 'false';
   config.qualityEnhance = config.qualityEnhance !== false && config.qualityEnhance !== 'false';
+  // Visual finishing (opt-in): default off unless explicitly turned on.
+  config.colorGrade = config.colorGrade === true || config.colorGrade === 'true';
+  config.smartZoom = config.smartZoom === true || config.smartZoom === 'true';
+  config.windReduction = config.windReduction === true || config.windReduction === 'true';
+  config.representativeness = config.representativeness === true || config.representativeness === 'true';
+  config.audioExcitement = config.audioExcitement === true || config.audioExcitement === 'true';
   // Music: musicMode is the master control. Fall back to the legacy autoMusic
   // boolean when musicMode is not supplied (true -> smart, false -> off).
   const allowedMusicModes = new Set(['off', 'smart', 'full']);
@@ -655,6 +683,55 @@ function reportTimelineGaps(videos, onLog, gapHours = 12) {
     onLog(`  - ${cluster.length} clip${cluster.length === 1 ? '' : 's'} on ${span} (e.g. ${cluster[0].name})`);
   }
   onLog('  If those were all filmed on the same trip, one camera\'s clock was wrong. Fix its date and re-copy, or edit that group separately.');
+}
+
+// Colour-match the final-cut clips toward a shared look so footage from
+// different cameras stops jumping in tone. Opt-in (colorGrade). Runs on the
+// distinct source videos of the timeline only.
+async function applyColorGrading(timeline, tools, config, onLog) {
+  if (config.colorGrade !== true || !timeline.length) return timeline;
+
+  const bySource = new Map();
+  for (const segment of timeline) {
+    if (segment.filePath && !bySource.has(segment.filePath)) bySource.set(segment.filePath, segment);
+  }
+  const sources = [...bySource.values()];
+  if (sources.length < 2) return timeline;
+
+  onLog(`Colour matching ${sources.length} clips in the final cut for a consistent look.`);
+  const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 3))));
+  let done = 0;
+  const stats = await mapLimit(sources, concurrency, async (segment) => {
+    let result = null;
+    try {
+      result = await sampleColorStats(segment.filePath, segment.sourceDuration || segment.duration, tools);
+    } catch {
+      result = null;
+    }
+    done += 1;
+    if (sources.length > 12 && (done % 10 === 0 || done === sources.length)) {
+      onLog(`Colour analysis ${done}/${sources.length}.`);
+    }
+    return result;
+  });
+
+  const statsByPath = new Map();
+  sources.forEach((segment, index) => {
+    if (stats[index]) statsByPath.set(segment.filePath, stats[index]);
+  });
+
+  const strength = Math.max(0, Math.min(1, ensureNumber(config.colorGradeStrength, 0.5)));
+  const corrections = computeColorCorrections(statsByPath, strength);
+  if (!corrections.size) {
+    onLog('Colour matching: clips already share a consistent look; no change needed.');
+    return timeline;
+  }
+
+  onLog(`Colour matching: adjusted ${corrections.size} clip${corrections.size === 1 ? '' : 's'} toward a shared look.`);
+  return timeline.map((segment) => {
+    const correction = corrections.get(segment.filePath);
+    return correction ? { ...segment, colorCorrection: correction } : segment;
+  });
 }
 
 function logJourneyCoverage(selected, videos, candidates, onLog) {
@@ -1102,6 +1179,7 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   timeline = removeConsecutiveSimilar(timeline, tunedConfig, onLog);
   timeline = annotateTimelineMusicNeeds(timeline, tunedConfig);
   timeline = await applyOrientationFix(timeline, tools, tunedConfig, onLog);
+  timeline = await applyColorGrading(timeline, tools, tunedConfig, onLog);
 
   const selectedDuration = timeline.reduce((sum, segment) => sum + segment.duration, 0);
   onLog(`Selected ${timeline.length} segment${timeline.length === 1 ? '' : 's'} totaling ${formatSeconds(selectedDuration)}.`);
@@ -1528,6 +1606,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     timeline = removeConsecutiveSimilar(timeline, config, onLog);
     timeline = annotateTimelineMusicNeeds(timeline, config);
     timeline = await applyOrientationFix(timeline, tools, config, onLog);
+    timeline = await applyColorGrading(timeline, tools, config, onLog);
 
     const selectedDuration = timeline.reduce((sum, segment) => sum + segment.duration, 0);
     onLog(`Variant selected ${timeline.length} segments totaling ${formatSeconds(selectedDuration)}.`);

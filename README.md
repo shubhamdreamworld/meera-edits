@@ -150,6 +150,11 @@ Outputs are named from the base `--output` path, e.g. `trip.youtube.mp4`, `trip.
 - `qualityEnhance` (config/desktop, default on for `balanced`/`quality`, off for `turbo`): applies a light denoise + sharpen pass to every rendered clip
 - `recapEnabled` (config/desktop, default off): prepend a fast highlights teaser before the chronological timeline — off by default so a plain run stays strictly in shooting-time order
 - `orientationFix` (config/desktop, default on): detects footage shot upside down and flips it the right way up at render time
+- `colorGrade` (config/desktop/`--color-grade`, default off): colour-matches the final-cut clips toward one consistent look, so footage from different cameras (e.g. a drone and an action cam) stops jumping in tone. Conservative and clamped — a legitimately warm sunset or blue river is nudged, not neutralised. Tune with `colorGradeStrength` (0-1, default 0.5)
+- `windReduction` (config/desktop/`--wind-reduction`, default off): raises the voice high-pass to 120 Hz and denoises harder to cut the low-frequency wind roar common on action-cam and drone audio
+- `smartZoom` (config/desktop/`--smart-zoom`, default off): adds a subtle slow push-in (Ken Burns, ~4% over the clip) to keep long scenic shots feeling alive; kept gentle so it never looks gimmicky
+- `representativeness` (config/desktop/`--representativeness`, default off): among repeated takes of the same scene, keeps the most *typical*, best-framed shot instead of an off-angle or transitional outlier. Implements the representativeness half of the diversity-representativeness reward from DR-DSN (Zhou et al., AAAI 2018) using the MobileNetV2 embeddings already computed for each clip — no extra decoding. It is a bounded re-rank (`representativenessWeight`, default 0.15, max 0.3) that only reorders *within* a scene group; cross-scene variety is still handled by dedup and journey coverage
+- `audioExcitement` (config/desktop/`--audio-excitement`, default off): favours clips containing a stand-out sound — a laugh, cheer, splash, or exclamation — which multimodal-highlight research finds are among the strongest highlight cues in consumer footage. When enabled, the audio pass also measures loud-moment prominence (ebur128 momentary loudness above the clip's own baseline) in the same ffmpeg call, then applies a bounded boost (`audioExcitementWeight`, default 0.12, max 0.3)
 
 ## Shooting-Time Ordering
 
@@ -183,7 +188,17 @@ models\builtin\model.json
 models\builtin\mobilenetv2-10.onnx
 ```
 
-The bundled backbone is `onnxmodelzoo/mobilenetv2-10`, licensed Apache-2.0. `models.json` defines four local scoring heads for recognizable subjects, semantic clarity, focus confidence, and visual salience. Each candidate segment is sampled at three evenly spaced frames in a single decode pass, scored locally by ONNX Runtime, and blended into the editor's timeline decisions (blend strength is tunable with `aiWeight`, 0-0.6). No cloud API is used.
+### Best-quality backbone: CLIP ViT-B/32 (optional)
+
+A second, stronger backbone is bundled: **OpenAI CLIP ViT-B/32** (int8 ONNX, MIT-licensed). Select it with `aiBackbone: 'clip'` (config), the **AI model → "Best quality"** dropdown in the app, or `--ai-backbone clip` on the CLI. Default stays `mobilenet`.
+
+Why it matters: MobileNetV2 is an ImageNet *classifier* — it recognises objects but cannot judge whether a shot is *good*. CLIP was trained to align images with language, so it scores each frame against text-prompt pairs with no training of our own — `"a beautiful photo"` vs `"an ugly photo"`, `"a sharp photo"` vs `"a blurry photo"` (the CLIP-IQA method, [arXiv 2308.13094](https://arxiv.org/pdf/2308.13094)). This measurably separates good footage from bad: on validation, a clean frame scored ~0.88 while a blurred/dark/noisy copy scored ~0.26 — a gap MobileNetV2 cannot produce. Its 512-dimensional image embedding is also a far stronger scene fingerprint, improving dedup, clustering, and representativeness.
+
+Only the ~85 MB vision encoder is bundled; the text-prompt embeddings are precomputed offline into `models/builtin/clip/prompts.json`, so no text encoder or tokenizer runs at runtime. The weight is fetched by `npm run fetch:clip` (also run automatically by `npm run dist`) and bundled into the installer, so the app stays fully offline for the end user.
+
+### Standard backbone
+
+The default bundled backbone is `onnxmodelzoo/mobilenetv2-10`, licensed Apache-2.0. `models.json` defines four local scoring heads for recognizable subjects, semantic clarity, focus confidence, and visual salience. Each candidate segment is sampled at three evenly spaced frames in a single decode pass, scored locally by ONNX Runtime, and blended into the editor's timeline decisions (blend strength is tunable with `aiWeight`, 0-0.6). No cloud API is used.
 
 ## Overnight Durability
 

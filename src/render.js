@@ -42,7 +42,10 @@ async function segmentCacheKey(segment, config) {
     voiceEnhance: config.voiceEnhance !== false,
     audioMastering: config.audioMastering !== false,
     qualityEnhance: config.qualityEnhance !== false,
-    correctionRotation: Number(segment.correctionRotation) || 0
+    correctionRotation: Number(segment.correctionRotation) || 0,
+    colorCorrection: segment.colorCorrection || null,
+    smartZoom: config.smartZoom === true,
+    windReduction: config.windReduction === true
   });
   return crypto.createHash('sha1').update(fingerprint).digest('hex');
 }
@@ -281,11 +284,14 @@ function voiceFilter(config) {
   }
 
   const noiseFloor = ensureNumber(config.noiseFloorDb, -25);
+  // Wind/rumble reduction pushes the high-pass up to cut low-frequency wind
+  // roar (very common on action-cam and drone audio) and denoises harder.
+  const windOn = config.windReduction === true;
   const filters = [
     baseResample,
-    'highpass=f=80',
+    windOn ? 'highpass=f=120' : 'highpass=f=80',
     'lowpass=f=12000',
-    `afftdn=nf=${noiseFloor}`,
+    `afftdn=nf=${windOn ? noiseFloor - 6 : noiseFloor}`,
     'dynaudnorm=f=150:g=15:p=0.95'
   ];
 
@@ -494,11 +500,35 @@ function orientationFixFilter(rotation) {
   return '';
 }
 
-function renderFilter(config, correctionRotation = 0) {
+// Gentle shot-matching colour correction computed in editor.js (per source
+// video, moved part-way toward the group look, clamped).
+function colorCorrectionFilter(correction) {
+  if (!correction) return '';
+  const g = (x) => (Number.isFinite(Number(x)) ? Number(x) : 1).toFixed(4);
+  return `colorchannelmixer=rr=${g(correction.gR)}:gg=${g(correction.gG)}:bb=${g(correction.gB)},`;
+}
+
+// Subtle slow push-in (Ken Burns) to keep long scenic shots feeling alive.
+// Opt-in (smartZoom). Kept gentle (~4% over the clip) so it never induces
+// motion sickness or looks gimmicky.
+function smartZoomFilter(config, durationSeconds, fps) {
+  if (config.smartZoom !== true) return '';
+  const frames = Math.max(1, Math.round(Math.max(0.5, Number(durationSeconds) || 2) * fps));
+  const maxZoom = 1.04;
+  const step = (maxZoom - 1) / frames;
+  // zoompan needs an explicit output size; use the render resolution.
+  const res = parseResolution(config.resolution);
+  return `zoompan=z='min(zoom+${step.toFixed(6)}\\,${maxZoom})':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${res.width}x${res.height}:fps=${fps},`;
+}
+
+function renderFilter(config, correctionRotation = 0, correction = null, durationSeconds = 0) {
   const resolution = parseResolution(config.resolution);
   const fps = ensureNumber(config.fps, 30);
   const fitMode = config.fitMode || 'blur';
-  const pre = orientationFixFilter(correctionRotation) + qualityEnhanceFilter(config);
+  const pre = orientationFixFilter(correctionRotation)
+    + colorCorrectionFilter(correction)
+    + qualityEnhanceFilter(config)
+    + smartZoomFilter(config, durationSeconds, fps);
 
   if (fitMode === 'smart') {
     return pre + [
@@ -538,7 +568,7 @@ async function renderSegment(segment, index, tempDir, tools, config, onLog) {
     throw new Error(`Timeline clip ${index + 1} has an invalid trim range.`);
   }
   const durationSeconds = requestedDuration;
-  const filter = renderFilter(config, segment.correctionRotation);
+  const filter = renderFilter(config, segment.correctionRotation, segment.colorCorrection, durationSeconds);
   const duration = durationSeconds.toFixed(3);
   const start = segment.start.toFixed(3);
 
