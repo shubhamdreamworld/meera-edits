@@ -6,6 +6,7 @@ import { scoreCandidates, selectSegmentsFromCandidates } from './analyzer.js';
 import { runProcess } from './ffmpeg.js';
 import { detectVideoRotation } from './ai.js';
 import { extractFeatures, recordExamples, trainTasteModel } from './taste.js';
+import { sampleColorStats, computeColorCorrections } from './grade.js';
 import { createRunLog } from './runlog.js';
 import { ensureNumber, formatSeconds, mapLimit, orientationResolution, resolutionToString, toAbsolutePath } from './utils.js';
 
@@ -54,6 +55,12 @@ export const DEFAULT_CONFIG = {
   // out, or tasteWeight to change how strongly it nudges (0-0.3).
   tasteLearning: true,
   tasteWeight: 0.15,
+  // Visual finishing (all opt-in; default off so behavior matches previous
+  // versions until deliberately enabled).
+  colorGrade: false,
+  colorGradeStrength: 0.5,
+  smartZoom: false,
+  windReduction: false,
   minSharpnessScore: 0.22,
   minExposureScore: 0.25,
   minStabilityScore: 0.30,
@@ -657,6 +664,55 @@ function reportTimelineGaps(videos, onLog, gapHours = 12) {
   onLog('  If those were all filmed on the same trip, one camera\'s clock was wrong. Fix its date and re-copy, or edit that group separately.');
 }
 
+// Colour-match the final-cut clips toward a shared look so footage from
+// different cameras stops jumping in tone. Opt-in (colorGrade). Runs on the
+// distinct source videos of the timeline only.
+async function applyColorGrading(timeline, tools, config, onLog) {
+  if (config.colorGrade !== true || !timeline.length) return timeline;
+
+  const bySource = new Map();
+  for (const segment of timeline) {
+    if (segment.filePath && !bySource.has(segment.filePath)) bySource.set(segment.filePath, segment);
+  }
+  const sources = [...bySource.values()];
+  if (sources.length < 2) return timeline;
+
+  onLog(`Colour matching ${sources.length} clips in the final cut for a consistent look.`);
+  const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 3))));
+  let done = 0;
+  const stats = await mapLimit(sources, concurrency, async (segment) => {
+    let result = null;
+    try {
+      result = await sampleColorStats(segment.filePath, segment.sourceDuration || segment.duration, tools);
+    } catch {
+      result = null;
+    }
+    done += 1;
+    if (sources.length > 12 && (done % 10 === 0 || done === sources.length)) {
+      onLog(`Colour analysis ${done}/${sources.length}.`);
+    }
+    return result;
+  });
+
+  const statsByPath = new Map();
+  sources.forEach((segment, index) => {
+    if (stats[index]) statsByPath.set(segment.filePath, stats[index]);
+  });
+
+  const strength = Math.max(0, Math.min(1, ensureNumber(config.colorGradeStrength, 0.5)));
+  const corrections = computeColorCorrections(statsByPath, strength);
+  if (!corrections.size) {
+    onLog('Colour matching: clips already share a consistent look; no change needed.');
+    return timeline;
+  }
+
+  onLog(`Colour matching: adjusted ${corrections.size} clip${corrections.size === 1 ? '' : 's'} toward a shared look.`);
+  return timeline.map((segment) => {
+    const correction = corrections.get(segment.filePath);
+    return correction ? { ...segment, colorCorrection: correction } : segment;
+  });
+}
+
 function logJourneyCoverage(selected, videos, candidates, onLog) {
   const eligible = coverageEligibleVideos(videos, candidates);
   if (!selected.length || !eligible.length) return;
@@ -1102,6 +1158,7 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   timeline = removeConsecutiveSimilar(timeline, tunedConfig, onLog);
   timeline = annotateTimelineMusicNeeds(timeline, tunedConfig);
   timeline = await applyOrientationFix(timeline, tools, tunedConfig, onLog);
+  timeline = await applyColorGrading(timeline, tools, tunedConfig, onLog);
 
   const selectedDuration = timeline.reduce((sum, segment) => sum + segment.duration, 0);
   onLog(`Selected ${timeline.length} segment${timeline.length === 1 ? '' : 's'} totaling ${formatSeconds(selectedDuration)}.`);
@@ -1528,6 +1585,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     timeline = removeConsecutiveSimilar(timeline, config, onLog);
     timeline = annotateTimelineMusicNeeds(timeline, config);
     timeline = await applyOrientationFix(timeline, tools, config, onLog);
+    timeline = await applyColorGrading(timeline, tools, config, onLog);
 
     const selectedDuration = timeline.reduce((sum, segment) => sum + segment.duration, 0);
     onLog(`Variant selected ${timeline.length} segments totaling ${formatSeconds(selectedDuration)}.`);
