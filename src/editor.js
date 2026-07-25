@@ -8,8 +8,9 @@ import { detectVideoRotation } from './ai.js';
 import { extractFeatures, recordExamples, trainTasteModel } from './taste.js';
 import { sampleColorStats, computeColorCorrections } from './grade.js';
 import { computeReframeOffsetX } from './reframe.js';
+import { scoreReframeWindowsForPeople, isClipAvailable } from './clip.js';
 import { createRunLog } from './runlog.js';
-import { ensureNumber, formatSeconds, mapLimit, orientationResolution, parseResolution, resolutionToString, toAbsolutePath } from './utils.js';
+import { clamp, ensureNumber, formatSeconds, mapLimit, orientationResolution, parseResolution, resolutionToString, toAbsolutePath } from './utils.js';
 
 export const DEFAULT_CONFIG = {
   recursive: true,
@@ -77,6 +78,10 @@ export const DEFAULT_CONFIG = {
   // Content-aware reframe: when exporting portrait/square from landscape, crop
   // to the most important area instead of shrinking the whole frame with bars.
   smartReframe: false,
+  // Person-aware anchoring for smart reframe: use the bundled CLIP model to keep
+  // people in frame. Auto-on when CLIP is present; set false to force the
+  // saliency-only crop.
+  reframeFaceAware: true,
   minSharpnessScore: 0.22,
   minExposureScore: 0.25,
   minStabilityScore: 0.30,
@@ -759,9 +764,29 @@ async function applySmartReframe(timeline, tools, config, onLog) {
   });
   if (!needsReframe) return timeline;
 
+  // Person-aware anchoring (upgrade): when the CLIP model is bundled, ask it
+  // which crop window actually contains people and anchor there so faces are
+  // never cut off; fall back to the saliency window otherwise. Auto-on when CLIP
+  // is available; set reframeFaceAware:false to force saliency-only.
+  const faceAware = config.reframeFaceAware !== false && isClipAvailable();
   const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 3))));
   let reframed = 0;
+  let personAnchored = 0;
   const offsets = await mapLimit(timeline, concurrency, async (segment) => {
+    const sa = (Number(segment.width) || 0) / (Number(segment.height) || 1);
+    if (sa <= targetAspect + 0.02) return null; // Not wider than target; nothing to crop.
+    if (faceAware) {
+      try {
+        const windows = await scoreReframeWindowsForPeople(segment, tools, targetAspect);
+        const pick = pickPeopleOffset(windows);
+        if (pick !== null) {
+          personAnchored += 1;
+          return pick;
+        }
+      } catch {
+        // Fall through to saliency.
+      }
+    }
     try {
       return await computeReframeOffsetX(segment, tools, targetAspect);
     } catch {
@@ -776,9 +801,34 @@ async function applySmartReframe(timeline, tools, config, onLog) {
     return { ...segment, reframeOffsetX: offsetX };
   });
   if (reframed) {
-    onLog(`Smart reframe: focused ${reframed} landscape clip${reframed === 1 ? '' : 's'} on their key area for the ${width}x${height} frame (no letterbox bars).`);
+    const how = personAnchored
+      ? ` (${personAnchored} anchored on detected people, rest on visual detail)`
+      : '';
+    onLog(`Smart reframe: focused ${reframed} landscape clip${reframed === 1 ? '' : 's'} on their key area for the ${width}x${height} frame, no letterbox bars${how}.`);
   }
   return result;
+}
+
+// Decide whether CLIP found people clearly localized in one window. Returns the
+// winning offset when a window's people-affinity stands out from the rest,
+// otherwise null so the caller falls back to saliency. CLIP image/text cosines
+// sit around 0.2-0.3, so we require both an absolute floor and a clear margin
+// over the median window to avoid anchoring on a false positive.
+function pickPeopleOffset(windows) {
+  if (!Array.isArray(windows) || windows.length < 3) return null;
+  const scores = windows.map((w) => w.score).sort((a, b) => a - b);
+  const median = scores[Math.floor(scores.length / 2)];
+  let best = windows[0];
+  for (const w of windows) if (w.score > best.score) best = w;
+  // Scores are softmax people-probabilities (people ~0.7-0.8, empty ~0.1).
+  if (best.score < 0.50) return null; // No window clearly reads as people.
+  if (best.score - median < 0.10) return null; // People not localized to one side.
+  // Blend the offsets of windows near the top so the crop centres smoothly on
+  // the people rather than snapping to one probe position.
+  const strong = windows.filter((w) => w.score >= best.score - 0.08);
+  const sum = strong.reduce((s, w) => s + w.score, 0) || 1;
+  const centre = strong.reduce((s, w) => s + w.offset * w.score, 0) / sum;
+  return clamp(centre);
 }
 
 function logJourneyCoverage(selected, videos, candidates, onLog) {
