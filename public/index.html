@@ -1336,6 +1336,7 @@
               <p class="group-caption">Enhancements — optional, off unless you turn them on</p>
               <div class="checks">
                 <label class="check" title="For portrait/square exports from landscape footage, crops to the most important area (edges + motion) and fills the frame — no blurred letterbox bars."><input id="smartReframe" name="smartReframe" type="checkbox"> Smart reframe (fill portrait/square)</label>
+                <label class="check" title="Transcribes speech on your own PC (nothing is uploaded), burns captions into the video and saves a .srt file next to it."><input id="captions" name="captions" type="checkbox"> Auto captions (offline)</label>
                 <label class="check" title="Colour-matches clips from different cameras toward one consistent look."><input id="colorGrade" name="colorGrade" type="checkbox"> Colour-match cameras</label>
                 <label class="check" title="Cuts low-frequency wind roar common on action-cam and drone audio."><input id="windReduction" name="windReduction" type="checkbox"> Reduce wind noise</label>
                 <label class="check" title="Among repeated takes of the same scene, keeps the most typical, best-framed shot (research: DR-DSN representativeness)."><input id="representativeness" name="representativeness" type="checkbox"> Keep the best of repeated takes</label>
@@ -1636,6 +1637,7 @@
           representativeness: data.get('representativeness') === 'on',
           audioExcitement: data.get('audioExcitement') === 'on',
           smartReframe: data.get('smartReframe') === 'on',
+          captions: data.get('captions') === 'on',
           aiBackbone: data.get('aiBackbone') || 'mobilenet',
           diversityMode: data.get('diversityMode') === 'on' ? 'on' : 'off',
           voiceEnhance: data.get('voiceEnhance') === 'on',

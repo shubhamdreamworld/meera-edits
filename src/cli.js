@@ -55,6 +55,8 @@ Options:
   --audio-excitement            true or false (favour clips with a stand-out sound)
   --ai-backbone                 mobilenet (default) or clip (CLIP ViT-B/32, understands shot quality)
   --smart-reframe               true or false (portrait/square: crop to the key area, no letterbox bars)
+  --captions                    true or false (offline auto-captions: writes .srt, burns in by default)
+  --captions-burn-in            true or false (default true; false writes the .srt sidecar only)
   --transition-enabled        true or false
   --transition-seconds        transition duration seconds
   --transition-style          fade, fadeblack, fadewhite, wipeleft, smoothleft
@@ -142,6 +144,8 @@ function withCliValues(config, values) {
     'audio-excitement': 'audioExcitement',
     'ai-backbone': 'aiBackbone',
     'smart-reframe': 'smartReframe',
+    'captions': 'captions',
+    'captions-burn-in': 'captionsBurnIn',
     'timeline-edit': 'timelineEdit',
     'gpu-mode': 'gpuMode'
   };
@@ -221,6 +225,8 @@ async function main() {
       'audio-excitement': { type: 'string' },
       'ai-backbone': { type: 'string' },
       'smart-reframe': { type: 'string' },
+      'captions': { type: 'string' },
+      'captions-burn-in': { type: 'string' },
       'transition-enabled': { type: 'string' },
       'transition-seconds': { type: 'string' },
       'transition-style': { type: 'string' },

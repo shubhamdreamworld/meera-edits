@@ -82,6 +82,12 @@ export const DEFAULT_CONFIG = {
   // people in frame. Auto-on when CLIP is present; set false to force the
   // saliency-only crop.
   reframeFaceAware: true,
+  // Automatic captions from local speech recognition (Whisper). Opt-in. Always
+  // writes a .srt sidecar; captionsBurnIn also renders them into the picture.
+  captions: false,
+  captionsBurnIn: true,
+  captionMaxChars: 42,
+  captionFontSize: 18,
   minSharpnessScore: 0.22,
   minExposureScore: 0.25,
   minStabilityScore: 0.30,
@@ -333,6 +339,8 @@ export function normalizeConfig(rawConfig = {}) {
   config.representativeness = config.representativeness === true || config.representativeness === 'true';
   config.audioExcitement = config.audioExcitement === true || config.audioExcitement === 'true';
   config.smartReframe = config.smartReframe === true || config.smartReframe === 'true';
+  config.captions = config.captions === true || config.captions === 'true';
+  config.captionsBurnIn = config.captionsBurnIn !== false && config.captionsBurnIn !== 'false';
   // Music: musicMode is the master control. Fall back to the legacy autoMusic
   // boolean when musicMode is not supplied (true -> smart, false -> off).
   const allowedMusicModes = new Set(['off', 'smart', 'full']);

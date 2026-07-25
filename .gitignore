@@ -28,3 +28,7 @@ CLAUDE_HANDOFF.md
 # Large CLIP vision weight (~85MB) — fetched by scripts/fetch-clip-model.cjs,
 # bundled into the installer at build time. prompts.json IS committed.
 models/builtin/clip/vision_model_int8.onnx
+
+# Large Whisper caption model (~42MB) — fetched by scripts/fetch-whisper-model.cjs
+models/builtin/whisper/**/*.onnx
+models/builtin/whisper/**/tokenizer.json

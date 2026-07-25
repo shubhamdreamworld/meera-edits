@@ -1,6 +1,6 @@
 {
   "name": "meera-edits",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Meera Edits is an offline desktop video editor that sorts footage by recorded time, filters weak clips, and exports polished variants with ffmpeg.",
   "author": {
     "name": "Shubham Dreamworld"
@@ -14,12 +14,13 @@
     "edit": "node src/cli.js",
     "pack": "electron-builder --dir",
     "fetch:clip": "node scripts/fetch-clip-model.cjs",
-    "dist": "node scripts/fetch-clip-model.cjs && node scripts/build-protected.cjs",
+    "dist": "node scripts/fetch-clip-model.cjs && node scripts/fetch-whisper-model.cjs && node scripts/build-protected.cjs",
     "dist:plain": "electron-builder --win nsis",
-    "check": "node --check src/ai.js && node --check src/cache.js && node --check src/runlog.js && node --check src/taste.js && node --check src/grade.js && node --check src/clip.js && node --check src/reframe.js && node --check src/music.js && node --check src/cli.js && node --check src/server.js && node --check src/editor.js && node --check src/analyzer.js && node --check src/ffmpeg.js && node --check src/metadata.js && node --check src/render.js && node --check src/utils.js && node --check electron/main.js && node --check electron/preload.cjs",
+    "check": "node --check src/ai.js && node --check src/cache.js && node --check src/runlog.js && node --check src/taste.js && node --check src/grade.js && node --check src/clip.js && node --check src/captions.js && node --check src/reframe.js && node --check src/music.js && node --check src/cli.js && node --check src/server.js && node --check src/editor.js && node --check src/analyzer.js && node --check src/ffmpeg.js && node --check src/metadata.js && node --check src/render.js && node --check src/utils.js && node --check electron/main.js && node --check electron/preload.cjs",
     "check:all": "npm run check && npm test",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "fetch:whisper": "node scripts/fetch-whisper-model.cjs"
   },
   "bin": {
     "meera-edits": "./src/cli.js"
@@ -60,7 +61,18 @@
       "!node_modules/ffprobe-static/bin/win32/ia32",
       "!node_modules/onnxruntime-node/bin/napi-v6/darwin",
       "!node_modules/onnxruntime-node/bin/napi-v6/linux",
-      "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64"
+      "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64",
+      "!node_modules/onnxruntime-web",
+      "!node_modules/@huggingface/transformers/node_modules/onnxruntime-node/bin/napi-v6/darwin",
+      "!node_modules/@huggingface/transformers/node_modules/onnxruntime-node/bin/napi-v6/linux",
+      "!node_modules/@huggingface/transformers/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64",
+      "!node_modules/@img/sharp-libvips-linux*",
+      "!node_modules/@img/sharp-libvips-linuxmusl*",
+      "!node_modules/@img/sharp-libvips-darwin*",
+      "!node_modules/@img/sharp-linux*",
+      "!node_modules/@img/sharp-linuxmusl*",
+      "!node_modules/@img/sharp-darwin*",
+      "!node_modules/@img/sharp-wasm32"
     ],
     "asarUnpack": [
       "node_modules/ffmpeg-static/**/*",
@@ -91,10 +103,11 @@
     }
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.2.0",
     "ffmpeg-static": "^5.3.0",
     "ffprobe-static": "^3.1.0"
   },
   "optionalDependencies": {
-    "onnxruntime-node": ">=1.18.0"
+    "onnxruntime-node": "1.24.3"
   }
 }

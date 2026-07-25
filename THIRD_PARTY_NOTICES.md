@@ -15,6 +15,21 @@
 - License: MIT
 - Use: optional bundled offline backbone for zero-shot shot-quality/appeal scoring and stronger scene embeddings. Only the vision encoder is bundled; text-prompt embeddings are precomputed offline into `models/builtin/clip/prompts.json`.
 
+## Whisper ONNX Model (offline captions)
+
+- Model: OpenAI Whisper `tiny.en`, ONNX export `onnx-community/whisper-tiny.en` (int8)
+- Source: https://huggingface.co/onnx-community/whisper-tiny.en
+- Upstream: https://github.com/openai/whisper
+- License: Apache-2.0
+- Use: bundled offline speech recognition for the automatic caption feature. Runs entirely on the local machine; audio is never uploaded.
+
+## Transformers.js
+
+- Package: `@huggingface/transformers`
+- Source: https://www.npmjs.com/package/@huggingface/transformers
+- License: Apache-2.0
+- Use: runs the bundled Whisper model locally through ONNX Runtime (mel spectrogram, tokenizer, decoding)
+
 ## ONNX Runtime
 
 - Package: `onnxruntime-node`

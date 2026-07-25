@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { probeJson, runProcess } from './ffmpeg.js';
 import { downloadPublicDomainAmbientMusic } from './music.js';
+import { areCaptionsAvailable, transcribeVideo, writeSrt, burnInCaptions } from './captions.js';
 import { concatFilePath, ensureDirectory, ensureNumber, mapLimit, parseResolution, uniqueId } from './utils.js';
 
 // Crash-resume cache for rendered segments. Encoding is by far the most
@@ -1345,6 +1346,38 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
     // still intact on disk; ship it rather than fail the whole night's work.
     onLog(`Text overlay failed (${summarizeRenderError(error)}); exporting without the overlay.`);
   }
+
+  // Automatic captions (opt-in). Runs on the finished video so the timings match
+  // the final cut exactly. Always writes a .srt sidecar; optionally burns the
+  // captions into the picture. Never fatal — a caption failure must not throw
+  // away a completed render.
+  let captionsInfo = null;
+  if (config.captions === true) {
+    try {
+      if (!areCaptionsAvailable()) {
+        onLog('Captions requested but the speech model is unavailable; exporting without captions.');
+      } else {
+        const segments = await transcribeVideo(outputPath, tools, config, onLog);
+        if (segments.length) {
+          const srtPath = outputPath.replace(/\.mp4$/i, '.srt');
+          await writeSrt(segments, srtPath, config);
+          onLog(`Captions: wrote ${path.basename(srtPath)} next to the video.`);
+          captionsInfo = { srtPath, count: segments.length, burnedIn: false };
+
+          if (config.captionsBurnIn !== false) {
+            const burnedPath = path.join(tempDir, 'captioned.mp4');
+            await burnInCaptions(outputPath, srtPath, burnedPath, tools, config, onLog,
+              () => [...buildVideoEncodeArgs(config), '-vsync', 'cfr']);
+            await fs.copyFile(burnedPath, outputPath);
+            captionsInfo.burnedIn = true;
+          }
+        }
+      }
+    } catch (error) {
+      onLog(`Captions failed (${summarizeRenderError(error)}); exporting without captions.`);
+    }
+  }
+
   emitProgress(onProgress, {
     id: 'finalize',
     label: 'Finalizing',
@@ -1375,6 +1408,7 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
     sourceDuration,
     skippedSegments: skippedCount,
     totalDuration,
-    verification
+    verification,
+    captions: captionsInfo
   };
 }
