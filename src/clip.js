@@ -187,3 +187,99 @@ export async function scoreClipCandidate(candidate, tools) {
     model: 'CLIP-ViT-B/32'
   };
 }
+
+// Build a CLIP input tensor from a horizontal window of a decoded frame,
+// resizing the window's width to 224 (its height is already 224). Used to ask
+// CLIP "are there people in this vertical slice?" for person-aware reframing.
+function toWindowTensor(frame, frameWidth, frameHeight, x0, windowWidth) {
+  const S = MODEL_WIDTH;
+  const plane = S * S;
+  const data = new Float32Array(3 * plane);
+  for (let oy = 0; oy < S; oy += 1) {
+    const iy = frameHeight === S ? oy : Math.min(frameHeight - 1, Math.round((oy * (frameHeight - 1)) / (S - 1)));
+    for (let ox = 0; ox < S; ox += 1) {
+      const fx = windowWidth <= 1 ? x0 : x0 + (ox * (windowWidth - 1)) / (S - 1);
+      const ix0 = Math.floor(fx);
+      const ix1 = Math.min(x0 + windowWidth - 1, ix0 + 1);
+      const fr = fx - ix0;
+      const base0 = (iy * frameWidth + ix0) * 3;
+      const base1 = (iy * frameWidth + ix1) * 3;
+      for (let c = 0; c < 3; c += 1) {
+        const v = frame[base0 + c] * (1 - fr) + frame[base1 + c] * fr;
+        data[c * plane + oy * S + ox] = (v / 255 - MEAN[c]) / STD[c];
+      }
+    }
+  }
+  return data;
+}
+
+// Person-aware reframe (upgrade to the saliency reframe in reframe.js).
+//
+// CLIP can't localize within one image, but it can tell whether a given CROP
+// contains people. So we slide the target-shaped crop window across the frame,
+// ask CLIP how strongly each window reads as "a photo of people", and return the
+// per-window scores. editor.js anchors the crop on the window that clearly wins
+// (people present there) and otherwise falls back to the saliency offset — the
+// "detect subjects, else saliency" pipeline pro auto-reframe tools use. Reuses
+// the already-bundled CLIP vision encoder; no new model.
+export async function scoreReframeWindowsForPeople(segment, tools, targetAspect, positions = [0, 0.17, 0.33, 0.5, 0.67, 0.83, 1]) {
+  if (!isClipAvailable()) return null;
+  const sourceWidth = Number(segment.width) || 0;
+  const sourceHeight = Number(segment.height) || 0;
+  if (sourceWidth <= 0 || sourceHeight <= 0) return null;
+  const sourceAspect = sourceWidth / sourceHeight;
+  const widthFraction = Math.min(1, targetAspect / sourceAspect);
+  if (widthFraction >= 0.999) return null;
+
+  const prompts = loadPrompts();
+  const pair = prompts.people;
+  if (!pair || !Array.isArray(pair.pos) || !Array.isArray(pair.neg)) return null;
+  const scale = Number(prompts.logitScale) || 100;
+  const peopleProbability = (emb) => {
+    const lp = scale * cosine(emb, pair.pos);
+    const ln = scale * cosine(emb, pair.neg);
+    const m = Math.max(lp, ln);
+    const ep = Math.exp(lp - m);
+    const en = Math.exp(ln - m);
+    return ep / (ep + en);
+  };
+
+  // One representative frame from the middle of the clip, height 224.
+  const fh = MODEL_HEIGHT;
+  const fw = Math.max(MODEL_WIDTH, Math.round((fh * sourceAspect) / 2) * 2);
+  const start = Math.max(0, Number(segment.start) || 0);
+  const duration = Math.max(0.3, Number(segment.duration) || 0);
+  const mid = start + duration / 2;
+
+  let buffer;
+  try {
+    const result = await runProcess(tools.ffmpegPath, [
+      '-hide_banner', '-v', 'error', '-ss', mid.toFixed(3), '-i', segment.filePath,
+      '-frames:v', '1', '-an', '-vf', `scale=${fw}:${fh},format=rgb24`,
+      '-f', 'rawvideo', 'pipe:1'
+    ], { collectStderr: true, timeoutMs: 120_000 });
+    buffer = result.stdout;
+  } catch {
+    return null;
+  }
+  if (!buffer || buffer.length < fw * fh * 3) return null;
+
+  const { ort, session } = await loadSession();
+  const inputName = session.inputNames[0];
+  const outputName = session.outputNames[0];
+  const windowWidth = Math.max(1, Math.round(fw * widthFraction));
+  const maxX = Math.max(0, fw - windowWidth);
+  if (maxX <= 0) return null;
+
+  const results = [];
+  for (const pos of positions) {
+    const x0 = Math.round(clamp(pos) * maxX);
+    const tensor = new ort.Tensor('float32', toWindowTensor(buffer, fw, fh, x0, windowWidth), [1, 3, MODEL_HEIGHT, MODEL_WIDTH]);
+    const outputs = await session.run({ [inputName]: tensor });
+    const raw = outputs[outputName]?.data;
+    if (!raw || !raw.length) continue;
+    const emb = l2normalize(Array.from(raw, Number));
+    results.push({ offset: clamp(pos), score: peopleProbability(emb) });
+  }
+  return results.length ? results : null;
+}

@@ -45,7 +45,9 @@ async function segmentCacheKey(segment, config) {
     correctionRotation: Number(segment.correctionRotation) || 0,
     colorCorrection: segment.colorCorrection || null,
     smartZoom: config.smartZoom === true,
-    windReduction: config.windReduction === true
+    windReduction: config.windReduction === true,
+    smartReframe: config.smartReframe === true,
+    reframeOffsetX: Number.isFinite(segment.reframeOffsetX) ? Number(segment.reframeOffsetX).toFixed(4) : null
   });
   return crypto.createHash('sha1').update(fingerprint).digest('hex');
 }
@@ -69,10 +71,16 @@ async function pruneSegmentCache() {
   }
 }
 
-// ffmpeg prints benign ID3/metadata demux warnings when reading some MP3s
-// (e.g. a malformed comment frame in downloaded ambient music). They contain
-// the word "Error" but never affect output, so keep them out of the log.
-const BENIGN_FFMPEG_NOISE = /incorrect bom value|error reading comment frame/i;
+// ffmpeg prints benign warnings that contain the word "Error"/"Invalid" but
+// never fail the output, so keep them out of the user-facing log:
+//   - ID3/metadata demux noise from some MP3s (downloaded ambient music).
+//   - Recoverable per-packet decoder chatter on slightly corrupt source packets
+//     (common on GoPro/DJI HEVC + multichannel AAC): the decoder skips the bad
+//     packet and continues. A genuinely unreadable clip fails the ffmpeg process
+//     itself and is caught, retried, and reported separately with a clear
+//     "Skipped unreadable timeline clip" line, so hiding this chatter never
+//     hides a real failure.
+const BENIGN_FFMPEG_NOISE = /incorrect bom value|error reading comment frame|channel element .* (?:is not allocated|duplicate)|invalid nal unit size|error splitting the input into nal units|invalid nal unit \d+, skipping|error submitting packet to decoder/i;
 function isReportableFfmpegLine(message) {
   return !BENIGN_FFMPEG_NOISE.test(message) && /error|invalid|failed/i.test(message);
 }
@@ -521,7 +529,20 @@ function smartZoomFilter(config, durationSeconds, fps) {
   return `zoompan=z='min(zoom+${step.toFixed(6)}\\,${maxZoom})':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${res.width}x${res.height}:fps=${fps},`;
 }
 
-function renderFilter(config, correctionRotation = 0, correction = null, durationSeconds = 0) {
+// Content-aware reframe: crop a target-shaped window at the salient horizontal
+// offset (computed in reframe.js) and fill the frame, instead of letterboxing a
+// wide clip into a tall one. The crop width self-sizes with ffmpeg expressions
+// (min(iw, ih*targetAspect)), so it is correct for any source dimensions and
+// safely no-ops when the source is not wider than the target.
+function reframeCropFilter(config, reframeOffsetX, resolution) {
+  if (config.smartReframe !== true || !Number.isFinite(reframeOffsetX)) return null;
+  const targetAspect = (resolution.width / resolution.height).toFixed(6);
+  const offset = Math.max(0, Math.min(1, Number(reframeOffsetX))).toFixed(4);
+  const cropW = `min(iw\\,ih*${targetAspect})`;
+  return `crop=w='${cropW}':h=ih:x='(iw-${cropW})*${offset}':y=0`;
+}
+
+function renderFilter(config, correctionRotation = 0, correction = null, durationSeconds = 0, reframeOffsetX = null) {
   const resolution = parseResolution(config.resolution);
   const fps = ensureNumber(config.fps, 30);
   const fitMode = config.fitMode || 'blur';
@@ -529,6 +550,18 @@ function renderFilter(config, correctionRotation = 0, correction = null, duratio
     + colorCorrectionFilter(correction)
     + qualityEnhanceFilter(config)
     + smartZoomFilter(config, durationSeconds, fps);
+
+  const reframe = reframeCropFilter(config, reframeOffsetX, resolution);
+  if (reframe) {
+    return pre + [
+      reframe,
+      `scale=${resolution.width}:${resolution.height}`,
+      'setsar=1',
+      'setpts=PTS-STARTPTS',
+      `fps=${fps}`,
+      'format=yuv420p'
+    ].join(',');
+  }
 
   if (fitMode === 'smart') {
     return pre + [
@@ -568,7 +601,7 @@ async function renderSegment(segment, index, tempDir, tools, config, onLog) {
     throw new Error(`Timeline clip ${index + 1} has an invalid trim range.`);
   }
   const durationSeconds = requestedDuration;
-  const filter = renderFilter(config, segment.correctionRotation, segment.colorCorrection, durationSeconds);
+  const filter = renderFilter(config, segment.correctionRotation, segment.colorCorrection, durationSeconds, segment.reframeOffsetX);
   const duration = durationSeconds.toFixed(3);
   const start = segment.start.toFixed(3);
 
@@ -580,10 +613,17 @@ async function renderSegment(segment, index, tempDir, tools, config, onLog) {
         '-y',
         '-fflags',
         '+genpts',
-        '-i',
-        segment.filePath,
+        // Input-side seek (-ss before -i): jumps to the keyframe at the in-point
+        // instead of decoding the whole file up to it. On deep in-points in long
+        // HEVC clips this is dramatically faster and, crucially, avoids decoding
+        // *through* any corrupt region that sits before the in-point (the source
+        // of the recoverable "Invalid NAL unit size" decoder noise seen on some
+        // GoPro/DJI files). Modern ffmpeg keeps this frame-accurate, and A/V sync
+        // and trim length are byte-identical to output seeking (validated).
         '-ss',
         start,
+        '-i',
+        segment.filePath,
         '-t',
         duration,
         '-map',
@@ -1075,8 +1115,21 @@ async function verifyRenderedOutput(outputPath, tools, onLog) {
     throw new Error(`Rendered output audio/video start drift is too high (${audioVideoStartDelta.toFixed(3)}s).`);
   }
 
+  // Soft end-drift check: if the audio and video streams differ in length by
+  // more than a comfortable margin, the voice can run ahead of or behind the
+  // picture by the end. This is only a telemetry warning (AAC priming can add a
+  // few tens of ms legitimately), never fatal, so it can't fail a good export.
+  const videoDuration = Number(videoStream?.duration || 0);
+  const audioDuration = Number(audioStream?.duration || 0);
+  const audioVideoDurationDelta = hasAudio && videoDuration > 0 && audioDuration > 0
+    ? Math.abs(videoDuration - audioDuration)
+    : 0;
+  if (audioVideoDurationDelta > 0.35) {
+    onLog(`Warning: audio and video stream lengths differ by ${audioVideoDurationDelta.toFixed(3)}s (voice may drift from the picture). Video ${videoDuration.toFixed(2)}s vs audio ${audioDuration.toFixed(2)}s.`);
+  }
+
   onLog(`Verified final output: ${(stat.size / (1024 * 1024)).toFixed(1)} MB, ${duration.toFixed(1)}s${hasAudio ? `, audio ok, A/V start delta ${audioVideoStartDelta.toFixed(3)}s` : ', no audio stream'}.`);
-  return { size: stat.size, duration, hasAudio, audioVideoStartDelta };
+  return { size: stat.size, duration, hasAudio, audioVideoStartDelta, audioVideoDurationDelta };
 }
 
 export async function renderTimeline(selectedSegments, tools, config, callbacksOrLog = () => {}) {

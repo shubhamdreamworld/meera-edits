@@ -366,6 +366,22 @@
         gap: 8px;
       }
 
+      .group-caption {
+        margin: 16px 0 8px;
+        font-size: 0.68rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--soft);
+        opacity: 0.6;
+      }
+      .group-caption:first-of-type { margin-top: 4px; }
+
+      /* The "Show advanced controls" toggle sets [hidden] on advanced rows, but
+         .grid-2/.checks/.field set display:grid/flex which would override the
+         UA [hidden] rule — force the hide so the default view stays lean. */
+      [data-advanced="true"][hidden] { display: none !important; }
+
       .check {
         display: flex;
         align-items: center;
@@ -1055,7 +1071,6 @@
               <h2>Workflow</h2>
               <div class="checks" style="grid-template-columns: 1fr;">
                 <label class="check desktop-only"><input id="timelineEdit" name="timelineEdit" type="checkbox"> Review timeline before render</label>
-                <label class="check"><input id="aiFootageIntelligence" name="aiFootageIntelligence" type="checkbox" checked> AI footage intelligence</label>
                 <label class="check"><input id="showAdvanced" name="showAdvanced" type="checkbox"> Show advanced controls</label>
               </div>
             </section>
@@ -1087,26 +1102,6 @@
 
             <section class="section">
               <h2>Timing</h2>
-              <div class="grid-2">
-                <div class="field">
-                  <label for="segmentMinutes">Scene clip minutes</label>
-                  <input id="segmentMinutes" name="segmentMinutes" type="number" min="0.05" max="10" step="0.05" value="0.2">
-                </div>
-                <div class="field">
-                  <label for="performanceMode">Performance</label>
-                  <select id="performanceMode" name="performanceMode">
-                    <option value="balanced">Balanced</option>
-                    <option value="turbo">Turbo</option>
-                    <option value="quality">Quality</option>
-                  </select>
-                </div>
-              </div>
-              <div class="grid-2">
-                <div class="field advanced-option" data-advanced="true">
-                  <label for="minScore">Minimum score</label>
-                  <input id="minScore" name="minScore" type="number" min="0" max="1" step="0.01" value="0.38">
-                </div>
-              </div>
               <div class="field">
                 <label for="editGoal">Editing goal</label>
                 <select id="editGoal" name="editGoal">
@@ -1115,6 +1110,26 @@
                   <option value="social">Social dynamic</option>
                   <option value="fast">Fast processing</option>
                 </select>
+              </div>
+              <div class="grid-2 advanced-option" data-advanced="true">
+                <div class="field">
+                  <label for="performanceMode">Performance</label>
+                  <select id="performanceMode" name="performanceMode">
+                    <option value="balanced">Balanced</option>
+                    <option value="turbo">Turbo</option>
+                    <option value="quality">Quality</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="segmentMinutes">Scene clip minutes</label>
+                  <input id="segmentMinutes" name="segmentMinutes" type="number" min="0.05" max="10" step="0.05" value="0.2">
+                </div>
+              </div>
+              <div class="grid-2 advanced-option" data-advanced="true">
+                <div class="field">
+                  <label for="minScore">Minimum score</label>
+                  <input id="minScore" name="minScore" type="number" min="0" max="1" step="0.01" value="0.38">
+                </div>
               </div>
             </section>
 
@@ -1155,17 +1170,17 @@
                 <label for="overlayText">Overlay text</label>
                 <input id="overlayText" name="overlayText" placeholder="Like | Subscribe | Share">
               </div>
-              <div class="grid-2">
-                <div class="field">
-                  <label for="overlayStyle">Overlay style</label>
-                  <select id="overlayStyle" name="overlayStyle">
-                    <option value="minimal">Minimal — clean caption</option>
-                    <option value="elegant">Elegant — refined serif</option>
-                    <option value="bold">Bold — big social caption</option>
-                    <option value="lowerthird">Lower third — broadcast bar</option>
-                    <option value="boxed">Boxed — colour plate</option>
-                  </select>
-                </div>
+              <div class="field">
+                <label for="overlayStyle">Overlay style</label>
+                <select id="overlayStyle" name="overlayStyle">
+                  <option value="minimal">Minimal — clean caption</option>
+                  <option value="elegant">Elegant — refined serif</option>
+                  <option value="bold">Bold — big social caption</option>
+                  <option value="lowerthird">Lower third — broadcast bar</option>
+                  <option value="boxed">Boxed — colour plate</option>
+                </select>
+              </div>
+              <div class="grid-2 advanced-option" data-advanced="true">
                 <div class="field">
                   <label for="overlayFont">Font</label>
                   <select id="overlayFont" name="overlayFont">
@@ -1179,8 +1194,6 @@
                     <option value="verdana">Verdana</option>
                   </select>
                 </div>
-              </div>
-              <div class="grid-2">
                 <div class="field">
                   <label for="overlayPosition">Position</label>
                   <select id="overlayPosition" name="overlayPosition">
@@ -1189,6 +1202,8 @@
                     <option value="top">Top</option>
                   </select>
                 </div>
+              </div>
+              <div class="grid-2 advanced-option" data-advanced="true">
                 <div class="field">
                   <label for="overlayAnimation">Animation</label>
                   <select id="overlayAnimation" name="overlayAnimation">
@@ -1228,19 +1243,19 @@
                 <label class="check"><input id="variantTeaser" name="variantTeaser" type="checkbox"> Teaser</label>
                 <label class="check"><input id="variantBroll" name="variantBroll" type="checkbox"> B-roll</label>
               </div>
-              <div class="grid-2">
+              <div class="field">
+                <label for="outputMode">Frame mode</label>
+                <select id="outputMode" name="outputMode">
+                  <option value="auto">Auto</option>
+                  <option value="landscape">Landscape</option>
+                  <option value="portrait">Portrait</option>
+                  <option value="square">Square</option>
+                  <option value="manual">Manual</option>
+                </select>
+              </div>
+              <div class="grid-2 advanced-option" data-advanced="true">
                 <div class="field">
-                  <label for="outputMode">Frame mode</label>
-                  <select id="outputMode" name="outputMode">
-                    <option value="auto">Auto</option>
-                    <option value="landscape">Landscape</option>
-                    <option value="portrait">Portrait</option>
-                    <option value="square">Square</option>
-                    <option value="manual">Manual</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="fitMode">Fit</label>
+                  <label for="fitMode">Fit (when not using Smart reframe)</label>
                   <select id="fitMode" name="fitMode">
                     <option value="blur">Blur fill</option>
                     <option value="pad">Padding</option>
@@ -1277,7 +1292,7 @@
 
             <section class="section">
               <h2>Processing</h2>
-              <div class="grid-2">
+              <div class="grid-2 advanced-option" data-advanced="true">
                 <div class="field">
                   <label for="gpuMode">Processing device</label>
                   <select id="gpuMode" name="gpuMode">
@@ -1307,22 +1322,32 @@
             </section>
 
             <section class="section">
-              <h2>Options</h2>
+              <h2>Finishing &amp; options</h2>
+
+              <p class="group-caption">On for every video — recommended</p>
               <div class="checks">
-                <label class="check"><input id="recursive" name="recursive" type="checkbox" checked> Subfolders</label>
-                <label class="check"><input id="dryRun" name="dryRun" type="checkbox"> Dry run</label>
-                <label class="check advanced-option" data-advanced="true"><input id="skipAudioAnalysis" name="skipAudioAnalysis" type="checkbox"> Visual only</label>
-                <label class="check advanced-option" data-advanced="true"><input id="keepTemp" name="keepTemp" type="checkbox"> Keep temp</label>
-                <label class="check"><input id="rejectGarbage" name="rejectGarbage" type="checkbox" checked> Reject garbage</label>
-                <label class="check" title="Off by default. Auto-detection can misread blue objects (rafts, jackets) as sky and flip good footage."><input id="orientationFix" name="orientationFix" type="checkbox"> Fix upside-down clips</label>
-                <label class="check advanced-option" data-advanced="true"><input id="diversityMode" name="diversityMode" type="checkbox" checked> Avoid repeats</label>
-                <label class="check"><input id="voiceEnhance" name="voiceEnhance" type="checkbox" checked> Voice clarity</label>
-                <label class="check advanced-option" data-advanced="true"><input id="audioMastering" name="audioMastering" type="checkbox" checked> Audio mastering</label>
-                <label class="check" title="Off by default. Colour-matches clips from different cameras toward one consistent look."><input id="colorGrade" name="colorGrade" type="checkbox"> Colour match cameras</label>
-                <label class="check" title="Off by default. Cuts low-frequency wind roar common on action-cam and drone audio."><input id="windReduction" name="windReduction" type="checkbox"> Reduce wind noise</label>
-                <label class="check advanced-option" data-advanced="true" title="Off by default. Subtle slow push-in on long scenic shots."><input id="smartZoom" name="smartZoom" type="checkbox"> Smart zoom</label>
-                <label class="check" title="Off by default. Among repeated takes of the same scene, keeps the most typical, best-framed shot (research: DR-DSN representativeness)."><input id="representativeness" name="representativeness" type="checkbox"> Pick most representative shot</label>
-                <label class="check" title="Off by default. Favours clips with a stand-out sound — a laugh, cheer, or splash — as highlight moments."><input id="audioExcitement" name="audioExcitement" type="checkbox"> Favour exciting audio moments</label>
+                <label class="check"><input id="rejectGarbage" name="rejectGarbage" type="checkbox" checked> Skip weak clips</label>
+                <label class="check"><input id="voiceEnhance" name="voiceEnhance" type="checkbox" checked> Clean up voice</label>
+                <label class="check"><input id="recursive" name="recursive" type="checkbox" checked> Include subfolders</label>
+                <label class="check advanced-option" data-advanced="true"><input id="diversityMode" name="diversityMode" type="checkbox" checked> Avoid repeated scenes</label>
+                <label class="check advanced-option" data-advanced="true"><input id="audioMastering" name="audioMastering" type="checkbox" checked> Master audio levels</label>
+              </div>
+
+              <p class="group-caption">Enhancements — optional, off unless you turn them on</p>
+              <div class="checks">
+                <label class="check" title="For portrait/square exports from landscape footage, crops to the most important area (edges + motion) and fills the frame — no blurred letterbox bars."><input id="smartReframe" name="smartReframe" type="checkbox"> Smart reframe (fill portrait/square)</label>
+                <label class="check" title="Colour-matches clips from different cameras toward one consistent look."><input id="colorGrade" name="colorGrade" type="checkbox"> Colour-match cameras</label>
+                <label class="check" title="Cuts low-frequency wind roar common on action-cam and drone audio."><input id="windReduction" name="windReduction" type="checkbox"> Reduce wind noise</label>
+                <label class="check" title="Among repeated takes of the same scene, keeps the most typical, best-framed shot (research: DR-DSN representativeness)."><input id="representativeness" name="representativeness" type="checkbox"> Keep the best of repeated takes</label>
+                <label class="check" title="Favours clips with a stand-out sound — a laugh, cheer, or splash — as highlight moments."><input id="audioExcitement" name="audioExcitement" type="checkbox"> Favour exciting moments</label>
+                <label class="check" title="Detects footage shot upside-down and flips it. Can occasionally misread blue objects (rafts, jackets) as sky, so it stays off by default."><input id="orientationFix" name="orientationFix" type="checkbox"> Fix upside-down clips</label>
+                <label class="check advanced-option" data-advanced="true" title="Subtle slow push-in on long scenic shots."><input id="smartZoom" name="smartZoom" type="checkbox"> Smart zoom (Ken Burns)</label>
+              </div>
+
+              <div class="checks advanced-option" data-advanced="true">
+                <label class="check"><input id="dryRun" name="dryRun" type="checkbox"> Dry run (plan only, no render)</label>
+                <label class="check"><input id="skipAudioAnalysis" name="skipAudioAnalysis" type="checkbox"> Visual only (skip audio scoring)</label>
+                <label class="check"><input id="keepTemp" name="keepTemp" type="checkbox"> Keep temp files</label>
               </div>
               <div class="field" style="margin-top: 12px;">
                 <label for="musicMode">Background music</label>
@@ -1572,7 +1597,9 @@
           durationMode: 'full',
           segmentMinutes: Number(data.get('segmentMinutes')),
           performanceMode: data.get('performanceMode'),
-          aiAnalysisMode: data.get('aiFootageIntelligence') === 'on' ? 'shortlist' : 'off',
+          // AI analysis depth follows the performance mode (turbo=off,
+          // balanced=shortlist, quality=all) — the standalone toggle was removed
+          // since turning AI off only degrades results.
           minScore: Number(data.get('minScore')),
           outputMode: data.get('outputMode'),
           fitMode: data.get('fitMode'),
@@ -1608,6 +1635,7 @@
           smartZoom: data.get('smartZoom') === 'on',
           representativeness: data.get('representativeness') === 'on',
           audioExcitement: data.get('audioExcitement') === 'on',
+          smartReframe: data.get('smartReframe') === 'on',
           aiBackbone: data.get('aiBackbone') || 'mobilenet',
           diversityMode: data.get('diversityMode') === 'on' ? 'on' : 'off',
           voiceEnhance: data.get('voiceEnhance') === 'on',

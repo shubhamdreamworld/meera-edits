@@ -54,6 +54,7 @@ Options:
   --representativeness          true or false (keep the most typical shot of each repeated scene)
   --audio-excitement            true or false (favour clips with a stand-out sound)
   --ai-backbone                 mobilenet (default) or clip (CLIP ViT-B/32, understands shot quality)
+  --smart-reframe               true or false (portrait/square: crop to the key area, no letterbox bars)
   --transition-enabled        true or false
   --transition-seconds        transition duration seconds
   --transition-style          fade, fadeblack, fadewhite, wipeleft, smoothleft
@@ -140,6 +141,7 @@ function withCliValues(config, values) {
     'representativeness': 'representativeness',
     'audio-excitement': 'audioExcitement',
     'ai-backbone': 'aiBackbone',
+    'smart-reframe': 'smartReframe',
     'timeline-edit': 'timelineEdit',
     'gpu-mode': 'gpuMode'
   };
@@ -218,6 +220,7 @@ async function main() {
       'representativeness': { type: 'string' },
       'audio-excitement': { type: 'string' },
       'ai-backbone': { type: 'string' },
+      'smart-reframe': { type: 'string' },
       'transition-enabled': { type: 'string' },
       'transition-seconds': { type: 'string' },
       'transition-style': { type: 'string' },
