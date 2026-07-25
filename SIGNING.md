@@ -11,11 +11,47 @@ environment variables.
 
 | Type | Cost (approx) | Effect on SmartScreen |
 |------|---------------|-----------------------|
+| **Azure Trusted Signing** | **~$10/month** | Microsoft-run signing service. Publisher name shown; reputation builds like OV. **Cheapest path by far** — no hardware token, no upfront certificate purchase. |
 | **OV** (Organization Validation) | $200–400/yr | Shows publisher name; the warning fades as download reputation builds (days–weeks). |
 | **EV** (Extended Validation) | $300–600/yr | **Instant trust — no warning at all** from the first download. Requires a hardware token or cloud HSM. |
 
 CAs: DigiCert, Sectigo, SSL.com, GlobalSign. EV is the only option that removes
-the warning immediately.
+the warning *immediately*; Azure Trusted Signing is the best value if you can
+accept a short reputation-building period.
+
+### Recommended: Azure Trusted Signing
+
+Requires an Azure subscription and a verified identity (individual or business).
+Business verification needs a legal entity; individual verification is available
+in supported regions and is usually quicker to obtain.
+
+1. In the Azure portal create a **Trusted Signing account**, then a **Certificate
+   Profile** once identity validation passes.
+2. Create a service principal with the *Trusted Signing Certificate Profile
+   Signer* role and note its credentials.
+3. Set these before building — electron-builder picks them up via
+   `win.azureSignOptions`:
+
+```powershell
+$env:AZURE_TENANT_ID="<tenant-id>"
+$env:AZURE_CLIENT_ID="<client-id>"
+$env:AZURE_CLIENT_SECRET="<client-secret>"
+npm.cmd run dist
+```
+
+4. Add to `package.json` under `build.win`:
+
+```json
+"azureSignOptions": {
+  "publisherName": "Shubham Dreamworld",
+  "endpoint": "https://<region>.codesigning.azure.net",
+  "certificateProfileName": "<profile-name>",
+  "codeSigningAccountName": "<account-name>"
+}
+```
+
+Identity validation is the slow part (often a few business days) — start it
+early; the build side is a few minutes of configuration.
 
 ## Option A — OV certificate as a .pfx file
 
