@@ -1323,6 +1323,7 @@
                 <label class="check advanced-option" data-advanced="true" title="Off by default. Subtle slow push-in on long scenic shots."><input id="smartZoom" name="smartZoom" type="checkbox"> Smart zoom</label>
                 <label class="check" title="Off by default. Among repeated takes of the same scene, keeps the most typical, best-framed shot (research: DR-DSN representativeness)."><input id="representativeness" name="representativeness" type="checkbox"> Pick most representative shot</label>
                 <label class="check" title="Off by default. Favours clips with a stand-out sound — a laugh, cheer, or splash — as highlight moments."><input id="audioExcitement" name="audioExcitement" type="checkbox"> Favour exciting audio moments</label>
+                <label class="check" title="Off by default. For portrait/square exports from landscape footage, crops to the most important area (edges + motion) and fills the frame — no blurred letterbox bars."><input id="smartReframe" name="smartReframe" type="checkbox"> Smart reframe (fill portrait/square)</label>
               </div>
               <div class="field" style="margin-top: 12px;">
                 <label for="musicMode">Background music</label>
@@ -1608,6 +1609,7 @@
           smartZoom: data.get('smartZoom') === 'on',
           representativeness: data.get('representativeness') === 'on',
           audioExcitement: data.get('audioExcitement') === 'on',
+          smartReframe: data.get('smartReframe') === 'on',
           aiBackbone: data.get('aiBackbone') || 'mobilenet',
           diversityMode: data.get('diversityMode') === 'on' ? 'on' : 'off',
           voiceEnhance: data.get('voiceEnhance') === 'on',

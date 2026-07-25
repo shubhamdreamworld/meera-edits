@@ -7,8 +7,9 @@ import { runProcess } from './ffmpeg.js';
 import { detectVideoRotation } from './ai.js';
 import { extractFeatures, recordExamples, trainTasteModel } from './taste.js';
 import { sampleColorStats, computeColorCorrections } from './grade.js';
+import { computeReframeOffsetX } from './reframe.js';
 import { createRunLog } from './runlog.js';
-import { ensureNumber, formatSeconds, mapLimit, orientationResolution, resolutionToString, toAbsolutePath } from './utils.js';
+import { ensureNumber, formatSeconds, mapLimit, orientationResolution, parseResolution, resolutionToString, toAbsolutePath } from './utils.js';
 
 export const DEFAULT_CONFIG = {
   recursive: true,
@@ -73,6 +74,9 @@ export const DEFAULT_CONFIG = {
   representativenessWeight: 0.15,
   audioExcitement: false,
   audioExcitementWeight: 0.12,
+  // Content-aware reframe: when exporting portrait/square from landscape, crop
+  // to the most important area instead of shrinking the whole frame with bars.
+  smartReframe: false,
   minSharpnessScore: 0.22,
   minExposureScore: 0.25,
   minStabilityScore: 0.30,
@@ -323,6 +327,7 @@ export function normalizeConfig(rawConfig = {}) {
   config.windReduction = config.windReduction === true || config.windReduction === 'true';
   config.representativeness = config.representativeness === true || config.representativeness === 'true';
   config.audioExcitement = config.audioExcitement === true || config.audioExcitement === 'true';
+  config.smartReframe = config.smartReframe === true || config.smartReframe === 'true';
   // Music: musicMode is the master control. Fall back to the legacy autoMusic
   // boolean when musicMode is not supplied (true -> smart, false -> off).
   const allowedMusicModes = new Set(['off', 'smart', 'full']);
@@ -732,6 +737,48 @@ async function applyColorGrading(timeline, tools, config, onLog) {
     const correction = corrections.get(segment.filePath);
     return correction ? { ...segment, colorCorrection: correction } : segment;
   });
+}
+
+// Content-aware reframe (opt-in). When the output is narrower than the source
+// (landscape footage -> portrait / square), pick a per-clip horizontal crop
+// window over the most salient region instead of shrinking the whole frame into
+// letterboxed bars. Needs the resolved target resolution, so it runs after the
+// output mode is decided. See reframe.js. Only stamps an offset on clips that
+// are actually wider than the target; everything else is untouched.
+async function applySmartReframe(timeline, tools, config, onLog) {
+  if (config.smartReframe !== true || !timeline.length) return timeline;
+  const { width, height } = parseResolution(config.resolution);
+  if (!(width > 0) || !(height > 0)) return timeline;
+  const targetAspect = width / height;
+
+  // Nothing to reframe when the output is landscape/wide: the fit path already
+  // fills the frame. Only kicks in for portrait/square-ish targets.
+  const needsReframe = timeline.some((segment) => {
+    const sa = (Number(segment.width) || 0) / (Number(segment.height) || 1);
+    return sa > targetAspect + 0.02;
+  });
+  if (!needsReframe) return timeline;
+
+  const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 3))));
+  let reframed = 0;
+  const offsets = await mapLimit(timeline, concurrency, async (segment) => {
+    try {
+      return await computeReframeOffsetX(segment, tools, targetAspect);
+    } catch {
+      return null;
+    }
+  });
+
+  const result = timeline.map((segment, index) => {
+    const offsetX = offsets[index];
+    if (!Number.isFinite(offsetX)) return segment;
+    reframed += 1;
+    return { ...segment, reframeOffsetX: offsetX };
+  });
+  if (reframed) {
+    onLog(`Smart reframe: focused ${reframed} landscape clip${reframed === 1 ? '' : 's'} on their key area for the ${width}x${height} frame (no letterbox bars).`);
+  }
+  return result;
 }
 
 function logJourneyCoverage(selected, videos, candidates, onLog) {
@@ -1196,6 +1243,8 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
     onLog(`Output mode ${tunedConfig.outputMode} resolved to ${tunedConfig.resolution}.`);
   }
 
+  timeline = await applySmartReframe(timeline, tools, tunedConfig, onLog);
+
   if (callbacks.onTimelineReady && tunedConfig.timelineEdit) {
     onLog('Timeline ready for review.');
     emitProgress(onProgress, {
@@ -1622,6 +1671,8 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
       config.resolution = resolutionToString(orientationResolution(dominantOrientation, config));
       onLog(`Variant output mode ${config.outputMode} resolved to ${config.resolution}.`);
     }
+
+    timeline = await applySmartReframe(timeline, tools, config, onLog);
 
     let render = null;
     let renderError = null;
