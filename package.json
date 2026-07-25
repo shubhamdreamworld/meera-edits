@@ -1,6 +1,6 @@
 {
   "name": "meera-edits",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Meera Edits is an offline desktop video editor that sorts footage by recorded time, filters weak clips, and exports polished variants with ffmpeg.",
   "author": {
     "name": "Shubham Dreamworld"
@@ -54,7 +54,13 @@
       "README.md",
       "SYSTEM_REQUIREMENTS.md",
       "THIRD_PARTY_NOTICES.md",
-      "package.json"
+      "package.json",
+      "!node_modules/ffprobe-static/bin/darwin",
+      "!node_modules/ffprobe-static/bin/linux",
+      "!node_modules/ffprobe-static/bin/win32/ia32",
+      "!node_modules/onnxruntime-node/bin/napi-v6/darwin",
+      "!node_modules/onnxruntime-node/bin/napi-v6/linux",
+      "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64"
     ],
     "asarUnpack": [
       "node_modules/ffmpeg-static/**/*",
