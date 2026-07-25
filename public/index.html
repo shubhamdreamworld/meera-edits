@@ -377,6 +377,11 @@
       }
       .group-caption:first-of-type { margin-top: 4px; }
 
+      /* The "Show advanced controls" toggle sets [hidden] on advanced rows, but
+         .grid-2/.checks/.field set display:grid/flex which would override the
+         UA [hidden] rule — force the hide so the default view stays lean. */
+      [data-advanced="true"][hidden] { display: none !important; }
+
       .check {
         display: flex;
         align-items: center;
@@ -1066,7 +1071,6 @@
               <h2>Workflow</h2>
               <div class="checks" style="grid-template-columns: 1fr;">
                 <label class="check desktop-only"><input id="timelineEdit" name="timelineEdit" type="checkbox"> Review timeline before render</label>
-                <label class="check"><input id="aiFootageIntelligence" name="aiFootageIntelligence" type="checkbox" checked> AI footage intelligence</label>
                 <label class="check"><input id="showAdvanced" name="showAdvanced" type="checkbox"> Show advanced controls</label>
               </div>
             </section>
@@ -1098,26 +1102,6 @@
 
             <section class="section">
               <h2>Timing</h2>
-              <div class="grid-2">
-                <div class="field">
-                  <label for="segmentMinutes">Scene clip minutes</label>
-                  <input id="segmentMinutes" name="segmentMinutes" type="number" min="0.05" max="10" step="0.05" value="0.2">
-                </div>
-                <div class="field">
-                  <label for="performanceMode">Performance</label>
-                  <select id="performanceMode" name="performanceMode">
-                    <option value="balanced">Balanced</option>
-                    <option value="turbo">Turbo</option>
-                    <option value="quality">Quality</option>
-                  </select>
-                </div>
-              </div>
-              <div class="grid-2">
-                <div class="field advanced-option" data-advanced="true">
-                  <label for="minScore">Minimum score</label>
-                  <input id="minScore" name="minScore" type="number" min="0" max="1" step="0.01" value="0.38">
-                </div>
-              </div>
               <div class="field">
                 <label for="editGoal">Editing goal</label>
                 <select id="editGoal" name="editGoal">
@@ -1126,6 +1110,26 @@
                   <option value="social">Social dynamic</option>
                   <option value="fast">Fast processing</option>
                 </select>
+              </div>
+              <div class="grid-2 advanced-option" data-advanced="true">
+                <div class="field">
+                  <label for="performanceMode">Performance</label>
+                  <select id="performanceMode" name="performanceMode">
+                    <option value="balanced">Balanced</option>
+                    <option value="turbo">Turbo</option>
+                    <option value="quality">Quality</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="segmentMinutes">Scene clip minutes</label>
+                  <input id="segmentMinutes" name="segmentMinutes" type="number" min="0.05" max="10" step="0.05" value="0.2">
+                </div>
+              </div>
+              <div class="grid-2 advanced-option" data-advanced="true">
+                <div class="field">
+                  <label for="minScore">Minimum score</label>
+                  <input id="minScore" name="minScore" type="number" min="0" max="1" step="0.01" value="0.38">
+                </div>
               </div>
             </section>
 
@@ -1166,17 +1170,17 @@
                 <label for="overlayText">Overlay text</label>
                 <input id="overlayText" name="overlayText" placeholder="Like | Subscribe | Share">
               </div>
-              <div class="grid-2">
-                <div class="field">
-                  <label for="overlayStyle">Overlay style</label>
-                  <select id="overlayStyle" name="overlayStyle">
-                    <option value="minimal">Minimal — clean caption</option>
-                    <option value="elegant">Elegant — refined serif</option>
-                    <option value="bold">Bold — big social caption</option>
-                    <option value="lowerthird">Lower third — broadcast bar</option>
-                    <option value="boxed">Boxed — colour plate</option>
-                  </select>
-                </div>
+              <div class="field">
+                <label for="overlayStyle">Overlay style</label>
+                <select id="overlayStyle" name="overlayStyle">
+                  <option value="minimal">Minimal — clean caption</option>
+                  <option value="elegant">Elegant — refined serif</option>
+                  <option value="bold">Bold — big social caption</option>
+                  <option value="lowerthird">Lower third — broadcast bar</option>
+                  <option value="boxed">Boxed — colour plate</option>
+                </select>
+              </div>
+              <div class="grid-2 advanced-option" data-advanced="true">
                 <div class="field">
                   <label for="overlayFont">Font</label>
                   <select id="overlayFont" name="overlayFont">
@@ -1190,8 +1194,6 @@
                     <option value="verdana">Verdana</option>
                   </select>
                 </div>
-              </div>
-              <div class="grid-2">
                 <div class="field">
                   <label for="overlayPosition">Position</label>
                   <select id="overlayPosition" name="overlayPosition">
@@ -1200,6 +1202,8 @@
                     <option value="top">Top</option>
                   </select>
                 </div>
+              </div>
+              <div class="grid-2 advanced-option" data-advanced="true">
                 <div class="field">
                   <label for="overlayAnimation">Animation</label>
                   <select id="overlayAnimation" name="overlayAnimation">
@@ -1239,19 +1243,19 @@
                 <label class="check"><input id="variantTeaser" name="variantTeaser" type="checkbox"> Teaser</label>
                 <label class="check"><input id="variantBroll" name="variantBroll" type="checkbox"> B-roll</label>
               </div>
-              <div class="grid-2">
+              <div class="field">
+                <label for="outputMode">Frame mode</label>
+                <select id="outputMode" name="outputMode">
+                  <option value="auto">Auto</option>
+                  <option value="landscape">Landscape</option>
+                  <option value="portrait">Portrait</option>
+                  <option value="square">Square</option>
+                  <option value="manual">Manual</option>
+                </select>
+              </div>
+              <div class="grid-2 advanced-option" data-advanced="true">
                 <div class="field">
-                  <label for="outputMode">Frame mode</label>
-                  <select id="outputMode" name="outputMode">
-                    <option value="auto">Auto</option>
-                    <option value="landscape">Landscape</option>
-                    <option value="portrait">Portrait</option>
-                    <option value="square">Square</option>
-                    <option value="manual">Manual</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="fitMode">Fit</label>
+                  <label for="fitMode">Fit (when not using Smart reframe)</label>
                   <select id="fitMode" name="fitMode">
                     <option value="blur">Blur fill</option>
                     <option value="pad">Padding</option>
@@ -1288,7 +1292,7 @@
 
             <section class="section">
               <h2>Processing</h2>
-              <div class="grid-2">
+              <div class="grid-2 advanced-option" data-advanced="true">
                 <div class="field">
                   <label for="gpuMode">Processing device</label>
                   <select id="gpuMode" name="gpuMode">
@@ -1593,7 +1597,9 @@
           durationMode: 'full',
           segmentMinutes: Number(data.get('segmentMinutes')),
           performanceMode: data.get('performanceMode'),
-          aiAnalysisMode: data.get('aiFootageIntelligence') === 'on' ? 'shortlist' : 'off',
+          // AI analysis depth follows the performance mode (turbo=off,
+          // balanced=shortlist, quality=all) — the standalone toggle was removed
+          // since turning AI off only degrades results.
           minScore: Number(data.get('minScore')),
           outputMode: data.get('outputMode'),
           fitMode: data.get('fitMode'),
