@@ -40,8 +40,8 @@
   <h1>Meera Edits</h1>
   <div class="tag">Offline AI Video Editor &middot; User Guide</div>
   <div class="desc">Turn a folder of raw clips into a polished, chronological video — automatically. Meera Edits analyzes every clip on your own PC, keeps the strongest moments, protects speech, and renders export-ready videos for every platform.</div>
-  <div class="pillrow"><span class="pill">100% Offline</span><span class="pill">Free &amp; Open Source</span><span class="pill">Windows</span></div>
-  <div class="foot">Meera Edits Documentation &middot; MIT License &middot; github.com &middot; version 0.1.0</div>
+  <div class="pillrow"><span class="pill">100% Offline</span><span class="pill">Free &middot; No Subscription</span><span class="pill">Windows</span></div>
+  <div class="foot">Meera Edits Documentation &middot; Your footage never leaves your PC &middot; version 0.2.0</div>
 </div>
 
 <div class="page">
@@ -50,7 +50,7 @@
   <ol>
     <li><b>Discovers &amp; sorts</b> every video by its recorded time (metadata first, file time as fallback), keeping your story chronological.</li>
     <li><b>Analyzes</b> each candidate scene for sharpness, exposure, contrast, motion, stability, and audio quality.</li>
-    <li><b>Scores with AI</b> — a bundled offline MobileNetV2 neural network rates each scene at three sampled frames for recognizable subjects, clarity, and salience. No cloud, no upload.</li>
+    <li><b>Scores with AI</b> — a bundled offline neural network rates each scene at three sampled frames. The standard model (MobileNetV2) is fast; an optional <b>Best quality</b> model (CLIP) actually judges whether a shot looks good, not just what is in it. No cloud, no upload.</li>
     <li><b>Rejects junk</b> — very dark, blurry, or shaky footage and near-duplicate scenes are dropped automatically.</li>
     <li><b>Guarantees coverage</b> — every source video earns at least one moment in the final cut (journey coverage).</li>
     <li><b>Protects speech</b> — cuts snap to natural pauses so sentences are never sliced mid-word.</li>
@@ -64,8 +64,12 @@
   <table>
     <tr><th>Feature</th><th>What it gives you</th></tr>
     <tr><td>Offline AI shot selection</td><td>Bundled ONNX neural network scores every scene locally; nothing leaves your PC</td></tr>
+    <tr><td>Best-quality AI (optional)</td><td>CLIP model that judges shot quality and appeal, for sharper selection and smarter duplicate detection</td></tr>
+    <tr><td>Smart reframe</td><td>Vertical (9:16) and square exports crop to the important area and fill the frame instead of blurred bars; with the AI on, people are detected and kept in frame</td></tr>
+    <tr><td>Keeps the best of repeats</td><td>Among near-identical takes of a scene, keeps the most representative, best-framed shot</td></tr>
     <tr><td>Multi-format export</td><td>One analysis pass renders YouTube (16:9), Shorts (9:16), Square (1:1), Teaser and B-roll variants</td></tr>
-    <tr><td>Mixed orientation handling</td><td>Portrait, landscape and square clips blend cleanly with blurred-background fill</td></tr>
+    <tr><td>Camera colour-match</td><td>Optionally matches footage from different cameras (drone + action-cam) toward one consistent look</td></tr>
+    <tr><td>Mixed orientation handling</td><td>Portrait, landscape and square clips blend cleanly &mdash; smart-reframe crop or blurred-background fill</td></tr>
     <tr><td>Speech-safe cutting</td><td>Silence detection extends cuts to the nearest natural pause</td></tr>
     <tr><td>Timeline review editor</td><td>Card-based review with live preview, In/Out trimming, clip removal, keyboard shortcuts</td></tr>
     <tr><td>Auto ambient music</td><td>Original generated ambience on scenic/quiet sections, side-chain ducked under voices</td></tr>
@@ -117,9 +121,10 @@
   <table>
     <tr><th>You want&hellip;</th><th>Choose</th></tr>
     <tr><td>A quick first look at what the app picks</td><td>Speed mode <b>Turbo</b>, Duration <b>Target &middot; 1&ndash;2 minutes</b></td></tr>
-    <tr><td>The best-looking final video</td><td>Speed mode <b>Quality</b> (AI scores every candidate, slower render preset)</td></tr>
+    <tr><td>The best-looking final video</td><td>Speed mode <b>Quality</b> + AI model <b>Best quality</b> (understands a good shot)</td></tr>
     <tr><td>A full trip film with every location included</td><td>Duration mode <b>Full journey</b> + Journey coverage <b>On</b></td></tr>
-    <tr><td>Instagram / TikTok / Shorts content</td><td>Variant pack <b>Full + Shorts</b> (adds 9:16 max-60s and 1:1 cuts)</td></tr>
+    <tr><td>Instagram / TikTok / Shorts content</td><td>Variant pack <b>Full + Shorts</b> + <b>Smart reframe On</b> (fills 9:16 / 1:1 with the subject, no bars)</td></tr>
+    <tr><td>Footage from two cameras that don&rsquo;t match</td><td><b>Colour-match cameras On</b> under Enhancements</td></tr>
     <tr><td>Cinematic scenic footage with music</td><td><b>Auto music On</b> — music lands only on quiet scenic parts</td></tr>
     <tr><td>Talking / vlog footage</td><td><b>Speech snapping On</b> (default) + <b>Voice enhance On</b></td></tr>
     <tr><td>Manual control over the final cut</td><td><b>Review timeline before render On</b></td></tr>
