@@ -56,8 +56,9 @@ Options:
   --ai-backbone                 mobilenet (default) or clip (CLIP ViT-B/32, understands shot quality)
   --output-quality              1080p (default), 1440p, 4k, or source (match the footage)
   --smart-reframe               true or false (portrait/square: crop to the key area, no letterbox bars)
-  --captions                    true or false (offline auto-captions: writes .srt, burns in by default)
-  --captions-burn-in            true or false (default true; false writes the .srt sidecar only)
+  --captions                    true or false (offline auto-captions: switchable subtitle track + .srt)
+  --captions-burn-in            true or false (default false; true paints captions permanently into the picture)
+  --captions-embed              true or false (default true; false leaves the video untouched, .srt sidecar only)
   --transition-enabled        true or false
   --transition-seconds        transition duration seconds
   --transition-style          fade, fadeblack, fadewhite, wipeleft, smoothleft
@@ -148,6 +149,7 @@ function withCliValues(config, values) {
     'smart-reframe': 'smartReframe',
     'captions': 'captions',
     'captions-burn-in': 'captionsBurnIn',
+    'captions-embed': 'captionsEmbed',
     'timeline-edit': 'timelineEdit',
     'gpu-mode': 'gpuMode'
   };
@@ -230,6 +232,7 @@ async function main() {
       'smart-reframe': { type: 'string' },
       'captions': { type: 'string' },
       'captions-burn-in': { type: 'string' },
+      'captions-embed': { type: 'string' },
       'transition-enabled': { type: 'string' },
       'transition-seconds': { type: 'string' },
       'transition-style': { type: 'string' },

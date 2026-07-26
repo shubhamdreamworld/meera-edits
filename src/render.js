@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { probeJson, runProcess } from './ffmpeg.js';
 import { downloadPublicDomainAmbientMusic } from './music.js';
-import { areCaptionsAvailable, transcribeVideo, writeSrt, burnInCaptions } from './captions.js';
+import { areCaptionsAvailable, transcribeVideo, writeSrt, burnInCaptions, embedSoftSubtitles } from './captions.js';
 import { concatFilePath, ensureDirectory, ensureNumber, mapLimit, parseResolution, uniqueId } from './utils.js';
 
 // Crash-resume cache for rendered segments. Encoding is by far the most
@@ -1362,14 +1362,31 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
           const srtPath = outputPath.replace(/\.mp4$/i, '.srt');
           await writeSrt(segments, srtPath, config);
           onLog(`Captions: wrote ${path.basename(srtPath)} next to the video.`);
-          captionsInfo = { srtPath, count: segments.length, burnedIn: false };
+          captionsInfo = { srtPath, count: segments.length, burnedIn: false, softTrack: false };
 
-          if (config.captionsBurnIn !== false) {
+          if (config.captionsBurnIn === true) {
+            // Explicitly requested: captions are painted into the picture and
+            // can no longer be turned off.
             const burnedPath = path.join(tempDir, 'captioned.mp4');
             await burnInCaptions(outputPath, srtPath, burnedPath, tools, config, onLog,
               () => [...buildVideoEncodeArgs(config), '-vsync', 'cfr']);
             await fs.copyFile(burnedPath, outputPath);
             captionsInfo.burnedIn = true;
+          } else if (config.captionsEmbed !== false) {
+            // Default: a switchable subtitle track, so captions only appear when
+            // the viewer turns them on.
+            try {
+              const softPath = path.join(tempDir, 'soft-captions.mp4');
+              await embedSoftSubtitles(outputPath, srtPath, softPath, tools, onLog);
+              await fs.copyFile(softPath, outputPath);
+              captionsInfo.softTrack = true;
+            } catch (error) {
+              // The .srt sidecar is already on disk, so the captions are not
+              // lost — the viewer can load it alongside the video.
+              onLog(`Captions: could not embed the subtitle track (${summarizeRenderError(error)}); the .srt file next to the video still works.`);
+            }
+          } else {
+            onLog('Captions: video left untouched; load the .srt beside it to see captions.');
           }
         }
       }

@@ -181,7 +181,36 @@ export function subtitleStyle(config = {}) {
   ].join(',');
 }
 
+// Embed the captions as a real subtitle TRACK inside the MP4 (mov_text), so a
+// player shows a subtitles button and the viewer decides whether to see them.
+// This is the default because captions should not be painted permanently onto
+// someone's video — and it is also far cheaper than burning in, since both
+// streams are copied rather than re-encoded.
+export async function embedSoftSubtitles(videoPath, srtPath, outputPath, tools, onLog) {
+  onLog('Captions: adding a subtitle track the viewer can switch on or off.');
+  await runProcess(tools.ffmpegPath, [
+    '-hide_banner', '-y',
+    '-i', videoPath,
+    '-i', srtPath,
+    '-map', '0:v:0',
+    '-map', '0:a:0?',
+    '-map', '1:0',
+    '-c:v', 'copy',
+    '-c:a', 'copy',
+    '-c:s', 'mov_text',
+    '-metadata:s:s:0', 'language=eng',
+    '-metadata:s:s:0', 'title=Captions',
+    // Leave the track present but not force-displayed, so players only show it
+    // when the viewer asks for it.
+    '-disposition:s:0', '0',
+    '-movflags', '+faststart',
+    outputPath
+  ], { timeoutMs: 3_600_000 });
+  return outputPath;
+}
+
 // Burn captions into the picture so they survive re-uploads and autoplay.
+// Opt-in only (captionsBurnIn): this permanently alters the footage.
 export async function burnInCaptions(videoPath, srtPath, outputPath, tools, config, onLog, buildEncodeArgs) {
   const filter = `subtitles='${escapeSubtitlePath(srtPath)}':force_style='${subtitleStyle(config)}'`;
   onLog('Captions: burning captions into the video.');

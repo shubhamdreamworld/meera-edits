@@ -82,10 +82,16 @@ export const DEFAULT_CONFIG = {
   // people in frame. Auto-on when CLIP is present; set false to force the
   // saliency-only crop.
   reframeFaceAware: true,
-  // Automatic captions from local speech recognition (Whisper). Opt-in. Always
-  // writes a .srt sidecar; captionsBurnIn also renders them into the picture.
+  // Automatic captions from local speech recognition (Whisper). Opt-in.
+  // Captions ship as a switchable subtitle track plus a .srt sidecar, so they
+  // only show when the viewer turns them on. captionsBurnIn (opt-in) paints
+  // them permanently into the picture instead.
   captions: false,
-  captionsBurnIn: true,
+  captionsBurnIn: false,
+  // Embed the captions as a switchable subtitle track inside the MP4. Set false
+  // to leave the video file completely untouched and ship only the .srt sidecar,
+  // which the viewer has to load deliberately.
+  captionsEmbed: true,
   captionMaxChars: 42,
   captionFontSize: 18,
   minSharpnessScore: 0.22,
@@ -346,7 +352,8 @@ export function normalizeConfig(rawConfig = {}) {
   config.audioExcitement = config.audioExcitement === true || config.audioExcitement === 'true';
   config.smartReframe = config.smartReframe === true || config.smartReframe === 'true';
   config.captions = config.captions === true || config.captions === 'true';
-  config.captionsBurnIn = config.captionsBurnIn !== false && config.captionsBurnIn !== 'false';
+  config.captionsBurnIn = config.captionsBurnIn === true || config.captionsBurnIn === 'true';
+  config.captionsEmbed = config.captionsEmbed !== false && config.captionsEmbed !== 'false';
   // Music: musicMode is the master control. Fall back to the legacy autoMusic
   // boolean when musicMode is not supplied (true -> smart, false -> off).
   const allowedMusicModes = new Set(['off', 'smart', 'full']);
