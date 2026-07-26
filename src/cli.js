@@ -54,6 +54,7 @@ Options:
   --representativeness          true or false (keep the most typical shot of each repeated scene)
   --audio-excitement            true or false (favour clips with a stand-out sound)
   --ai-backbone                 mobilenet (default) or clip (CLIP ViT-B/32, understands shot quality)
+  --output-quality              1080p (default), 1440p, 4k, or source (match the footage)
   --smart-reframe               true or false (portrait/square: crop to the key area, no letterbox bars)
   --captions                    true or false (offline auto-captions: writes .srt, burns in by default)
   --captions-burn-in            true or false (default true; false writes the .srt sidecar only)
@@ -143,6 +144,7 @@ function withCliValues(config, values) {
     'representativeness': 'representativeness',
     'audio-excitement': 'audioExcitement',
     'ai-backbone': 'aiBackbone',
+    'output-quality': 'outputQuality',
     'smart-reframe': 'smartReframe',
     'captions': 'captions',
     'captions-burn-in': 'captionsBurnIn',
@@ -224,6 +226,7 @@ async function main() {
       'representativeness': { type: 'string' },
       'audio-excitement': { type: 'string' },
       'ai-backbone': { type: 'string' },
+      'output-quality': { type: 'string' },
       'smart-reframe': { type: 'string' },
       'captions': { type: 'string' },
       'captions-burn-in': { type: 'string' },

@@ -133,6 +133,7 @@ Outputs are named from the base `--output` path, e.g. `trip.youtube.mp4`, `trip.
 - `--min-score 0.52`: quality threshold from 0 to 1
 - `--output-mode auto`: chooses landscape, portrait, or square from the selected clips
 - `--fit-mode blur`: fills mixed-orientation videos with a blurred background
+- `--output-quality`: export resolution tier — `1080p` (default), `1440p`, `4k`, or `source` to match the footage. **4K exports are fully supported**: `4k` gives a true 3840x2160 (2160x3840 portrait, 2160x2160 square). `source` picks the largest tier that does not upscale, so 4K footage exports at 4K while 1080p footage stays 1080p instead of being inflated into a bigger, slower file with no extra detail. The app warns if a chosen tier would upscale, and 4K on the CPU encoder is roughly 4x the work of 1080p — a GPU encoder is much faster. Render workers are automatically capped at 4K so memory stays safe on large overnight jobs
 - `--resolution 1920x1080`: output size when using `--output-mode manual`
 - `--music "C:\path\music.mp3"`: optional background music
 - `--auto-music true`: generate original peaceful music only where the timeline is quiet, scenic, or recap-like

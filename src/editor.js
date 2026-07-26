@@ -10,7 +10,7 @@ import { sampleColorStats, computeColorCorrections } from './grade.js';
 import { computeReframeOffsetX } from './reframe.js';
 import { scoreReframeWindowsForPeople, isClipAvailable } from './clip.js';
 import { createRunLog } from './runlog.js';
-import { clamp, ensureNumber, formatSeconds, mapLimit, orientationResolution, parseResolution, resolutionToString, toAbsolutePath } from './utils.js';
+import { clamp, ensureNumber, formatSeconds, mapLimit, orientationResolution, parseResolution, resolutionToString, tierForSourceLongEdge, toAbsolutePath } from './utils.js';
 
 export const DEFAULT_CONFIG = {
   recursive: true,
@@ -123,6 +123,9 @@ export const DEFAULT_CONFIG = {
   landscapeResolution: '1920x1080',
   portraitResolution: '1080x1920',
   squareResolution: '1080x1080',
+  // Output quality tier: '1080p' (default), '1440p', '4k', or 'source' to match
+  // the footage so 4K in gives 4K out without upscaling 1080p material.
+  outputQuality: '1080p',
   fps: 30,
   crf: 20,
   preset: 'veryfast',
@@ -263,6 +266,9 @@ export function normalizeConfig(rawConfig = {}) {
 
   const allowedBackbones = new Set(['mobilenet', 'clip']);
   if (!allowedBackbones.has(config.aiBackbone)) config.aiBackbone = DEFAULT_CONFIG.aiBackbone;
+
+  const allowedQualities = new Set(['1080p', '1440p', '4k', 'source']);
+  if (!allowedQualities.has(String(config.outputQuality))) config.outputQuality = DEFAULT_CONFIG.outputQuality;
 
   const allowedDiversityModes = new Set(['on', 'off']);
   if (!allowedDiversityModes.has(config.diversityMode)) config.diversityMode = DEFAULT_CONFIG.diversityMode;
@@ -839,6 +845,53 @@ function pickPeopleOffset(windows) {
   return clamp(centre);
 }
 
+// Resolve the export resolution, honouring the output-quality tier. In 'source'
+// mode the tier is chosen from the footage itself (by long edge), so 4K footage
+// exports at 4K and 1080p footage is never upscaled into a bigger, slower file
+// for no extra detail. Warns about the two expensive mistakes: upscaling, and
+// encoding 4K on CPU.
+function resolveExportResolution(orientation, segments, config, onLog) {
+  const effective = { ...config };
+  let chosenTier = String(config.outputQuality || '1080p');
+
+  const longEdges = segments
+    .map((segment) => Math.max(Number(segment.width) || 0, Number(segment.height) || 0))
+    .filter((value) => value > 0)
+    .sort((a, b) => b - a);
+  // Median long edge: robust to one odd clip in a mixed folder.
+  const sourceLongEdge = longEdges.length ? longEdges[Math.floor(longEdges.length / 2)] : 0;
+
+  if (chosenTier === 'source') {
+    chosenTier = tierForSourceLongEdge(sourceLongEdge);
+    effective.outputQuality = chosenTier;
+    onLog(`Output quality: matching source footage (${sourceLongEdge || 'unknown'}px long edge) -> ${chosenTier}.`);
+  }
+
+  const resolution = orientationResolution(orientation, effective);
+
+  const targetLongEdge = Math.max(resolution.width, resolution.height);
+  if (sourceLongEdge && targetLongEdge > sourceLongEdge * 1.15) {
+    onLog(`Note: exporting at ${resolutionToString(resolution)} from roughly ${sourceLongEdge}px footage upscales it. That makes a larger, slower file without adding real detail — "Match source" avoids this.`);
+  }
+  if (targetLongEdge >= 3000 && !config.gpuActive) {
+    onLog('Note: 4K on the CPU encoder is roughly four times the work of 1080p. A GPU encoder (Processing device: Auto/Force GPU) is much faster if this machine has one.');
+  }
+
+  // Each concurrent encode holds its own 4K frame buffers, so the worker count
+  // that is comfortable at 1080p can exhaust memory at 2160p and take down an
+  // overnight batch. Cap it rather than let a large job die late.
+  if (targetLongEdge >= 3000) {
+    const current = Math.max(1, Math.floor(ensureNumber(config.renderConcurrency, 3)));
+    const capped = Math.min(current, 2);
+    if (capped < current) {
+      config.renderConcurrency = capped;
+      onLog(`Render workers reduced ${current} -> ${capped} for 4K, so memory stays within reach on large jobs.`);
+    }
+  }
+
+  return resolution;
+}
+
 function logJourneyCoverage(selected, videos, candidates, onLog) {
   const eligible = coverageEligibleVideos(videos, candidates);
   if (!selected.length || !eligible.length) return;
@@ -1297,7 +1350,7 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
     const dominantOrientation = tunedConfig.outputMode === 'auto'
       ? Object.entries(selectedCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'landscape'
       : tunedConfig.outputMode;
-    tunedConfig.resolution = resolutionToString(orientationResolution(dominantOrientation, tunedConfig));
+    tunedConfig.resolution = resolutionToString(resolveExportResolution(dominantOrientation, coveredSelection, tunedConfig, onLog));
     onLog(`Output mode ${tunedConfig.outputMode} resolved to ${tunedConfig.resolution}.`);
   }
 
@@ -1726,7 +1779,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
       const dominantOrientation = config.outputMode === 'auto'
         ? Object.entries(selectedCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'landscape'
         : config.outputMode;
-      config.resolution = resolutionToString(orientationResolution(dominantOrientation, config));
+      config.resolution = resolutionToString(resolveExportResolution(dominantOrientation, selected, config, onLog));
       onLog(`Variant output mode ${config.outputMode} resolved to ${config.resolution}.`);
     }
 

@@ -1244,6 +1244,15 @@
                 <label class="check"><input id="variantBroll" name="variantBroll" type="checkbox"> B-roll</label>
               </div>
               <div class="field">
+                <label for="outputQuality">Output quality</label>
+                <select id="outputQuality" name="outputQuality">
+                  <option value="1080p">1080p — Full HD (fastest)</option>
+                  <option value="source">Match source footage</option>
+                  <option value="1440p">1440p — 2K</option>
+                  <option value="4k">4K — Ultra HD (slowest)</option>
+                </select>
+              </div>
+              <div class="field">
                 <label for="outputMode">Frame mode</label>
                 <select id="outputMode" name="outputMode">
                   <option value="auto">Auto</option>
@@ -1603,6 +1612,7 @@
           // since turning AI off only degrades results.
           minScore: Number(data.get('minScore')),
           outputMode: data.get('outputMode'),
+          outputQuality: data.get('outputQuality') || '1080p',
           fitMode: data.get('fitMode'),
           resolution: data.get('resolution'),
           fps: Number(data.get('fps')),

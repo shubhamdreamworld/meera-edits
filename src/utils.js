@@ -67,16 +67,52 @@ export function orientationFromDimensions(width, height) {
   return height > width ? 'portrait' : 'landscape';
 }
 
+// Output quality tiers. Each tier keeps the standard dimensions every platform
+// expects, so a 4K export is a true 3840x2160 rather than some odd size derived
+// from the footage.
+export const QUALITY_TIERS = {
+  '1080p': { landscape: { width: 1920, height: 1080 }, portrait: { width: 1080, height: 1920 }, square: { width: 1080, height: 1080 } },
+  '1440p': { landscape: { width: 2560, height: 1440 }, portrait: { width: 1440, height: 2560 }, square: { width: 1440, height: 1440 } },
+  '4k': { landscape: { width: 3840, height: 2160 }, portrait: { width: 2160, height: 3840 }, square: { width: 2160, height: 2160 } }
+};
+
+export function isQualityTier(value) {
+  return Object.prototype.hasOwnProperty.call(QUALITY_TIERS, String(value));
+}
+
+// Pick the tier that matches the footage: the largest tier that does not
+// upscale it. Keyed on the long edge because a camera roll can mix landscape
+// and portrait clips. A 5% tolerance lets slightly-under sources (e.g. 3840x1608
+// anamorphic, or 2544 vs 2560) still claim the tier they clearly belong to.
+//
+// Worked examples: 3840 (4K) -> 4k; 2704 (GoPro 2.7K) -> 1440p; 2160 -> 1080p,
+// because 1920 fits inside it while 2560 would mean inventing pixels.
+export function tierForSourceLongEdge(longEdge) {
+  const edge = Number(longEdge) || 0;
+  const ordered = ['4k', '1440p', '1080p'];
+  for (const tier of ordered) {
+    const tierEdge = QUALITY_TIERS[tier].landscape.width;
+    if (edge >= tierEdge * 0.95) return tier;
+  }
+  return '1080p';
+}
+
 export function orientationResolution(orientation, config = {}) {
-  if (orientation === 'portrait') {
-    return parseResolution(config.portraitResolution || '1080x1920', { width: 1080, height: 1920 });
+  const key = orientation === 'portrait' || orientation === 'square' ? orientation : 'landscape';
+
+  // An explicit per-orientation resolution always wins, so existing configs and
+  // the manual size picker keep working exactly as before.
+  const explicit = key === 'portrait' ? config.portraitResolution
+    : key === 'square' ? config.squareResolution
+      : config.landscapeResolution;
+
+  const quality = String(config.outputQuality || '1080p');
+  if (isQualityTier(quality) && quality !== '1080p') {
+    return QUALITY_TIERS[quality][key];
   }
 
-  if (orientation === 'square') {
-    return parseResolution(config.squareResolution || '1080x1080', { width: 1080, height: 1080 });
-  }
-
-  return parseResolution(config.landscapeResolution || '1920x1080', { width: 1920, height: 1080 });
+  const fallback = QUALITY_TIERS['1080p'][key];
+  return parseResolution(explicit || resolutionToString(fallback), fallback);
 }
 
 export function isVideoFile(filePath) {
