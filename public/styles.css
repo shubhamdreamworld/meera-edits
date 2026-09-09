@@ -185,10 +185,17 @@ button.btn, .btn {
 }
 .btn:hover:not(:disabled) { background: var(--surface-3); border-color: var(--line-strong); }
 .btn:active:not(:disabled) { transform: translateY(1px); }
-.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+/* A half-transparent gradient with white text on it is barely readable, so a
+   disabled primary button drops to a flat surface with muted text instead. */
+.btn.primary:disabled { opacity: 1; background: var(--surface-3); background-image: none; border-color: var(--line); color: var(--muted); box-shadow: none; }
 .btn.primary { background: var(--gradient); border-color: transparent; color: var(--on-accent); box-shadow: 0 6px 18px var(--accent-glow); }
-.btn.primary:hover:not(:disabled) { filter: brightness(1.06); box-shadow: 0 8px 22px var(--accent-glow); transform: translateY(-1px); }
-.btn.primary:active:not(:disabled) { transform: translateY(0); }
+/* The gradient has to be repeated here: the plain .btn:hover rule above is
+   more specific than .btn.primary, so without it a hover repaints the button
+   grey while the text stays white and the label disappears. */
+.btn.primary:hover:not(:disabled) { background: var(--gradient); border-color: transparent; color: var(--on-accent); filter: brightness(1.06); box-shadow: 0 8px 22px var(--accent-glow); transform: translateY(-1px); }
+.btn.primary:active:not(:disabled) { background: var(--gradient); color: var(--on-accent); filter: brightness(0.97); transform: translateY(0); }
+.btn.primary:focus-visible { background: var(--gradient); color: var(--on-accent); }
 .btn.danger { color: var(--bad); border-color: var(--bad-soft); background: transparent; }
 .btn.danger:hover:not(:disabled) { background: var(--bad-soft); }
 .btn.big { min-height: 46px; padding: 0 24px; font-size: 1rem; border-radius: 8px; }
