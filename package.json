@@ -1,6 +1,6 @@
 {
   "name": "meera-edits",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Meera Edits is an offline desktop video editor that sorts footage by recorded time, filters weak clips, and exports polished variants with ffmpeg.",
   "author": {
     "name": "Shubham Dreamworld"
@@ -13,6 +13,8 @@
     "desktop": "electron .",
     "edit": "node src/cli.js",
     "pack": "electron-builder --dir",
+    "pack:lite": "electron-builder --dir --config electron-builder.lite.json",
+    "dist:lite": "node scripts/fetch-whisper-model.cjs && node scripts/fetch-vad-model.cjs && node scripts/build-protected.cjs && electron-builder --config electron-builder.lite.json",
     "fetch:clip": "node scripts/fetch-clip-model.cjs",
     "dist": "node scripts/fetch-clip-model.cjs && node scripts/fetch-whisper-model.cjs && node scripts/fetch-whisper-multilingual-model.cjs && node scripts/fetch-vad-model.cjs && node scripts/fetch-faces-model.cjs && node scripts/fetch-sounds-model.cjs && node scripts/fetch-denoise-model.cjs && node scripts/fetch-shots-model.cjs && node scripts/build-protected.cjs",
     "dist:plain": "electron-builder --win nsis",

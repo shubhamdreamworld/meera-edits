@@ -1,0 +1,63 @@
+{
+  "appId": "com.meera.edits",
+  "productName": "Meera Edits Lite",
+  "directories": {
+    "output": "dist-lite"
+  },
+  "files": [
+    "electron/**/*",
+    "public/**/*",
+    "src/**/*",
+    "models/builtin/model.json",
+    "models/builtin/models.json",
+    "models/builtin/mobilenetv2-10.onnx",
+    "models/builtin/whisper/onnx-community/**/*",
+    "models/builtin/vad/**/*",
+    "README.md",
+    "SYSTEM_REQUIREMENTS.md",
+    "THIRD_PARTY_NOTICES.md",
+    "package.json",
+    "!node_modules/ffprobe-static/bin/darwin",
+    "!node_modules/ffprobe-static/bin/linux",
+    "!node_modules/ffprobe-static/bin/win32/ia32",
+    "!node_modules/onnxruntime-node/bin/napi-v6/darwin",
+    "!node_modules/onnxruntime-node/bin/napi-v6/linux",
+    "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64",
+    "!node_modules/onnxruntime-web",
+    "!node_modules/@huggingface/transformers/node_modules/onnxruntime-node/bin/napi-v6/darwin",
+    "!node_modules/@huggingface/transformers/node_modules/onnxruntime-node/bin/napi-v6/linux",
+    "!node_modules/@huggingface/transformers/node_modules/onnxruntime-node/bin/napi-v6/win32/arm64",
+    "!node_modules/@img/sharp-libvips-linux*",
+    "!node_modules/@img/sharp-libvips-linuxmusl*",
+    "!node_modules/@img/sharp-libvips-darwin*",
+    "!node_modules/@img/sharp-linux*",
+    "!node_modules/@img/sharp-linuxmusl*",
+    "!node_modules/@img/sharp-darwin*",
+    "!node_modules/@img/sharp-wasm32"
+  ],
+  "asarUnpack": [
+    "node_modules/ffmpeg-static/**/*",
+    "node_modules/ffprobe-static/**/*",
+    "node_modules/onnxruntime-node/**/*",
+    "node_modules/onnxruntime-common/**/*",
+    "models/**/*"
+  ],
+  "win": {
+    "target": ["nsis"],
+    "signAndEditExecutable": true,
+    "verifyUpdateCodeSignature": false,
+    "requestedExecutionLevel": "asInvoker",
+    "icon": "build/icon.ico",
+    "legalTrademarks": "Meera Edits | Shubham Dreamworld",
+    "artifactName": "${productName}-${version}-Setup.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "installerIcon": "build/icon.ico",
+    "uninstallerIcon": "build/icon.ico"
+  }
+}

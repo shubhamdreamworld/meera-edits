@@ -5,7 +5,7 @@ import {
   overallPercent, friendlyStatus, etaText, screenForJob,
   bucketFor, BUCKET_LABELS, outputsOf, primaryResult,
   fileName, folderName, formatClock, formatPrecise, escapeHtml,
-  defaultOutputFor, suggestCaptionCopy
+  defaultOutputFor, suggestCaptionCopy, parseBrief
 } from './logic.js';
 
 const $ = (selector) => document.querySelector(selector);
@@ -97,6 +97,7 @@ function applyForm(values) {
     applied = true;
   }
   if (applied && typeof syncCaptionDetail === 'function') syncCaptionDetail();
+  if (applied && typeof syncDenoiseDetail === 'function') syncDenoiseDetail();
   return applied;
 }
 
@@ -147,6 +148,33 @@ function renderGoalCards() {
   $$('#goal-cards .goal-card').forEach((card) => card.addEventListener('click', () => selectGoal(card.dataset.goal)));
 }
 
+// Plain words become settings: "a 30 second reel of the beach parts with the
+// kids, hindi captions" picks the Reel type, 30 s, the beach and kids scenes,
+// people first and Hindi captions. Applied on top of the current form.
+function applyBrief(commit) {
+  const text = $('#brief-text')?.value || '';
+  const parsed = parseBrief(text);
+  $('#brief-summary').textContent = parsed.summary;
+  if (!commit || !text.trim()) return;
+  const current = collectForm();
+  let next = { ...current };
+  if (parsed.values.editGoal) next = applyGoal(next, parsed.values.editGoal);
+  next = { ...next, ...parsed.values };
+  applyForm(next);
+  renderGoalCards();
+  updateContract();
+  persistFormSoon();
+}
+let briefTimer = null;
+$('#brief-text')?.addEventListener('input', () => {
+  clearTimeout(briefTimer);
+  briefTimer = setTimeout(() => applyBrief(false), 250);
+});
+$('#brief-text')?.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' || event.key === 'Return' || event.keyCode === 13) { event.preventDefault(); applyBrief(true); }
+});
+$('#brief-apply')?.addEventListener('click', () => applyBrief(true));
+
 function selectGoal(goal) {
   applyForm(applyGoal(collectForm(), goal));
   renderGoalCards();
@@ -172,6 +200,16 @@ const CAPTION_LANGUAGE_NAMES = { en: 'English', hi: 'Hindi', mr: 'Marathi', gu: 
 function captionLanguageName(code) {
   return CAPTION_LANGUAGE_NAMES[code] || code;
 }
+// The denoise strength slider only matters once the denoiser is on.
+function syncDenoiseDetail() {
+  const detail = $('#denoiseDetail');
+  if (detail) detail.hidden = !$('#speechDenoise')?.checked;
+  const value = $('#speechDenoiseStrength');
+  const label = $('#denoise-strength-value');
+  if (value && label) label.textContent = `${Math.round(Number(value.value || 0.7) * 100)}%`;
+}
+$('#speechDenoiseStrength')?.addEventListener('input', syncDenoiseDetail);
+
 // The language and translate options only matter once captions are on.
 function syncCaptionDetail() {
   const detail = $('#captionsDetail');
@@ -181,6 +219,8 @@ function syncCaptionDetail() {
 form.addEventListener('change', (event) => {
   const name = event.target?.name;
   if (name === 'captions' || name === 'outputPreset') syncCaptionDetail();
+  if (name === 'speechDenoise' || name === 'speechDenoiseStrength') syncDenoiseDetail();
+  if (name === 'watchFolder' || name === 'input') syncWatchFolder();
   if (name === 'outputPreset') applyForm(applyVariantPack(collectForm(), event.target.value));
   if (name === 'input') {
     const output = $('#output');
@@ -357,6 +397,156 @@ async function launchJob(config, values = null) {
   }
 }
 
+// ── Queue: several folders, one after another ──────────────────────────────
+const queue = { items: [], running: false, index: -1 };
+function renderQueue() {
+  const list = $('#queue-list');
+  if (!list) return;
+  $('#queue-count').textContent = `${queue.items.length} folder${queue.items.length === 1 ? '' : 's'}`;
+  $('#queue-run').disabled = queue.running || !queue.items.some((item) => item.status !== 'done');
+  $('#queue-clear').hidden = !queue.items.length || queue.running;
+  if (!queue.items.length) {
+    list.innerHTML = '<p class="muted">Add folders to edit one after another, overnight if you like. Each uses the settings on the next screen.</p>';
+    return;
+  }
+  list.innerHTML = queue.items.map((item, index) => `<div class="queue-item ${item.status || ''}">
+    <span class="n">${item.status === 'done' ? '&#10003;' : index + 1}</span>
+    <span class="queue-name" title="${escapeHtml(item.folder)}">${escapeHtml(folderName(item.folder))}${item.status === 'running' ? ' &middot; editing' : item.status === 'error' ? ' &middot; failed' : ''}</span>
+    <button class="icon-btn" type="button" data-queue-remove="${index}" title="Remove" ${queue.running ? 'disabled' : ''}>&#10005;</button>
+  </div>`).join('');
+  list.querySelectorAll('[data-queue-remove]').forEach((button) => button.addEventListener('click', () => {
+    queue.items.splice(Number(button.dataset.queueRemove), 1);
+    renderQueue();
+    saveSettings({ queue: queue.items.map((item) => item.folder) });
+  }));
+}
+$('#queue-add')?.addEventListener('click', async () => {
+  if (!desktop?.chooseFolder) return;
+  const folder = await desktop.chooseFolder();
+  if (!folder || queue.items.some((item) => item.folder === folder)) return;
+  queue.items.push({ folder, status: 'waiting' });
+  renderQueue();
+  saveSettings({ queue: queue.items.map((item) => item.folder) });
+});
+$('#queue-clear')?.addEventListener('click', () => {
+  queue.items = [];
+  renderQueue();
+  saveSettings({ queue: [] });
+});
+$('#queue-run')?.addEventListener('click', () => {
+  if (queue.running) return;
+  queue.running = true;
+  queue.index = -1;
+  for (const item of queue.items) if (item.status !== 'done') item.status = 'waiting';
+  runNextInQueue();
+});
+async function runNextInQueue() {
+  const next = queue.items.findIndex((item) => item.status === 'waiting');
+  if (next < 0) {
+    queue.running = false;
+    renderQueue();
+    return;
+  }
+  queue.index = next;
+  queue.items[next].status = 'running';
+  renderQueue();
+  const values = collectForm();
+  values.input = queue.items[next].folder;
+  values.output = defaultOutputFor(values.input);
+  values.timelineEdit = false; // a queue must not wait for a review
+  $('#input').value = values.input;
+  $('#output').value = values.output;
+  const config = buildJobConfig(values, { desktop: Boolean(desktop) });
+  await launchJob(config, values);
+}
+function queueJobFinished(status) {
+  if (!queue.running || queue.index < 0) return;
+  queue.items[queue.index].status = status === 'done' ? 'done' : 'error';
+  renderQueue();
+  setTimeout(runNextInQueue, 1200);
+}
+
+// ── Watch folder ───────────────────────────────────────────────────────────
+let watching = null;
+async function syncWatchFolder() {
+  if (!desktop?.watchFolder) return;
+  const wanted = $('#watchFolder')?.checked ? ($('#input')?.value || '').trim() : '';
+  if (wanted === watching) return;
+  if (!wanted) {
+    watching = null;
+    try { await desktop.unwatchFolder(); } catch { /* best effort */ }
+    saveSettings({ watchFolder: '' });
+    return;
+  }
+  try {
+    const result = await desktop.watchFolder(wanted);
+    watching = result?.ok ? wanted : null;
+    saveSettings({ watchFolder: watching || '' });
+  } catch {
+    watching = null;
+  }
+}
+function showWatchBanner(info) {
+  const banner = $('#watch-banner');
+  if (!banner || !info?.count) return;
+  $('#watch-text').textContent = `${info.count} new clip${info.count === 1 ? '' : 's'} landed in ${folderName(info.folder)} since your last video.`;
+  banner.hidden = false;
+  banner.dataset.folder = info.folder;
+}
+$('#watch-make')?.addEventListener('click', () => {
+  const folder = $('#watch-banner')?.dataset.folder;
+  $('#watch-banner').hidden = true;
+  if (folder) setFolder(folder);
+  form.requestSubmit();
+});
+$('#watch-dismiss')?.addEventListener('click', () => { $('#watch-banner').hidden = true; });
+
+// ── Projects: save the exact cuts, open them later ─────────────────────────
+$('#save-project')?.addEventListener('click', async () => {
+  if (!desktop?.saveProject || !state.lastResult) return;
+  const primary = primaryResult(state.lastResult);
+  const timeline = (primary?.selected || []).map((segment) => ({
+    filePath: segment.filePath, start: segment.start, duration: segment.duration, captions: segment.captions, score: segment.score
+  }));
+  const button = $('#save-project');
+  const result = await desktop.saveProject({ config: state.runConfig, timeline, output: state.lastOutputs[0] || '' });
+  if (result?.ok) {
+    const previous = button.textContent;
+    button.textContent = 'Saved';
+    setTimeout(() => { button.textContent = previous; }, 1600);
+  } else if (result?.error) {
+    alert(result.error);
+  }
+});
+$('#open-project')?.addEventListener('click', async () => {
+  if (!desktop?.openProject) return;
+  const result = await desktop.openProject();
+  if (!result?.ok) { if (result?.error) alert(result.error); return; }
+  const config = { ...result.config, timelineOverride: result.timeline };
+  if (config.input) { $('#input').value = config.input; }
+  if (config.output) { $('#output').value = config.output; }
+  await launchJob(config, null);
+});
+
+// ── First run ──────────────────────────────────────────────────────────────
+const TOUR = [
+  { title: 'Drop a folder, get a video', body: 'Point Meera at the folder your camera or phone dumped its clips into. Every clip is scored on this PC and the best moments are picked. Nothing is uploaded.' },
+  { title: 'Say what you are making', body: 'Pick a video type or just describe it in words: "a 30 second reel of the beach parts with the kids, hindi captions". Length, format, scenes and captions are set for you.' },
+  { title: 'Review, then render', body: 'Before anything renders you see every chosen clip with the reason it was picked. Trim, drop, drag to reorder, fix the spoken words, or add back a skipped clip. Then press Render.' }
+];
+let tourStep = 0;
+function showTourStep() {
+  const step = TOUR[tourStep];
+  if (!step) { $('#tour').hidden = true; saveSettings({ tourSeen: true }); return; }
+  $('#tour-step').textContent = `${tourStep + 1} of ${TOUR.length}`;
+  $('#tour-title').textContent = step.title;
+  $('#tour-body').textContent = step.body;
+  $('#tour-next').textContent = tourStep === TOUR.length - 1 ? 'Start' : 'Next';
+  $('#tour').hidden = false;
+}
+$('#tour-next')?.addEventListener('click', () => { tourStep += 1; showTourStep(); });
+$('#tour-skip')?.addEventListener('click', () => { $('#tour').hidden = true; saveSettings({ tourSeen: true }); });
+
 // ── Resume an unfinished job ───────────────────────────────────────────────
 let lastJob = null;
 async function refreshResume() {
@@ -492,6 +682,8 @@ async function pollJob(id) {
   if (screen === 'done') {
     state.lastResult = job.result;
     showDone(job.result);
+    queueJobFinished('done');
+    if (watching) syncWatchFolder();
     refreshRecents();
   } else if (job.status === 'cancelled') {
     showStopped('Stopped', 'Finished clips are kept, so running again picks up where this left off.');
@@ -501,6 +693,7 @@ async function pollJob(id) {
 }
 
 function showStopped(title, message) {
+  queueJobFinished('error');
   $('#stopped-title').textContent = title;
   $('#stopped-sub').textContent = message;
   showScreen('stopped');
@@ -573,6 +766,7 @@ const te = {
   segments: [],
   rejected: [],
   history: [],
+  filterTag: null,
   dragIndex: -1,
   skippedOpen: false,
   focusIndex: 0,
@@ -587,6 +781,7 @@ const te = {
     if (this.activeJobId === jobId && this.segments.length) return;
     this.activeJobId = jobId;
     this.history = [];
+    this.filterTag = null;
     this.updateUndoButton();
     this.rejected = Array.isArray(rejected) ? rejected.map((item) => ({ ...item })) : [];
     this.skippedOpen = false;
@@ -640,7 +835,7 @@ const te = {
       const stateText = removed ? 'Dropped &middot; click to restore' : `${formatClock(segment.editDuration)} &middot; ${bucketLabel}`;
       const firstLine = Array.isArray(segment.captions) ? segment.captions.find((line) => String(line.text || '').trim()) : null;
       const caption = firstLine ? `<div class="clip-caption" title="${escapeHtml(firstLine.text)}">&ldquo;${escapeHtml(firstLine.text)}&rdquo;</div>` : '';
-      return `<button class="clip-card bucket-${bucket}${removed ? ' removed' : ''}${segment.musicNeeded ? ' music' : ''}${index === this.focusIndex ? ' focused' : ''}" data-index="${index}" type="button" draggable="true">
+      return `<button class="clip-card bucket-${bucket}${removed ? ' removed' : ''}${segment.musicNeeded ? ' music' : ''}${index === this.focusIndex ? ' focused' : ''}${this.filterTag && !this.segmentHasTag(segment, this.filterTag) ? ' filtered-out' : ''}" data-index="${index}" type="button" draggable="true">
         <div class="clip-card-top"><img alt="" data-thumb="${index}"><span class="clip-order">${index + 1}</span><span class="clip-play">${removed ? '&#10005;' : '&#9654;'}</span></div>
         <div class="clip-card-body">
           <div class="clip-card-title" title="${escapeHtml(segment.sourceName || 'clip')}">${escapeHtml(segment.sourceName || 'clip')}</div>
@@ -651,6 +846,7 @@ const te = {
         </div>
       </button>`;
     }).join('') + this.renderSkipped();
+    this.renderFilters();
 
     grid.querySelectorAll('.clip-card').forEach((card) => {
       card.addEventListener('click', () => this.openTrim(Number(card.dataset.index)));
@@ -696,14 +892,42 @@ const te = {
     this.loadThumbs();
   },
 
+  segmentHasTag(segment, tag) {
+    return Array.isArray(segment?.tags) && segment.tags.some((item) => (typeof item === 'string' ? item : item?.id) === tag);
+  },
+  // Scene chips above the grid: click one to see only those clips.
+  renderFilters() {
+    const box = $('#te-filters');
+    if (!box) return;
+    const counts = new Map();
+    for (const segment of this.segments) {
+      for (const tag of Array.isArray(segment.tags) ? segment.tags : []) {
+        const id = typeof tag === 'string' ? tag : tag?.id;
+        if (id) counts.set(id, (counts.get(id) || 0) + 1);
+      }
+    }
+    const tags = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+    if (tags.length < 2) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false;
+    box.innerHTML = `<span class="label">Scenes</span><button type="button" class="filter-chip${this.filterTag ? '' : ' active'}" data-filter="">All (${this.segments.length})</button>` +
+      tags.map(([tag, count]) => `<button type="button" class="filter-chip${this.filterTag === tag ? ' active' : ''}" data-filter="${escapeHtml(tag)}">${escapeHtml(String(tag).replace(/[-_]/g, ' '))} (${count})</button>`).join('');
+    box.querySelectorAll('[data-filter]').forEach((chip) => chip.addEventListener('click', () => {
+      this.filterTag = chip.dataset.filter || null;
+      this.renderGrid();
+    }));
+  },
+
   renderSkipped() {
     const rejected = Array.isArray(this.rejected) ? this.rejected : [];
     if (!rejected.length) return '';
+    const kept = this.segments.filter((segment) => !segment.editRemoved && Number.isFinite(Number(segment.score)));
+    const keptAverage = kept.length ? kept.reduce((sum, segment) => sum + Number(segment.score), 0) / kept.length : null;
     const items = rejected.slice(0, 40).map((item) => `<div class="skipped-item" data-restore="${escapeHtml(item.id)}" role="button" tabindex="0" title="Add this clip back into the video">
       <div class="skipped-thumb"><img alt="" data-thumb-rejected="${escapeHtml(item.id)}"></div>
       <div class="skipped-body">
         <div class="skipped-title">${escapeHtml(item.sourceName || 'clip')} <span class="mono">${formatClock(item.start)}</span></div>
         <div class="skipped-reason">Skipped: ${escapeHtml(item.skipReason || 'not chosen')}${Array.isArray(item.reasons) && item.reasons.length ? ` &middot; ${escapeHtml(item.reasons.slice(0, 2).join(', '))}` : ''}</div>
+        ${keptAverage !== null && Number.isFinite(Number(item.score)) ? `<div class="skipped-compare">Scored <b>${Number(item.score).toFixed(2)}</b> against <b>${keptAverage.toFixed(2)}</b> for the clips that were kept${Number.isFinite(Number(item.aiScore)) ? `; the AI rated the shot ${Number(item.aiScore).toFixed(2)}` : ''}.</div>` : ''}
       </div>
       <span class="skipped-add">+ Add back</span>
     </div>`).join('');
@@ -1189,7 +1413,10 @@ document.addEventListener('keydown', (event) => {
 });
 
 // The main process nudges the page when the review timeline is ready.
-window.__meera = { poll: (id) => { if (id === state.jobId) pollJob(id); } };
+window.__meera = {
+  poll: (id) => { if (id === state.jobId) pollJob(id); },
+  watch: (info) => showWatchBanner(info)
+};
 
 // ── Boot ───────────────────────────────────────────────────────────────────
 (async () => {
@@ -1202,4 +1429,15 @@ window.__meera = { poll: (id) => { if (id === state.jobId) pollJob(id); } };
   showScreen('start');
   checkHealth();
   refreshResume();
+  if (Array.isArray(settings.queue)) {
+    queue.items = settings.queue.filter(Boolean).map((folder) => ({ folder, status: 'waiting' }));
+  }
+  renderQueue();
+  syncDenoiseDetail();
+  if (settings.watchFolder && $('#watchFolder')) {
+    $('#watchFolder').checked = true;
+    if (!$('#input').value) $('#input').value = settings.watchFolder;
+    syncWatchFolder();
+  }
+  if (desktop && !settings.tourSeen) { tourStep = 0; showTourStep(); }
 })();

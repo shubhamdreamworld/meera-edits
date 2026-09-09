@@ -71,9 +71,9 @@ export function orientationFromDimensions(width, height) {
 // expects, so a 4K export is a true 3840x2160 rather than some odd size derived
 // from the footage.
 export const QUALITY_TIERS = {
-  '1080p': { landscape: { width: 1920, height: 1080 }, portrait: { width: 1080, height: 1920 }, square: { width: 1080, height: 1080 } },
-  '1440p': { landscape: { width: 2560, height: 1440 }, portrait: { width: 1440, height: 2560 }, square: { width: 1440, height: 1440 } },
-  '4k': { landscape: { width: 3840, height: 2160 }, portrait: { width: 2160, height: 3840 }, square: { width: 2160, height: 2160 } }
+  '1080p': { landscape: { width: 1920, height: 1080 }, portrait: { width: 1080, height: 1920 }, square: { width: 1080, height: 1080 }, tall: { width: 1080, height: 1350 } },
+  '1440p': { landscape: { width: 2560, height: 1440 }, portrait: { width: 1440, height: 2560 }, square: { width: 1440, height: 1440 }, tall: { width: 1440, height: 1800 } },
+  '4k': { landscape: { width: 3840, height: 2160 }, portrait: { width: 2160, height: 3840 }, square: { width: 2160, height: 2160 }, tall: { width: 2160, height: 2700 } }
 };
 
 export function isQualityTier(value) {
@@ -98,13 +98,15 @@ export function tierForSourceLongEdge(longEdge) {
 }
 
 export function orientationResolution(orientation, config = {}) {
-  const key = orientation === 'portrait' || orientation === 'square' ? orientation : 'landscape';
+  // "tall" is the 4:5 Instagram feed frame (1080x1350).
+  const key = orientation === 'portrait' || orientation === 'square' || orientation === 'tall' ? orientation : 'landscape';
 
   // An explicit per-orientation resolution always wins, so existing configs and
   // the manual size picker keep working exactly as before.
   const explicit = key === 'portrait' ? config.portraitResolution
     : key === 'square' ? config.squareResolution
-      : config.landscapeResolution;
+      : key === 'tall' ? config.tallResolution
+        : config.landscapeResolution;
 
   const quality = String(config.outputQuality || '1080p');
   if (isQualityTier(quality) && quality !== '1080p') {

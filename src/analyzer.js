@@ -665,6 +665,7 @@ export function describeSelection(candidate) {
   const exposure = ensureNumber(visual.exposureScore, 0.6);
   const motion = ensureNumber(visual.motionScore, 0.5);
 
+  if (candidate?.preferredTag) reasons.push('asked for');
   if (Number(candidate?.faceCount) > 0) reasons.push(candidate.faceCount === 1 ? '1 face' : `${candidate.faceCount} faces`);
   else if (Number.isFinite(Number(candidate?.peopleScore)) && Number(candidate.peopleScore) >= 0.75) reasons.push('people');
   if (hasSpeechHint(candidate) || candidate?.speechDetected) reasons.push('has speech');
@@ -1750,6 +1751,25 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
   await enrichShortlist(scoredCandidates, tools, config, onLog);
   for (const candidate of scoredCandidates) {
     if (candidate.enriched) candidate.score = computeAppealScore(candidate, config);
+  }
+
+  // Scenes the user asked for ("the beach parts") rise in the ranking. The
+  // lift is capped so a blurry beach shot still loses to a great one.
+  const preferTags = Array.isArray(config.preferTags) ? config.preferTags.map((tag) => String(tag).toLowerCase()) : [];
+  if (preferTags.length) {
+    let lifted = 0;
+    for (const candidate of scoredCandidates) {
+      const tags = Array.isArray(candidate.tags) ? candidate.tags : [];
+      const strength = tags
+        .filter((tag) => preferTags.includes(String(tag.id).toLowerCase()))
+        .reduce((best, tag) => Math.max(best, Number(tag.score) || 0), 0);
+      if (strength >= 0.12) {
+        candidate.score = clamp(candidate.score + 0.15 * Math.min(1, strength / 0.3));
+        candidate.preferredTag = true;
+        lifted += 1;
+      }
+    }
+    onLog(`Asked-for scenes (${preferTags.join(', ')}): ${lifted} moment${lifted === 1 ? '' : 's'} lifted.`);
   }
   annotateClusterSizes(scoredCandidates);
   {

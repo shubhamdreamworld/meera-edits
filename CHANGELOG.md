@@ -5,6 +5,26 @@ version are hosted on the [GitHub releases page](https://github.com/shubhamdream
 and the live [download page](https://meeraedits.netlify.app/download.html) lists
 them with this changelog.
 
+## v0.6.0 — unreleased (work in progress, 2026-09-10)
+
+**Describe it in words, queue folders, save projects, and every export shape**
+
+- **"Or just describe it."** A sentence such as "a 30 second reel of the beach parts with the kids, hindi captions, no music" sets the video type, length, favoured scenes, people-first ranking, caption language and music. Read offline by rules over the 46 scene tags the AI already recognises; no language model, nothing sent anywhere. Favoured scenes get a capped lift in the ranking and show an "asked for" chip.
+- **Queue.** Add several folders on the Start screen and run them one after another with the current settings (reviews are skipped in a queue). Progress per folder, remembered between launches.
+- **Watch a folder.** Turn it on for the chosen folder and Meera notices new clips once they have finished copying, shows a toast and offers a new video.
+- **Projects.** "Save project" on the Done screen writes the exact cuts, transcript edits and settings to a small JSON file; "Open a saved project" re-renders them without re-analysing, so a different look, size limit or a fixed caption is a minute away.
+- **Instagram 4:5.** A new output frame (1080x1350, or 1440x1800 / 2160x2700 at higher tiers), an "Instagram post (4:5)" export variant cut like a Reel with the face-anchored reframe, and a "Reel + Instagram 4:5 post" package.
+- **Keep the file under 16 / 25 / 50 / 100 MB.** For WhatsApp and email: the finished video is re-encoded at the bitrate that fits, dropping to 720p only when the bitrate would starve the picture.
+- **Colour looks.** Warm, Cool, Film, Vivid and Black and white, applied after camera matching.
+- **Chapter title cards** (opt-in): the scene name fades in at the start of each chapter of 8 s or more.
+- **Story arc order** (`orderStyle: 'arc'`): strongest moment first, rising energy through the middle, the runner-up as the closer.
+- **Bilingual captions**: the spoken language with an English line under each caption.
+- **Denoise strength slider** for the neural voice denoiser.
+- **Review screen**: scene filter chips (show only the beach clips), and every skipped clip now says how it scored against the clips that were kept.
+- **First-run tour**: three short cards on the first launch.
+- **Lite installer** (`npm run dist:lite`): English captions and voice activity only, no CLIP, faces, sounds, denoise, shots or multilingual models. Features that need a missing model switch themselves off with a log line.
+- CLI: `--variants instagram`.
+
 ## v0.5.0 — unreleased (work in progress, 2026-09-10)
 
 **Fix the words before they are burned in, pick up where you left off, and a calmer look**

@@ -67,6 +67,7 @@ Options:
   --resolution                Output size like 1920x1080, default 1920x1080
   --variants                  comma list of export variants: youtube (landscape full),
                               shorts (9:16 reel, best moments, max 60s), square (1:1 reel, max 60s),
+                              instagram (4:5 portrait reel, max 60s),
                               teaser (45s highlight), broll (no-speech compilation),
                               or "all". Each renders from one shared analysis pass.
   --output-mode               auto, landscape, portrait, square, or manual
@@ -163,7 +164,7 @@ function withCliValues(config, values) {
   }
 
   if (values.variants !== undefined) {
-    const known = ['youtube', 'shorts', 'square', 'teaser', 'broll'];
+    const known = ['youtube', 'shorts', 'square', 'instagram', 'teaser', 'broll'];
     const requested = String(values.variants)
       .split(',')
       .map((name) => name.trim().toLowerCase())

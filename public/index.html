@@ -41,11 +41,33 @@
                   <div class="actions">
                     <button class="btn primary big desktop-only" type="button" data-picker="input">Choose a folder</button>
                     <button id="start-continue" class="btn big" type="button" data-goto="brief">Continue</button>
+                    <button id="open-project" class="btn big desktop-only" type="button" title="Re-render a saved project with its exact cuts and settings.">Open a saved project</button>
                   </div>
                   <p class="hint" id="start-folder"></p>
                 </div>
               </div>
               <div style="display:grid; gap:18px;">
+                <div id="watch-banner" class="panel watch-banner" hidden>
+                  <div class="panel-body">
+                    <p id="watch-text" class="resume-text"></p>
+                    <div class="actions">
+                      <button id="watch-make" class="btn primary" type="button">Make a new video</button>
+                      <button id="watch-dismiss" class="btn quiet" type="button">Later</button>
+                    </div>
+                  </div>
+                </div>
+                <div id="queue-panel" class="panel desktop-only block">
+                  <div class="panel-head"><h2>Queue</h2><span id="queue-count" class="badge">0 folders</span></div>
+                  <div class="panel-body queue">
+                    <div id="queue-list" class="queue-list"><p class="muted">Add folders to edit one after another, overnight if you like. Each uses the settings on the next screen.</p></div>
+                    <div class="actions">
+                      <button id="queue-add" class="btn" type="button">Add a folder</button>
+                      <button id="queue-run" class="btn primary" type="button" disabled>Run the queue</button>
+                      <button id="queue-clear" class="btn quiet" type="button" hidden>Clear</button>
+                    </div>
+                    <label class="check" title="When new clips land in the chosen folder, Meera tells you and offers a fresh video."><input id="watchFolder" name="watchFolder" type="checkbox"> Watch the folder for new clips</label>
+                  </div>
+                </div>
                 <div id="resume-panel" class="panel resume-panel" hidden>
                   <div class="panel-head"><h2>Unfinished job</h2></div>
                   <div class="panel-body">
@@ -85,6 +107,15 @@
                   <div>
                     <h2>What are you making?</h2>
                     <p class="hint" id="goal-hint"></p>
+                  </div>
+                  <div class="describe">
+                    <label for="brief-text">Or just describe it</label>
+                    <div class="path-row">
+                      <input id="brief-text" type="text" autocomplete="off" placeholder="a 30 second reel of the beach parts with the kids, hindi captions, no music">
+                      <button id="brief-apply" class="btn" type="button">Apply</button>
+                    </div>
+                    <input type="hidden" id="preferTags" name="preferTags" value="">
+                    <p id="brief-summary" class="hint">Length, format, what to favour, captions and music are read from your words and set below. Nothing is sent anywhere.</p>
                   </div>
                   <div id="goal-cards" class="goal-cards" role="radiogroup" aria-label="Video type"></div>
                   <select id="editGoal" name="editGoal" hidden aria-hidden="true">
@@ -166,6 +197,7 @@
                           <option value="minimal">Minimal (small, bottom)</option>
                         </select>
                       </div>
+                      <label class="check" title="Each caption shows the spoken language with an English line under it."><input id="captionsBilingual" name="captionsBilingual" type="checkbox"> Add an English line under each caption</label>
                     </div>
                     <label class="check" title="For vertical or square exports from landscape footage, crop to the subject instead of showing blurred bars."><input id="smartReframe" name="smartReframe" type="checkbox"> Fill vertical frames with the subject</label>
                     <label class="check desktop-only" title="Render a fast, small preview of the cut first, then the full-quality video."><input id="draftPreview" name="draftPreview" type="checkbox"> Quick preview before the full render</label>
@@ -190,6 +222,15 @@
                             <select id="aiBackbone" name="aiBackbone">
                               <option value="clip">Understands good shots and people (recommended)</option>
                               <option value="mobilenet">Faster, recognises objects only</option>
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label for="orderStyle" title="Story arc opens on the strongest moment, builds up, and ends on the runner-up.">Order</label>
+                            <select id="orderStyle" name="orderStyle">
+                              <option value="">As the video type decides</option>
+                              <option value="chronological">Shooting order</option>
+                              <option value="hook">Strongest moment first</option>
+                              <option value="arc">Story arc (build up)</option>
                             </select>
                           </div>
                           <div class="field">
@@ -238,8 +279,20 @@
                           <label class="check" title="Colour-matches clips from different cameras toward one consistent look."><input id="colorGrade" name="colorGrade" type="checkbox"> Colour-match cameras</label>
                           <label class="check" title="Subtle slow push-in on long scenic shots."><input id="smartZoom" name="smartZoom" type="checkbox"> Subtle push-in on static shots</label>
                           <label class="check" title="Detects footage shot upside-down and flips it. Off by default because it can misread blue objects as sky."><input id="orientationFix" name="orientationFix" type="checkbox"> Fix upside-down clips</label>
+                          <label class="check" title="A short title (the scene: Beach, Mountains, Food) fades in at the start of each chapter."><input id="chapterTitleCards" name="chapterTitleCards" type="checkbox"> Chapter title cards</label>
                         </div>
                         <div class="grid-3">
+                          <div class="field">
+                            <label for="colorLook" title="A gentle grade applied to every clip after camera matching.">Colour look</label>
+                            <select id="colorLook" name="colorLook">
+                              <option value="none">As shot</option>
+                              <option value="warm">Warm</option>
+                              <option value="cool">Cool</option>
+                              <option value="film">Film</option>
+                              <option value="vivid">Vivid</option>
+                              <option value="mono">Black and white</option>
+                            </select>
+                          </div>
                           <div class="field">
                             <label for="recapSeconds">Recap length (seconds)</label>
                             <input id="recapSeconds" name="recapSeconds" type="number" min="5" max="60" step="1" value="25">
@@ -327,6 +380,13 @@
                           <label class="check" title="Cuts low-frequency wind roar common on action-cam and drone audio."><input id="windReduction" name="windReduction" type="checkbox"> Reduce wind noise</label>
                           <label class="check" title="Neural noise removal tuned for voices. Off by default because it also strips music and ambience."><input id="speechDenoise" name="speechDenoise" type="checkbox"> Neural voice denoise (removes background sound)</label>
                           <label class="check" title="Smooths camera shake on handheld clips (two passes per shaky clip, so those clips render about twice as slowly). Steady clips are left alone."><input id="stabilize" name="stabilize" type="checkbox"> Stabilise shaky clips (slower)</label>
+                          <div class="check-detail" id="denoiseDetail" hidden>
+                            <div class="field">
+                              <label for="speechDenoiseStrength">Denoise strength <span id="denoise-strength-value" class="mono">70%</span></label>
+                              <input id="speechDenoiseStrength" name="speechDenoiseStrength" type="range" min="0.2" max="1" step="0.05" value="0.7">
+                            </div>
+                            <span class="hint">Lower keeps more ambience and music; higher removes more noise.</span>
+                          </div>
                           <label class="check" title="When you supply a music file for a Reel, cuts are nudged onto the beat."><input id="beatSync" name="beatSync" type="checkbox" checked> Cut Reels to the beat of my music</label>
                           <label class="check" title="Paints captions permanently into the picture. Useful for feeds that autoplay muted."><input id="captionsBurnIn" name="captionsBurnIn" type="checkbox"> Burn captions into the picture</label>
                           <label class="check" title="Puts a switchable subtitle track inside the video file."><input id="captionsEmbed" name="captionsEmbed" type="checkbox" checked> Embed a subtitle track</label>
@@ -345,6 +405,7 @@
                               <option value="social_pack">Social promo pack</option>
                               <option value="teaser_only">Teaser only</option>
                               <option value="reel">Reel only (9:16 vertical)</option>
+                              <option value="instagram">Reel + Instagram 4:5 post</option>
                             </select>
                           </div>
                           <div class="field">
@@ -354,6 +415,7 @@
                               <option value="landscape">Landscape</option>
                               <option value="portrait">Portrait</option>
                               <option value="square">Square</option>
+                              <option value="tall">Portrait 4:5 (Instagram feed)</option>
                               <option value="manual">Manual size</option>
                             </select>
                           </div>
@@ -365,11 +427,22 @@
                               <option value="smart">Centre crop</option>
                             </select>
                           </div>
+                          <div class="field">
+                            <label for="maxFileMB" title="The finished file is re-encoded to fit under this size when it comes out larger.">Keep the file under</label>
+                            <select id="maxFileMB" name="maxFileMB">
+                              <option value="0">No limit (best quality)</option>
+                              <option value="16">16 MB (WhatsApp)</option>
+                              <option value="25">25 MB (email)</option>
+                              <option value="50">50 MB</option>
+                              <option value="100">100 MB</option>
+                            </select>
+                          </div>
                         </div>
                         <div class="checks">
                           <label class="check"><input id="variantYoutube" name="variantYoutube" type="checkbox" checked> Full video (16:9)</label>
                           <label class="check"><input id="variantShorts" name="variantShorts" type="checkbox"> Reel (9:16)</label>
                           <label class="check"><input id="variantSquare" name="variantSquare" type="checkbox"> Square (1:1)</label>
+                          <label class="check" title="1080x1350 portrait for the Instagram feed, cut like a Reel."><input id="variantInstagram" name="variantInstagram" type="checkbox"> Instagram post (4:5)</label>
                           <label class="check"><input id="variantTeaser" name="variantTeaser" type="checkbox"> Teaser</label>
                           <label class="check"><input id="variantBroll" name="variantBroll" type="checkbox"> B-roll compilation</label>
                         </div>
@@ -393,6 +466,7 @@
                               <option value="1080x1920">1080x1920</option>
                               <option value="1280x720">1280x720</option>
                               <option value="1080x1080">1080x1080</option>
+                              <option value="1080x1350">1080x1350 (4:5)</option>
                             </select>
                           </div>
                           <div class="field">
@@ -501,6 +575,7 @@
                   <button id="timeline-edit-continue" class="btn primary" type="button">Render the video</button>
                 </div>
               </div>
+              <div id="te-filters" class="te-filters" hidden></div>
               <div id="te-clip-grid" class="clip-grid"></div>
             </div>
           </section>
@@ -516,6 +591,7 @@
                     <button id="open-video" class="btn primary" type="button">Open video</button>
                     <button id="show-folder" class="btn" type="button">Show folder</button>
                     <button id="make-reel" class="btn" type="button">Make a Reel from this footage</button>
+                    <button id="save-project" class="btn desktop-only" type="button" title="Save these exact cuts and settings to re-render later.">Save project</button>
                     <button class="btn quiet" type="button" data-goto="brief">Change settings</button>
                     <button class="btn quiet" type="button" data-goto="start">Start another</button>
                   </div>
@@ -612,6 +688,17 @@
       </div>
     </div>
 
+    <div id="tour" class="tour" hidden>
+      <div class="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+        <span class="eyebrow" id="tour-step">1 of 3</span>
+        <h3 id="tour-title">Drop a folder, get a video</h3>
+        <p id="tour-body">Point Meera at the folder your camera or phone dumped its clips into. Every clip is scored on this PC and the best moments are picked. Nothing is uploaded.</p>
+        <div class="tour-actions">
+          <button id="tour-skip" class="btn quiet" type="button">Skip</button>
+          <button id="tour-next" class="btn primary" type="button">Next</button>
+        </div>
+      </div>
+    </div>
     <div id="drop-overlay" class="drop-overlay" hidden>Drop a folder of clips</div>
 
     <script type="module" src="app.js"></script>

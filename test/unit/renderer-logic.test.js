@@ -12,8 +12,7 @@ import {
   outputsOf,
   defaultOutputFor,
   suggestCaptionCopy,
-  formatClock
-} from '../../public/logic.js';
+  formatClock, parseBrief, VARIANT_PACKS } from '../../public/logic.js';
 
 describe('presets', () => {
   it('every goal sets a length, an output package and a music mode', () => {
@@ -155,5 +154,54 @@ describe('buildJobConfig caption look and stabilisation', () => {
     const plain = buildJobConfig({ input: 'C:/footage', output: 'C:/out/v.mp4', editGoal: 'highlights', targetLength: 'auto' }, { desktop: true });
     expect(plain.captionStyle).toBe('classic');
     expect(plain.stabilize).toBe(false);
+  });
+});
+
+describe('parseBrief (describe your video)', () => {
+  it('reads length, format, scenes, people, captions and music from plain words', () => {
+    const parsed = parseBrief('a 30 second reel of the beach parts with the kids, hindi captions, no music');
+    expect(parsed.values.editGoal).toBe('reel');
+    expect(parsed.values.shortsSeconds).toBe(30);
+    expect(parsed.preferTags).toEqual(expect.arrayContaining(['beach', 'kids']));
+    expect(parsed.values.preferTags).toContain('beach');
+    expect(parsed.values.peoplePriority).toBe(true);
+    expect(parsed.values.captions).toBe(true);
+    expect(parsed.values.captionsLanguage).toBe('hi');
+    expect(parsed.values.musicMode).toBe('off');
+    expect(parsed.summary).toMatch(/Reel/);
+    expect(parsed.summary).toMatch(/30 seconds/);
+  });
+
+  it('maps long-form briefs to the nearest length option and video type', () => {
+    const travel = parseBrief('a 3 minute travel vlog of the trip, mountains and sunsets, with music throughout, translate the captions to english');
+    expect(travel.values.editGoal).toBe('travel');
+    expect(travel.values.targetLength).toBe('180');
+    expect(travel.preferTags).toEqual(expect.arrayContaining(['mountains', 'sunset']));
+    expect(travel.values.musicMode).toBe('full');
+    expect(travel.values.captionsTranslate).toBe(true);
+    const whole = parseBrief('everything from the wedding, whatsapp size, black and white');
+    expect(whole.values.editGoal).toBe('fulltrip');
+    expect(whole.values.maxFileMB).toBe('16');
+    expect(whole.values.colorLook).toBe('mono');
+    expect(whole.preferTags).toContain('wedding');
+  });
+
+  it('returns guidance for an empty or unhelpful brief', () => {
+    expect(parseBrief('').summary).toBe('');
+    expect(parseBrief('something nice please').summary).toMatch(/Tell me the length/);
+    expect(parseBrief('something nice please').values).toEqual({});
+  });
+
+  it('carries the Instagram 4:5 variant through packs and config', () => {
+    expect(VARIANT_PACKS.social_pack.instagram).toBe(true);
+    expect(VARIANT_PACKS.full.instagram).toBe(false);
+    const config = buildJobConfig({ input: 'C:/footage', output: 'C:/out/v.mp4', editGoal: 'highlights', targetLength: 'auto', variantInstagram: true, colorLook: 'film', maxFileMB: '25', chapterTitleCards: true, captionsBilingual: true, preferTags: 'beach, kids', orderStyle: 'arc' }, { desktop: true });
+    expect(config.variants.instagram).toBe(true);
+    expect(config.colorLook).toBe('film');
+    expect(config.maxFileMB).toBe(25);
+    expect(config.chapterTitleCards).toBe(true);
+    expect(config.captionsBilingual).toBe(true);
+    expect(config.preferTags).toEqual(['beach', 'kids']);
+    expect(config.orderStyle).toBe('arc');
   });
 });

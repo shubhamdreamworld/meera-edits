@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { checkTools, resolveFfmpegPath, runProcess } from '../src/ffmpeg.js';
 import { runConfiguredEdit } from '../src/editor.js';
 import { getActiveRunLog } from '../src/runlog.js';
-import { uniqueId } from '../src/utils.js';
+import { uniqueId, isVideoFile } from '../src/utils.js';
 
 // A crash in the main process would otherwise kill the app silently. Record it
 // in the run log next to the user's footage so there is always evidence.
@@ -241,6 +241,91 @@ function createWindow() {
       desktop: '1'
     }
   });
+}
+
+// ── Watch folder ───────────────────────────────────────────────────────────
+// Tell the Start screen when new clips land in the chosen folder. A file is
+// counted once it has stopped growing for a while (cameras and phones copy in
+// the background), so the banner never fires for a half-written file.
+let folderWatch = null;
+
+function listVideoFiles(folder) {
+  const out = new Set();
+  const walk = (dir, depth) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (depth < 4 && !entry.name.startsWith('.')) walk(full, depth + 1);
+      } else if (isVideoFile(full)) {
+        out.add(full.toLowerCase());
+      }
+    }
+  };
+  walk(folder, 0);
+  return out;
+}
+
+function stopFolderWatch() {
+  if (folderWatch?.watcher) {
+    try { folderWatch.watcher.close(); } catch { /* already closed */ }
+  }
+  if (folderWatch?.timer) clearTimeout(folderWatch.timer);
+  folderWatch = null;
+}
+
+function startFolderWatch(folder) {
+  stopFolderWatch();
+  const resolved = path.resolve(String(folder || ''));
+  if (!resolved || !fs.existsSync(resolved)) return { ok: false, error: 'Folder not found.' };
+  const known = listVideoFiles(resolved);
+  const state = { folder: resolved, known, pending: new Map(), timer: null, watcher: null };
+  const settle = () => {
+    state.timer = null;
+    const fresh = [];
+    for (const [file, seenSize] of state.pending) {
+      let size = -1;
+      try { size = fs.statSync(file).size; } catch { size = -1; }
+      if (size < 0) { state.pending.delete(file); continue; }
+      if (size !== seenSize) { state.pending.set(file, size); continue; } // still copying
+      state.pending.delete(file);
+      if (!state.known.has(file)) {
+        state.known.add(file);
+        fresh.push(file);
+      }
+    }
+    if (state.pending.size) state.timer = setTimeout(settle, 8000);
+    if (!fresh.length) return;
+    state.newCount = (state.newCount || 0) + fresh.length;
+    notify('New clips found', `${state.newCount} new clip${state.newCount === 1 ? '' : 's'} in ${path.basename(resolved)}. Make a new video?`, focusMainWindow);
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed()) continue;
+      win.webContents.executeJavaScript(
+        `if (window.__meera && typeof window.__meera.watch === 'function') window.__meera.watch(${JSON.stringify({ folder: resolved, count: state.newCount })});`
+      ).catch(() => {});
+    }
+  };
+  try {
+    state.watcher = fs.watch(resolved, { recursive: true }, (_event, name) => {
+      if (!name) return;
+      const full = path.join(resolved, String(name)).toLowerCase();
+      if (!isVideoFile(full) || state.known.has(full)) return;
+      let size = -1;
+      try { size = fs.statSync(full).size; } catch { return; }
+      state.pending.set(full, size);
+      if (state.timer) clearTimeout(state.timer);
+      state.timer = setTimeout(settle, 8000);
+    });
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+  folderWatch = state;
+  return { ok: true, folder: resolved, existing: known.size };
 }
 
 function notifyRenderer(jobId) {
@@ -625,6 +710,60 @@ ipcMain.handle('cancel-job', async (_event, id) => {
 });
 
 ipcMain.handle('get-settings', async () => readSettings());
+
+// Projects: the exact cuts and settings of a finished video, so it can be
+// re-rendered later (a different look, a size limit, a fixed caption) without
+// re-analysing the footage. Plain JSON next to the video by default.
+ipcMain.handle('save-project', async (_event, payload = {}) => {
+  const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+  const output = String(payload.output || '');
+  const defaultPath = output ? output.replace(/\.mp4$/i, '') + '.meera.json' : path.join(app.getPath('videos'), 'meera-project.meera.json');
+  const picked = await dialog.showSaveDialog(win, {
+    title: 'Save project',
+    defaultPath,
+    filters: [{ name: 'Meera Edits project', extensions: ['json'] }]
+  });
+  if (picked.canceled || !picked.filePath) return { ok: false, canceled: true };
+  const timeline = Array.isArray(payload.timeline) ? payload.timeline
+    .map((clip) => ({
+      filePath: String(clip?.filePath || ''),
+      start: Number(clip?.start) || 0,
+      duration: Number(clip?.duration) || 0,
+      captions: Array.isArray(clip?.captions) ? sanitizeCaptions(clip.captions) : undefined,
+      score: Number.isFinite(Number(clip?.score)) ? Number(clip.score) : undefined
+    }))
+    .filter((clip) => clip.filePath && clip.duration > 0) : [];
+  const { timelineOverride, ...config } = payload.config && typeof payload.config === 'object' ? payload.config : {};
+  const project = { app: 'Meera Edits', version: 1, savedAt: new Date().toISOString(), config, timeline };
+  try {
+    fs.writeFileSync(picked.filePath, JSON.stringify(project, null, 2), 'utf8');
+    return { ok: true, path: picked.filePath, clips: timeline.length };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
+
+ipcMain.handle('open-project', async () => {
+  const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+  const picked = await dialog.showOpenDialog(win, {
+    title: 'Open project',
+    properties: ['openFile'],
+    filters: [{ name: 'Meera Edits project', extensions: ['json'] }]
+  });
+  if (picked.canceled || !picked.filePaths?.length) return { ok: false, canceled: true };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(picked.filePaths[0], 'utf8'));
+    if (!parsed || parsed.app !== 'Meera Edits' || !Array.isArray(parsed.timeline) || !parsed.config) {
+      return { ok: false, error: 'This file is not a Meera Edits project.' };
+    }
+    return { ok: true, path: picked.filePaths[0], config: parsed.config, timeline: parsed.timeline, savedAt: parsed.savedAt || null };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  }
+});
+
+ipcMain.handle('watch-folder', async (_event, folder) => startFolderWatch(folder));
+ipcMain.handle('unwatch-folder', async () => { stopFolderWatch(); return { ok: true }; });
 
 ipcMain.handle('get-last-job', async () => {
   const entry = lastUnfinishedJob();

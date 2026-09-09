@@ -9,9 +9,9 @@ import {
   selectSegmentsFromCandidates,
   hasSpeechHint
 } from '../../src/analyzer.js';
-import { normalizeConfig, resolveRunMode, removeDuplicateTimelineFootage, buildChapters } from '../../src/editor.js';
-import { contentDurationFromProbe } from '../../src/render.js';
-import { filterLikelyHallucinations, collapseRepeatedWords, chooseCaptionModel, normalizeCaptionLanguage, languageFromLogits, loudestWindow, resolveHindustani, captionsFromClips, subtitleStyle, normalizeCaptionStyle } from '../../src/captions.js';
+import { normalizeConfig, resolveRunMode, removeDuplicateTimelineFootage, buildChapters, orderByStoryArc, timelineFromOverride } from '../../src/editor.js';
+import { contentDurationFromProbe, timelineOffsets, chaptersFromSegments, sizeTargetPlan, colorLookFilter } from '../../src/render.js';
+import { filterLikelyHallucinations, collapseRepeatedWords, chooseCaptionModel, normalizeCaptionLanguage, languageFromLogits, loudestWindow, resolveHindustani, captionsFromClips, subtitleStyle, normalizeCaptionStyle, mergeBilingual, buildSrt } from '../../src/captions.js';
 
 function candidate(overrides = {}) {
   return {
@@ -488,5 +488,109 @@ describe('render config additions', () => {
     const defaults = normalizeConfig({ input: 'C:/footage', output: 'C:/out/v.mp4' });
     expect(defaults.captionStyle).toBe('classic');
     expect(defaults.stabilize).toBe(false);
+  });
+});
+
+describe('story arc ordering', () => {
+  const clip = (id, score, motion, audio) => ({ id, score, audioScore: audio, metrics: { visual: { motionScore: motion } }, duration: 4 });
+  it('opens on the strongest clip, closes on the runner-up, and builds energy in between', () => {
+    const timeline = [clip('a', 0.6, 0.9, 0.9), clip('b', 0.95, 0.2, 0.2), clip('c', 0.7, 0.3, 0.2), clip('d', 0.9, 0.5, 0.5), clip('e', 0.5, 0.6, 0.6)];
+    const ordered = orderByStoryArc(timeline);
+    expect(ordered.map((segment) => segment.id)).toEqual(['b', 'c', 'e', 'a', 'd']);
+    expect(ordered[0].isHook).toBe(true);
+    expect(ordered[ordered.length - 1].isCloser).toBe(true);
+  });
+  it('keeps recap clips in front and leaves tiny timelines alone', () => {
+    const recap = { id: 'r', isRecap: true, score: 0.1, duration: 2 };
+    const ordered = orderByStoryArc([clip('a', 0.5, 0.5, 0.5), recap, clip('b', 0.9, 0.1, 0.1), clip('c', 0.7, 0.9, 0.9)]);
+    expect(ordered[0].id).toBe('r');
+    expect(orderByStoryArc([clip('a', 0.5, 0.5, 0.5), clip('b', 0.9, 0.1, 0.1)]).map((segment) => segment.id)).toEqual(['a', 'b']);
+  });
+});
+
+describe('saved project timelines', () => {
+  const videos = [
+    { filePath: 'C:/footage/A.MP4', name: 'A.MP4', duration: 60, hasAudio: true, orientation: 'landscape', createdAt: 1 },
+    { filePath: 'C:/footage/B.MP4', name: 'B.MP4', duration: 20, hasAudio: false, orientation: 'portrait', createdAt: 2 }
+  ];
+  it('restores cuts by path or file name, clamps to the source, and skips missing files', () => {
+    const logs = [];
+    const config = normalizeConfig({ input: 'C:/footage', output: 'C:/out/v.mp4', timelineOverride: [
+      { filePath: 'C:\\footage\\A.MP4', start: 10, duration: 5, captions: [{ start: 11, end: 12, text: 'hi' }] },
+      { filePath: 'D:/elsewhere/B.MP4', start: 18, duration: 8 },
+      { filePath: 'C:/footage/gone.mp4', start: 0, duration: 3 },
+      { filePath: 'C:/footage/A.MP4', start: 0, duration: 0.1 }
+    ] });
+    const timeline = timelineFromOverride(config, videos, (line) => logs.push(line));
+    expect(timeline).toHaveLength(2);
+    expect(timeline[0]).toMatchObject({ filePath: 'C:/footage/A.MP4', start: 10, duration: 5, hasAudio: true, fromProject: true });
+    expect(timeline[0].captions[0].text).toBe('hi');
+    expect(timeline[1]).toMatchObject({ filePath: 'C:/footage/B.MP4', start: 18, hasAudio: false });
+    expect(timeline[1].duration).toBeCloseTo(2, 5);
+    expect(logs[0]).toMatch(/2 clips restored, 1 skipped/);
+  });
+  it('is null without an override', () => {
+    expect(timelineFromOverride(normalizeConfig({ input: 'C:/footage', output: 'C:/out/v.mp4' }), videos)).toBeNull();
+  });
+});
+
+describe('bilingual captions', () => {
+  it('adds the overlapping English line under the original and keeps two-line SRT blocks', () => {
+    const merged = mergeBilingual(
+      [{ start: 0, end: 2, text: 'नमस्ते दोस्तों' }, { start: 2, end: 4, text: 'चलो चलते हैं' }],
+      [{ start: 0.2, end: 1.9, text: 'Hello friends' }, { start: 5, end: 6, text: 'Unrelated' }]
+    );
+    expect(merged[0].text).toBe('नमस्ते दोस्तों\nHello friends');
+    expect(merged[1].text).toBe('चलो चलते हैं');
+    const srt = buildSrt(merged, { captionMaxChars: 42 });
+    expect(srt).toContain('नमस्ते दोस्तों\nHello friends\n');
+  });
+});
+
+describe('finishing helpers', () => {
+  it('computes clip offsets with transition overlaps', () => {
+    expect(timelineOffsets([4, 4, 4], { transitionEnabled: false }, 0.5)).toEqual([0, 4, 8]);
+    const withFades = timelineOffsets([4, 4, 4], { transitionEnabled: true }, 0.5);
+    expect(withFades[0]).toBe(0);
+    expect(withFades[1]).toBeCloseTo(3.5, 5);
+    expect(withFades[2]).toBeCloseTo(7, 5);
+  });
+  it('builds chapters from consecutive clips sharing a strong scene tag', () => {
+    const tag = (id, score) => ({ id, score });
+    const segments = [
+      { duration: 5, tags: [tag('beach', 0.4)] },
+      { duration: 5, tags: [tag('beach', 0.3), tag('food', 0.1)] },
+      { duration: 3, tags: [tag('food', 0.5)] },
+      { duration: 9, tags: [tag('mountains', 0.6)] },
+      { duration: 4, tags: [] }
+    ];
+    const chapters = chaptersFromSegments(segments, [0, 5, 10, 13, 22]);
+    expect(chapters.map((chapter) => chapter.title)).toEqual(['Beach', 'Mountains']);
+    expect(chapters[0]).toMatchObject({ start: 0, end: 10 });
+  });
+  it('plans a bitrate that fits a share limit and downscales when starved', () => {
+    const plan = sizeTargetPlan(16, 60, { width: 1920, height: 1080 });
+    expect(plan.videoKbps).toBeGreaterThan(1500);
+    expect(plan.videoKbps).toBeLessThan(2200);
+    expect(plan.scale).toBeNull();
+    const tight = sizeTargetPlan(16, 300, { width: 1920, height: 1080 });
+    expect(tight.scale).toBe('scale=-2:720');
+    expect(sizeTargetPlan(16, 300, { width: 1080, height: 1920 }).scale).toBe('scale=720:-2');
+  });
+  it('maps colour looks to filters and ignores unknown names', () => {
+    expect(colorLookFilter({ colorLook: 'warm' })).toContain('colorbalance');
+    expect(colorLookFilter({ colorLook: 'mono' })).toContain('hue=s=0');
+    expect(colorLookFilter({ colorLook: 'sepia' })).toBe('');
+    expect(colorLookFilter({})).toBe('');
+  });
+  it('normalises the new render options', () => {
+    const config = normalizeConfig({ input: 'C:/footage', output: 'C:/out/v.mp4', colorLook: 'Film', maxFileMB: '16', chapterTitleCards: 'true', captionsBilingual: true, preferTags: 'Beach, food', outputMode: 'tall', orderStyle: 'arc' });
+    expect(config.colorLook).toBe('film');
+    expect(config.maxFileMB).toBe(16);
+    expect(config.chapterTitleCards).toBe(true);
+    expect(config.captionsBilingual).toBe(true);
+    expect(config.preferTags).toEqual(['beach', 'food']);
+    expect(config.outputMode).toBe('tall');
+    expect(config.orderStyle).toBe('arc');
   });
 });

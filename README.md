@@ -95,6 +95,8 @@ The installer will be created in `dist\`.
 
 ## Installer Notes
 
+Two installers can be built: the full one (`npm run dist`) bundles every optional model; the Lite one (`npm run dist:lite`, config in `electron-builder.lite.json`) ships only the English caption model and voice activity, so CLIP appeal scoring, faces, sound events, denoise, scene changes and multilingual captions switch themselves off with a log line. Lite is for older laptops and small downloads.
+
 - Product name: `Meera Edits`
 - Manufacturer metadata: `Shubham (Founder)`
 - Free and open source (MIT). No installation key or activation is required.
@@ -146,6 +148,16 @@ With a config file:
 ```powershell
 npm.cmd run edit -- --config examples\job.json
 ```
+
+## Describe Your Video (0.6)
+
+On the Brief screen, type what you want in plain words and press Apply: "a 30 second reel of the beach parts with the kids, hindi captions, no music". The words set the video type (Reel, travel, family, event, full journey, quick draft), the length, the scenes to favour (any of the 46 scene tags: beach, mountains, food, kids, dog, sunset, temple, ...), people-first ranking, caption language, translation, music, colour look, stabilisation, a WhatsApp size limit and chapter cards. It is a rule-based reading done on your PC; the summary line under the box shows what was understood. Favoured scenes (`preferTags` in config) get a capped lift in the ranking so a blurry beach shot still loses to a great one.
+
+## Queue, Watch, Projects (0.6)
+
+- **Queue** (Start screen): add folders and run them one after another with the current settings. Reviews are skipped inside a queue so it can run overnight.
+- **Watch the folder**: Meera watches the chosen folder for new clips (counted once they have stopped growing), shows a toast and offers a new video.
+- **Projects**: "Save project" on the Done screen writes the exact cuts, transcript edits and settings to a `.meera.json` file; "Open a saved project" re-renders them without re-analysing (`timelineOverride` in config). Missing source files are reported and skipped.
 
 ## Export Variants
 
@@ -209,6 +221,12 @@ Outputs are named from the base `--output` path, e.g. `trip.youtube.mp4`, `trip.
   - Two guards keep Whisper honest: the voice-activity model skips captioning a cut with no speech at all, and stuck-word loops ("वो वो वो वो...") are collapsed or dropped.
   - **Look** (`captionStyle`: `classic` default, `social`, `minimal`): bottom outlined text, big centred boxed text for feeds that autoplay muted, or small unobtrusive text.
   - **Review the words first** (desktop, with "Review clips before rendering" on): every kept clip is transcribed before the review screen opens. Open a clip to see its lines and fix any word; the render uses your text and never re-transcribes.
+- `colorLook` (`none` default, `warm`, `cool`, `film`, `vivid`, `mono`): a gentle grade applied after camera matching.
+- `maxFileMB` (default 0 = no limit): re-encode the finished video to fit under a size (16 for WhatsApp, 25 for email). Downscales to 720p only when the bitrate would otherwise starve.
+- `chapterTitleCards` (default false): the scene name fades in at the start of each chapter of 8 s or more.
+- `orderStyle`: `chronological`, `hook` (strongest first) or `arc` (strongest first, rising energy, runner-up last).
+- `captionsBilingual` (default false): the spoken language with an English line under each caption.
+- Output frames: `landscape`, `portrait` (9:16), `square`, `tall` (4:5 Instagram feed) or `manual`; variants add `instagram` (4:5, cut like a Reel).
 - `stabilize` (default false): smooth camera shake with ffmpeg's vidstab (two passes per clip). Only clips that are not already steady are treated, and those render roughly twice as slowly. In the app: Advanced settings, "Stabilise shaky clips".
 - `smartReframe` (config/desktop/`--smart-reframe`, default off): when exporting **portrait or square** from landscape footage, crops to the most important area and fills the frame instead of shrinking the whole shot into blurred letterbox bars. Following the saliency-fallback approach auto-reframe tools use when there are no faces to track, each clip's columns are scored by visual energy (edge/detail + motion) and the target-shaped crop window is placed over the busiest region, with a gentle center bias. One stable window per clip (no per-frame panning, so it never jitters); fully offline. Only affects clips wider than the target — a portrait source going to portrait is left untouched.
   - **Person-aware anchoring** (automatic when the CLIP backbone is bundled; `reframeFaceAware`, default on): before falling back to saliency, it slides the crop window across the frame and asks CLIP which window actually contains people (softmax over "a photo of people" vs "a landscape with no people"), then anchors the crop there so faces are never cropped out. This is the "detect subjects, else saliency" pipeline professional auto-reframe tools use. Validated: a person on the right of a landscape frame is placed dead-centre in the portrait crop; a clip with no people falls back to the saliency window

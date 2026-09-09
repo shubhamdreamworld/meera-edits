@@ -48,11 +48,12 @@ export const GOALS = {
 };
 
 export const VARIANT_PACKS = {
-  full: { youtube: true, shorts: false, square: false, teaser: false, broll: false },
-  full_plus_shorts: { youtube: true, shorts: true, square: true, teaser: false, broll: false },
-  social_pack: { youtube: true, shorts: true, square: true, teaser: true, broll: true },
-  teaser_only: { youtube: false, shorts: false, square: false, teaser: true, broll: false },
-  reel: { youtube: false, shorts: true, square: false, teaser: false, broll: false }
+  full: { youtube: true, shorts: false, square: false, instagram: false, teaser: false, broll: false },
+  full_plus_shorts: { youtube: true, shorts: true, square: true, instagram: false, teaser: false, broll: false },
+  social_pack: { youtube: true, shorts: true, square: true, instagram: true, teaser: true, broll: true },
+  teaser_only: { youtube: false, shorts: false, square: false, instagram: false, teaser: true, broll: false },
+  reel: { youtube: false, shorts: true, square: false, instagram: false, teaser: false, broll: false },
+  instagram: { youtube: false, shorts: true, square: false, instagram: true, teaser: false, broll: false }
 };
 
 // Keys a preset is allowed to write. Anything else the user set stays put.
@@ -68,6 +69,7 @@ export function applyGoal(values, goal) {
   next.variantYoutube = pack.youtube;
   next.variantShorts = pack.shorts;
   next.variantSquare = pack.square;
+  next.variantInstagram = pack.instagram;
   next.variantTeaser = pack.teaser;
   next.variantBroll = pack.broll;
   return next;
@@ -81,6 +83,7 @@ export function applyVariantPack(values, preset) {
     variantYoutube: pack.youtube,
     variantShorts: pack.shorts,
     variantSquare: pack.square,
+    variantInstagram: pack.instagram,
     variantTeaser: pack.teaser,
     variantBroll: pack.broll
   };
@@ -162,7 +165,13 @@ export function buildJobConfig(values, { desktop = false } = {}) {
     captionsLanguage: values.captionsLanguage || 'auto',
     captionsTranslate: on(values.captionsTranslate),
     captionStyle: values.captionStyle || 'classic',
+    captionsBilingual: on(values.captionsBilingual),
     stabilize: on(values.stabilize),
+    colorLook: values.colorLook || 'none',
+    maxFileMB: num(values.maxFileMB, 0),
+    chapterTitleCards: on(values.chapterTitleCards),
+    ...(values.orderStyle ? { orderStyle: values.orderStyle } : {}),
+    preferTags: String(values.preferTags || '').split(/[,\s]+/).map((tag) => tag.trim().toLowerCase()).filter(Boolean),
     aiBackbone: values.aiBackbone || 'clip',
     diversityMode: on(values.diversityMode) ? 'on' : 'off',
     voiceEnhance: on(values.voiceEnhance),
@@ -178,6 +187,7 @@ export function buildJobConfig(values, { desktop = false } = {}) {
       youtube: on(values.variantYoutube),
       shorts: on(values.variantShorts),
       square: on(values.variantSquare),
+      instagram: on(values.variantInstagram),
       teaser: on(values.variantTeaser),
       broll: on(values.variantBroll)
     },
@@ -349,4 +359,164 @@ export function suggestCaptionCopy(result, { goal = 'highlights' } = {}) {
 function capitalize(text) {
   const value = String(text || '');
   return value ? value[0].toUpperCase() + value.slice(1) : value;
+}
+
+// ── "Describe your video" ──────────────────────────────────────────────────
+// A small offline reading of a plain-language brief such as "a 30 second reel
+// of the beach parts with the kids, hindi captions, no music". Deterministic:
+// keywords map to settings and to the scene tags the AI already recognises,
+// so no language model is needed and nothing leaves the PC.
+export const SCENE_TAGS = ['beach', 'ocean', 'lake', 'river', 'waterfall', 'mountains', 'forest', 'desert', 'snow', 'countryside', 'city', 'skyline', 'village', 'road', 'market', 'temple', 'monument', 'garden', 'indoors', 'restaurant', 'hotel', 'airport', 'train', 'sunset', 'night', 'aerial', 'boat', 'swimming', 'hiking', 'sports', 'cycling', 'food', 'party', 'wedding', 'birthday', 'kids', 'dog', 'cat', 'wildlife', 'concert', 'campfire', 'selfie', 'group', 'shopping', 'driving', 'screen'];
+
+const TAG_WORDS = {
+  beach: ['beach', 'beaches', 'sand', 'seaside', 'shore'],
+  ocean: ['ocean', 'sea', 'waves', 'surf'],
+  lake: ['lake', 'lakes'],
+  river: ['river', 'stream'],
+  waterfall: ['waterfall', 'falls'],
+  mountains: ['mountain', 'mountains', 'hills', 'peak', 'peaks', 'himalaya', 'himalayas'],
+  forest: ['forest', 'jungle', 'woods', 'trees'],
+  desert: ['desert', 'dunes'],
+  snow: ['snow', 'snowy', 'ski', 'skiing'],
+  countryside: ['countryside', 'fields', 'farm', 'farms', 'rural'],
+  city: ['city', 'downtown', 'streets', 'urban'],
+  skyline: ['skyline', 'skyscrapers'],
+  village: ['village', 'villages'],
+  road: ['road', 'roads', 'highway', 'roadtrip', 'road trip'],
+  market: ['market', 'bazaar', 'bazar'],
+  temple: ['temple', 'temples', 'mandir', 'church', 'mosque', 'gurudwara', 'shrine'],
+  monument: ['monument', 'fort', 'palace', 'ruins', 'taj'],
+  garden: ['garden', 'park', 'flowers'],
+  indoors: ['indoors', 'inside', 'home', 'house', 'room'],
+  restaurant: ['restaurant', 'cafe', 'dhaba'],
+  hotel: ['hotel', 'resort'],
+  airport: ['airport', 'flight', 'plane'],
+  train: ['train', 'railway', 'metro'],
+  sunset: ['sunset', 'sunrise', 'golden hour', 'dusk', 'dawn'],
+  night: ['night', 'nights', 'evening', 'lights'],
+  aerial: ['aerial', 'drone', 'from above', 'bird'],
+  boat: ['boat', 'boats', 'ferry', 'cruise', 'ship'],
+  swimming: ['swimming', 'swim', 'pool'],
+  hiking: ['hiking', 'hike', 'trek', 'trekking', 'trail'],
+  sports: ['sports', 'match', 'game', 'cricket', 'football'],
+  cycling: ['cycling', 'bike', 'bicycle'],
+  food: ['food', 'eating', 'dinner', 'lunch', 'breakfast', 'meal', 'meals', 'cooking', 'snacks'],
+  party: ['party', 'celebration', 'dancing', 'dance'],
+  wedding: ['wedding', 'shaadi', 'marriage', 'bride', 'groom'],
+  birthday: ['birthday', 'cake'],
+  kids: ['kids', 'kid', 'children', 'child', 'baby', 'toddler', 'son', 'daughter'],
+  dog: ['dog', 'dogs', 'puppy'],
+  cat: ['cat', 'cats', 'kitten'],
+  wildlife: ['wildlife', 'animals', 'safari', 'birds', 'elephant', 'tiger'],
+  concert: ['concert', 'show', 'stage', 'live music'],
+  campfire: ['campfire', 'bonfire', 'camping'],
+  selfie: ['selfie', 'selfies'],
+  group: ['group', 'friends', 'everyone', 'family'],
+  shopping: ['shopping', 'mall', 'shops'],
+  driving: ['driving', 'drive', 'car', 'cars', 'bike ride'],
+  screen: ['screen']
+};
+
+function wordIn(text, phrase) {
+  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Plurals count: "sunsets", "beaches", "temples".
+  return new RegExp(`(^|[^a-z])${escaped}(s|es)?([^a-z]|$)`, 'i').test(text);
+}
+
+export function parseBrief(input) {
+  const text = String(input || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const values = {};
+  const preferTags = [];
+  const notes = [];
+  if (!text) return { values, preferTags, notes, summary: '' };
+
+  // Length.
+  let seconds = null;
+  const secondsMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:-|\s)?\s*(sec|secs|second|seconds|s)\b/);
+  const minutesMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:-|\s)?\s*(min|mins|minute|minutes)\b/);
+  if (secondsMatch) seconds = Number(secondsMatch[1]);
+  else if (minutesMatch) seconds = Number(minutesMatch[1]) * 60;
+  else if (/half a minute/.test(text)) seconds = 30;
+  else if (/(one|a) minute\b/.test(text)) seconds = 60;
+  else if (/under a minute|less than a minute/.test(text)) seconds = 60;
+  else if (/two minutes/.test(text)) seconds = 120;
+  else if (/five minutes/.test(text)) seconds = 300;
+  else if (/ten minutes/.test(text)) seconds = 600;
+
+  // Format and video type.
+  const wantsReel = /\b(reel|reels|short|shorts|vertical|tiktok|story|stories|9:16)\b/.test(text);
+  const wantsSquare = /\b(square|1:1)\b/.test(text);
+  const wantsInstagramFeed = /\b(4:5|feed post|instagram post|insta post)\b/.test(text);
+  const wantsLandscape = /\b(youtube|landscape|widescreen|16:9|full video)\b/.test(text);
+  if (wantsReel) values.editGoal = 'reel';
+  else if (/\b(everything|whole trip|full journey|all of it|complete)\b/.test(text)) values.editGoal = 'fulltrip';
+  else if (/\b(quick|rough|draft)\b/.test(text)) values.editGoal = 'fast';
+  else if (/\b(wedding|event|ceremony|function|concert)\b/.test(text)) values.editGoal = 'event';
+  else if (/\b(family|kids|children|friends|birthday|party)\b/.test(text)) values.editGoal = 'family';
+  else if (/\b(trip|travel|vlog|holiday|vacation|tour)\b/.test(text)) values.editGoal = 'travel';
+  else if (/\b(best|highlights|highlight)\b/.test(text)) values.editGoal = 'highlights';
+  if (wantsSquare) values.variantSquare = true;
+  if (wantsInstagramFeed) values.variantInstagram = true;
+  if (wantsLandscape && !wantsReel) values.variantYoutube = true;
+
+  if (seconds) {
+    if (values.editGoal === 'reel' || (wantsReel && seconds <= 60)) {
+      values.shortsSeconds = Math.max(15, Math.min(60, Math.round(seconds / 5) * 5));
+    } else {
+      const options = [30, 60, 120, 180, 240, 300, 600];
+      values.targetLength = String(options.reduce((best, option) => (Math.abs(option - seconds) < Math.abs(best - seconds) ? option : best), options[0]));
+    }
+  }
+
+  // Scenes and people.
+  for (const [tag, words] of Object.entries(TAG_WORDS)) {
+    if (words.some((word) => wordIn(text, word))) preferTags.push(tag);
+  }
+  if (/\b(people|faces|us|everyone|family|friends|kids|children)\b/.test(text)) values.peoplePriority = true;
+  if (/\b(scenery|landscape shots|no people|nature)\b/.test(text)) values.peoplePriority = false;
+
+  // Sound and captions.
+  if (/\b(no music|without music|silent|no background music)\b/.test(text)) values.musicMode = 'off';
+  else if (/\b(music throughout|with music|add music|background music)\b/.test(text)) values.musicMode = 'full';
+  if (/\b(no captions|no subtitles|without captions)\b/.test(text)) values.captions = false;
+  else if (/\b(captions|subtitles|subtitle|caption)\b/.test(text)) values.captions = true;
+  const languages = { hindi: 'hi', marathi: 'mr', gujarati: 'gu', punjabi: 'pa', bengali: 'bn', tamil: 'ta', telugu: 'te', urdu: 'ur', spanish: 'es', french: 'fr', german: 'de', portuguese: 'pt', arabic: 'ar', chinese: 'zh', japanese: 'ja', english: 'en' };
+  for (const [name, code] of Object.entries(languages)) {
+    if (new RegExp(`\\b${name}\\b`).test(text)) {
+      if (code === 'en' && /\b(english captions|in english|translate)\b/.test(text) && !/\b(english speech|speaking english)\b/.test(text)) {
+        values.captionsTranslate = true;
+      } else {
+        values.captionsLanguage = code;
+      }
+      values.captions = values.captions !== false;
+    }
+  }
+  if (/\b(translate|translated|english subtitles)\b/.test(text)) { values.captionsTranslate = true; values.captions = values.captions !== false; }
+  if (/\b(stabil|shaky|steady)/.test(text)) values.stabilize = true;
+  if (/\b(black and white|monochrome|mono)\b/.test(text)) values.colorLook = 'mono';
+  else if (/\b(warm|golden)\b/.test(text)) values.colorLook = 'warm';
+  else if (/\b(cinematic|filmic|film look)\b/.test(text)) values.colorLook = 'film';
+  else if (/\b(vivid|punchy|colourful|colorful)\b/.test(text)) values.colorLook = 'vivid';
+  if (/\b(whatsapp)\b/.test(text)) values.maxFileMB = '16';
+  if (/\b(chapters|title cards)\b/.test(text)) values.chapterTitleCards = true;
+  if (/\b(build up|builds up|story arc|crescendo)\b/.test(text)) values.orderStyle = 'arc';
+
+  if (preferTags.length) values.preferTags = preferTags.join(', ');
+
+  // Summary line for the user.
+  const parts = [];
+  const goalNames = { reel: 'a Reel', fulltrip: 'the full journey', fast: 'a quick draft', event: 'an event video', family: 'a family video', travel: 'a travel vlog', highlights: 'a highlights video' };
+  if (values.editGoal) parts.push(goalNames[values.editGoal]);
+  if (values.shortsSeconds) parts.push(`${values.shortsSeconds} seconds`);
+  else if (values.targetLength) parts.push(`about ${Number(values.targetLength) >= 60 ? `${Math.round(Number(values.targetLength) / 60)} minute${Number(values.targetLength) >= 120 ? 's' : ''}` : `${values.targetLength} seconds`}`);
+  if (preferTags.length) parts.push(`favouring ${preferTags.slice(0, 4).join(', ')}`);
+  if (values.peoplePriority === true) parts.push('people first');
+  if (values.captions) parts.push(values.captionsTranslate ? 'English captions' : values.captionsLanguage ? `${Object.keys(languages).find((name) => languages[name] === values.captionsLanguage)} captions` : 'captions');
+  if (values.musicMode === 'off') parts.push('no music');
+  if (values.musicMode === 'full') parts.push('music throughout');
+  if (values.colorLook) parts.push(`${values.colorLook} look`);
+  if (values.stabilize) parts.push('stabilised');
+  if (values.maxFileMB) parts.push(`under ${values.maxFileMB} MB`);
+  const summary = parts.length ? `Understood: ${parts.join(', ')}.` : 'Tell me the length, the format (Reel, full video), what to favour (beach, kids, food) and whether you want captions or music.';
+  return { values, preferTags, notes, summary };
 }

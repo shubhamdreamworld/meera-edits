@@ -456,6 +456,116 @@ function buildOverlayFilter(config, durationSeconds) {
   return ['drawtext=', ...options].join(':');
 }
 
+// Where each clip starts in the finished video, given the rendered lengths and
+// the transition overlaps between neighbours.
+export function timelineOffsets(renderedDurations, config, requestedTransition) {
+  const offsets = [];
+  let cursor = 0;
+  (renderedDurations || []).forEach((duration, index) => {
+    const overlap = index > 0 && config.transitionEnabled && renderedDurations.length > 1
+      ? transitionOverlapSeconds(renderedDurations[index - 1], duration, requestedTransition)
+      : 0;
+    cursor -= overlap;
+    offsets.push(Math.max(0, cursor));
+    cursor += Number(duration) || 0;
+  });
+  return offsets;
+}
+
+// Chapters from the clips' scene tags: consecutive clips sharing their
+// strongest tag form one chapter. Only chapters long enough to read as a
+// section (8 s) get a card.
+export function chaptersFromSegments(segments, offsets, minSeconds = 8) {
+  const pretty = (tag) => String(tag || '').replace(/[-_]/g, ' ').replace(/^\w/, (ch) => ch.toUpperCase());
+  const primaryTag = (segment) => {
+    const tags = Array.isArray(segment?.tags) ? segment.tags : [];
+    const best = tags.reduce((top, tag) => ((Number(tag?.score) || 0) > (Number(top?.score) || 0) ? tag : top), null);
+    return best && (Number(best.score) || 0) >= 0.15 ? String(best.id) : null;
+  };
+  const chapters = [];
+  segments.forEach((segment, index) => {
+    const key = primaryTag(segment);
+    const start = Number(offsets?.[index]);
+    const duration = Number(segment?.duration) || 0;
+    if (!key || !Number.isFinite(start)) return;
+    const last = chapters[chapters.length - 1];
+    if (last && last.key === key && last.endIndex === index - 1) {
+      last.end = start + duration;
+      last.endIndex = index;
+    } else {
+      chapters.push({ key, title: pretty(key), start, end: start + duration, endIndex: index });
+    }
+  });
+  return chapters.filter((chapter) => chapter.end - chapter.start >= minSeconds).map(({ key, title, start, end }) => ({ key, title, start, end }));
+}
+
+function buildChapterCardFilters(segments, offsets, config) {
+  const chapters = chaptersFromSegments(segments, offsets);
+  if (chapters.length < 2) return [];
+  const fontFile = resolveFontByName('segoe ui semibold');
+  const show = 2.6;
+  const fade = 0.5;
+  return chapters.map((chapter) => {
+    const t0 = Math.max(0, chapter.start + 0.2);
+    const alpha = `if(lt(t\\,${t0})\\,0\\,if(lt(t\\,${t0 + fade})\\,(t-${t0})/${fade}\\,if(lt(t\\,${t0 + show - fade})\\,1\\,if(lt(t\\,${t0 + show})\\,(${t0 + show}-t)/${fade}\\,0))))`;
+    const options = [
+      fontFile ? `fontfile='${escapeDrawtextValue(fontFile)}'` : null,
+      `text='${escapeDrawtextValue(chapter.title)}'`,
+      `alpha='${alpha}'`,
+      'fontsize=h*0.052',
+      'fontcolor=white',
+      'borderw=3',
+      'bordercolor=black@0.65',
+      'shadowcolor=black@0.5',
+      'shadowx=2',
+      'shadowy=2',
+      'x=w*0.06',
+      'y=h*0.08'
+    ].filter(Boolean);
+    return ['drawtext=', ...options].join(':');
+  });
+}
+
+// Re-encode the finished video so it fits a share limit (WhatsApp, email).
+// Bitrate is what is left after audio, with a small safety margin; the
+// picture is downscaled to 720p when the bitrate would otherwise starve it.
+export function sizeTargetPlan(maxMB, durationSeconds, resolution) {
+  const seconds = Math.max(1, Number(durationSeconds) || 1);
+  const totalKbps = (Math.max(1, Number(maxMB) || 1) * 8 * 1024 * 0.94) / seconds;
+  const audioKbps = totalKbps > 900 ? 128 : 96;
+  const videoKbps = Math.max(250, Math.floor(totalKbps - audioKbps));
+  const height = Number(resolution?.height) || 1080;
+  const width = Number(resolution?.width) || 1920;
+  const downscale = videoKbps < 1800 && height > 720;
+  const scale = downscale ? (width >= height ? 'scale=-2:720' : 'scale=720:-2') : null;
+  return { videoKbps, audioKbps, scale };
+}
+
+async function fitToSize(inputPath, outputPath, durationSeconds, tools, config, onLog) {
+  const stat = await fs.stat(inputPath);
+  const limitBytes = ensureNumber(config.maxFileMB, 0) * 1024 * 1024;
+  if (stat.size <= limitBytes) {
+    onLog(`Size limit: ${(stat.size / (1024 * 1024)).toFixed(1)} MB already fits under ${config.maxFileMB} MB.`);
+    return inputPath;
+  }
+  const plan = sizeTargetPlan(config.maxFileMB, durationSeconds, parseResolution(config.resolution));
+  onLog(`Size limit: ${(stat.size / (1024 * 1024)).toFixed(1)} MB is over ${config.maxFileMB} MB; re-encoding at ${plan.videoKbps} kb/s${plan.scale ? ' at 720p' : ''}.`);
+  await runProcess(tools.ffmpegPath, [
+    '-hide_banner', '-y',
+    '-i', inputPath,
+    '-map', '0:v:0', '-map', '0:a:0?',
+    ...(plan.scale ? ['-vf', plan.scale] : []),
+    '-c:v', 'libx264', '-preset', 'medium', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
+    '-b:v', `${plan.videoKbps}k`, '-maxrate', `${Math.round(plan.videoKbps * 1.15)}k`, '-bufsize', `${plan.videoKbps * 2}k`,
+    '-c:a', 'aac', '-b:a', `${plan.audioKbps}k`,
+    '-movflags', '+faststart',
+    outputPath
+  ], { collectStdout: false, collectStderr: true, timeoutMs: 7_200_000 });
+  const after = await fs.stat(outputPath);
+  onLog(`Size limit: now ${(after.size / (1024 * 1024)).toFixed(1)} MB.`);
+  return outputPath;
+}
+
 // Plain drawtext filter for the single finishing pass (null when no overlay).
 function buildOverlayDrawtext(config) {
   return buildOverlayFilter(config) || null;
@@ -565,6 +675,21 @@ function segmentWantsStabilize(segment, config) {
   return !Number.isFinite(stability) || stability < 0.985;
 }
 
+// Named colour looks, applied after camera matching so every clip shares the
+// grade. Deliberately gentle: a look should read as a mood, not a filter.
+const COLOR_LOOKS = {
+  none: '',
+  warm: 'colorbalance=rs=0.05:gs=0.01:bs=-0.06:rm=0.03:bm=-0.04,eq=saturation=1.06,',
+  cool: 'colorbalance=rs=-0.05:bs=0.06:rm=-0.03:bm=0.04,eq=saturation=1.02,',
+  film: 'eq=contrast=1.05:saturation=0.88:gamma=1.02,colorbalance=rs=0.03:bs=0.05:rh=-0.02,vignette=PI/4.6,',
+  vivid: 'eq=saturation=1.28:contrast=1.06,unsharp=3:3:0.3,',
+  mono: 'hue=s=0,eq=contrast=1.12:brightness=0.02,'
+};
+
+export function colorLookFilter(config) {
+  return COLOR_LOOKS[String(config?.colorLook || 'none').toLowerCase()] || '';
+}
+
 function renderFilter(config, correctionRotation = 0, correction = null, durationSeconds = 0, reframeOffsetX = null, stabilizeTransforms = null) {
   const resolution = parseResolution(config.resolution);
   const fps = ensureNumber(config.fps, 30);
@@ -572,6 +697,7 @@ function renderFilter(config, correctionRotation = 0, correction = null, duratio
   const pre = orientationFixFilter(correctionRotation)
     + stabilizeFilter(stabilizeTransforms)
     + colorCorrectionFilter(correction)
+    + colorLookFilter(config)
     + qualityEnhanceFilter(config)
     + smartZoomFilter(config, durationSeconds, fps);
 
@@ -1495,7 +1621,11 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
 
   const overlay = buildOverlayDrawtext(config);
   const burn = captionsInfo && config.captionsBurnIn === true ? subtitlesFilter(srtPath, config) : null;
-  const finishingFilters = [overlay, burn].filter(Boolean);
+  const chapterCards = config.chapterTitleCards === true
+    ? buildChapterCardFilters(renderSegments, timelineOffsets(renderedDurations, config, requestedTransition), config)
+    : [];
+  if (chapterCards.length) onLog(`Chapter title cards: ${chapterCards.length}.`);
+  const finishingFilters = [overlay, ...chapterCards, burn].filter(Boolean);
   emitProgress(onProgress, {
     id: 'finalize',
     label: 'Finalizing',
@@ -1529,6 +1659,14 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
     } catch (error) {
       // The pre-finish video is intact; ship it rather than lose the render.
       onLog(`Finishing pass failed (${summarizeRenderError(error)}); exporting without ${burn ? 'burned-in captions' : ''}${burn && overlay ? ' and ' : ''}${overlay ? 'the text overlay' : ''}.`);
+    }
+  }
+  if (ensureNumber(config.maxFileMB, 0) > 0) {
+    try {
+      currentPath = await fitToSize(currentPath, path.join(tempDir, 'sized.mp4'), totalDuration, tools, config, onLog);
+    } catch (error) {
+      if (error?.aborted) throw error;
+      onLog(`Size limit pass failed (${summarizeRenderError(error)}); exporting at the normal quality.`);
     }
   }
   await fs.copyFile(currentPath, outputPath);

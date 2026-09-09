@@ -252,6 +252,23 @@ export const DEFAULT_CONFIG = {
   // Off by default: it roughly doubles the render time of the clips it
   // touches and steady footage gains nothing.
   stabilize: false,
+  // Colour look applied to every clip after camera matching: none, warm,
+  // cool, film, vivid or mono.
+  colorLook: 'none',
+  // Keep the finished file under this many megabytes (0 = no limit). Used for
+  // WhatsApp (16), email (25) and similar share limits: the finished video is
+  // re-encoded at the bitrate that fits.
+  maxFileMB: 0,
+  // Draw a short title card (the chapter's scene) at the start of each chapter.
+  chapterTitleCards: false,
+  // Captions in the spoken language with an English line under each caption.
+  captionsBilingual: false,
+  // Scene tags the user asked for ("the beach parts"); matching moments get a
+  // lift in the ranking. Ids from models/builtin/clip/prompts.json.
+  preferTags: [],
+  // A saved project: [{ filePath, start, duration, captions? }]. When present
+  // the analysis is skipped and exactly these cuts are rendered.
+  timelineOverride: null,
   captionMaxChars: 42,
   captionFontSize: 18,
   minSharpnessScore: 0.22,
@@ -342,7 +359,7 @@ export function normalizeConfig(rawConfig = {}) {
   config.output = toAbsolutePath(config.output || path.join(process.cwd(), 'output', 'meera-edits.mp4'));
   if (config.music) config.music = toAbsolutePath(config.music);
 
-  const allowedOutputModes = new Set(['auto', 'landscape', 'portrait', 'square', 'manual']);
+  const allowedOutputModes = new Set(['auto', 'landscape', 'portrait', 'square', 'tall', 'manual']);
   if (!allowedOutputModes.has(config.outputMode)) config.outputMode = DEFAULT_CONFIG.outputMode;
 
   const allowedFitModes = new Set(['blur', 'pad', 'smart']);
@@ -454,7 +471,7 @@ export function normalizeConfig(rawConfig = {}) {
 
   if (!new Set(['journey', 'best']).has(String(config.selectionStyle))) config.selectionStyle = DEFAULT_CONFIG.selectionStyle;
   if (!new Set(['auto', 'short', 'long']).has(String(config.clipStyle))) config.clipStyle = DEFAULT_CONFIG.clipStyle;
-  if (!new Set(['chronological', 'hook']).has(String(config.orderStyle))) config.orderStyle = DEFAULT_CONFIG.orderStyle;
+  if (!new Set(['chronological', 'hook', 'arc']).has(String(config.orderStyle))) config.orderStyle = DEFAULT_CONFIG.orderStyle;
   if (!new Set(['fixed', 'auto']).has(String(config.targetMode))) config.targetMode = DEFAULT_CONFIG.targetMode;
   if (!new Set(['generated', 'internet']).has(String(config.musicSource))) config.musicSource = DEFAULT_CONFIG.musicSource;
   config.adaptiveWindows = config.adaptiveWindows !== false && config.adaptiveWindows !== 'false';
@@ -561,6 +578,27 @@ export function normalizeConfig(rawConfig = {}) {
   config.captionsTranslate = config.captionsTranslate === true || config.captionsTranslate === 'true';
   config.captionStyle = normalizeCaptionStyle(config.captionStyle);
   config.stabilize = config.stabilize === true || config.stabilize === 'true';
+  config.colorLook = String(config.colorLook || 'none').trim().toLowerCase();
+  if (!new Set(['none', 'warm', 'cool', 'film', 'vivid', 'mono']).has(config.colorLook)) config.colorLook = 'none';
+  config.maxFileMB = Math.max(0, ensureNumber(config.maxFileMB, 0));
+  config.chapterTitleCards = config.chapterTitleCards === true || config.chapterTitleCards === 'true';
+  config.captionsBilingual = config.captionsBilingual === true || config.captionsBilingual === 'true';
+  config.preferTags = Array.isArray(config.preferTags)
+    ? config.preferTags.map((tag) => String(tag || '').trim().toLowerCase()).filter(Boolean).slice(0, 12)
+    : typeof config.preferTags === 'string'
+      ? config.preferTags.split(/[,\s]+/).map((tag) => tag.trim().toLowerCase()).filter(Boolean).slice(0, 12)
+      : [];
+  config.timelineOverride = Array.isArray(config.timelineOverride) && config.timelineOverride.length
+    ? config.timelineOverride
+      .map((entry) => ({
+        filePath: String(entry?.filePath || ''),
+        start: Math.max(0, ensureNumber(entry?.start, 0)),
+        duration: ensureNumber(entry?.duration, 0),
+        captions: Array.isArray(entry?.captions) ? entry.captions : undefined,
+        score: Number.isFinite(Number(entry?.score)) ? Number(entry.score) : undefined
+      }))
+      .filter((entry) => entry.filePath && entry.duration >= 0.3)
+    : null;
   // Music: musicMode is the master control. Fall back to the legacy autoMusic
   // boolean when musicMode is not supplied (true -> smart, false -> off).
   const allowedMusicModes = new Set(['off', 'smart', 'full']);
@@ -1572,6 +1610,74 @@ function annotateTimelineMusicNeeds(timeline, config) {
   }));
 }
 
+// Story-arc order for a best-of cut: strongest moment first as the hook,
+// the runner-up last as the closer, and the middle rising in energy (motion
+// plus sound) so the video builds instead of peaking early. Recap clips stay
+// in front.
+export function orderByStoryArc(timeline) {
+  const recaps = timeline.filter((segment) => segment.isRecap);
+  const rest = timeline.filter((segment) => !segment.isRecap);
+  if (rest.length < 3) return timeline;
+  const byScore = [...rest].sort((a, b) => ensureNumber(b.score, 0) - ensureNumber(a.score, 0));
+  const hook = byScore[0];
+  const closer = byScore[1];
+  const energy = (segment) => {
+    const visual = segment?.metrics?.visual || {};
+    return ensureNumber(visual.motionScore, 0.5) * 0.5 + ensureNumber(segment.audioScore, 0.5) * 0.5;
+  };
+  const middle = rest.filter((segment) => segment !== hook && segment !== closer).sort((a, b) => energy(a) - energy(b));
+  const ordered = [...recaps, { ...hook, isHook: true }, ...middle, { ...closer, isCloser: true }];
+  return ordered;
+}
+
+// Build a timeline from a saved project: each entry names a source file and a
+// window; the file's metadata comes from the folder scan. Entries whose file
+// is no longer in the folder are reported and skipped.
+export function timelineFromOverride(config, videos, onLog = () => {}) {
+  const entries = Array.isArray(config.timelineOverride) ? config.timelineOverride : null;
+  if (!entries || !entries.length) return null;
+  const byPath = new Map();
+  const byName = new Map();
+  videos.forEach((video, index) => {
+    byPath.set(path.resolve(video.filePath).toLowerCase(), { video, index });
+    byName.set(path.basename(video.filePath).toLowerCase(), { video, index });
+  });
+  const timeline = [];
+  let missing = 0;
+  for (const entry of entries) {
+    const hit = byPath.get(path.resolve(entry.filePath).toLowerCase()) || byName.get(path.basename(entry.filePath).toLowerCase());
+    if (!hit) {
+      missing += 1;
+      continue;
+    }
+    const { video, index } = hit;
+    const sourceDuration = ensureNumber(video.duration, 0);
+    const start = Math.min(entry.start, Math.max(0, sourceDuration - 0.3));
+    const duration = sourceDuration > 0 ? Math.min(entry.duration, Math.max(0.3, sourceDuration - start)) : entry.duration;
+    timeline.push({
+      id: `${index}:${start.toFixed(2)}`,
+      filePath: video.filePath,
+      sourceName: video.name || path.basename(video.filePath),
+      sourceIndex: index,
+      start,
+      duration,
+      hasAudio: video.hasAudio !== false,
+      orientation: video.orientation || 'landscape',
+      sourceDuration,
+      createdAt: video.createdAt,
+      score: Number.isFinite(entry.score) ? entry.score : 0.8,
+      visualScore: 0.8,
+      audioScore: 0.6,
+      metrics: {},
+      tags: [],
+      captions: entry.captions,
+      fromProject: true
+    });
+  }
+  onLog(`Saved project: ${timeline.length} clip${timeline.length === 1 ? '' : 's'} restored${missing ? `, ${missing} skipped because the source file is no longer in the folder` : ''}.`);
+  return timeline.length ? timeline : null;
+}
+
 function publicSegment(segment) {
   const { bucket, reasons } = describeSelection(segment);
   const numberOrNull = (value) => (Number.isFinite(Number(value)) ? Number(Number(value).toFixed(3)) : null);
@@ -1718,36 +1824,54 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
     total: 1,
     status: 'running'
   });
-  const candidates = await scoreCandidates(videos, tools, tunedConfig, onLog);
-  throwIfAborted();
-  emitProgress(onProgress, {
-    id: 'analysis',
-    label: 'Analysis',
-    detail: `${candidates.length} candidates scored`,
-    current: 1,
-    total: 1,
-    status: 'done'
-  });
-  const selected = selectSegmentsFromCandidates(candidates, tunedConfig, onLog);
+  // A saved project carries its own cuts: skip the analysis and render them.
+  const override = timelineFromOverride(tunedConfig, videos, onLog);
+  let candidates;
+  let selected;
+  if (override) {
+    candidates = override;
+    selected = override;
+    emitProgress(onProgress, { id: 'analysis', label: 'Analysis', detail: 'saved project, analysis skipped', current: 1, total: 1, status: 'done' });
+  } else {
+    candidates = await scoreCandidates(videos, tools, tunedConfig, onLog);
+    throwIfAborted();
+    emitProgress(onProgress, {
+      id: 'analysis',
+      label: 'Analysis',
+      detail: `${candidates.length} candidates scored`,
+      current: 1,
+      total: 1,
+      status: 'done'
+    });
+    selected = selectSegmentsFromCandidates(candidates, tunedConfig, onLog);
+  }
   if (!selected.length) {
     throw new Error('No usable footage could be selected from the input videos.');
   }
   const bestOf = tunedConfig.selectionStyle === 'best';
-  if (!bestOf) logJourneyCoverage(selected, videos, candidates, onLog);
+  if (!bestOf && !override) logJourneyCoverage(selected, videos, candidates, onLog);
 
-  const recapSegments = buildRecapSegments(selected, tunedConfig);
+  const recapSegments = override ? [] : buildRecapSegments(selected, tunedConfig);
   // Best-of cuts are deliberately selective; padding every source video back
   // in would undo the selection.
-  const coveredSelection = bestOf ? selected : ensureAllVideosRepresented(selected, candidates, videos, tunedConfig, onLog);
+  const coveredSelection = bestOf || override ? selected : ensureAllVideosRepresented(selected, candidates, videos, tunedConfig, onLog);
   let timeline = recapSegments.length ? [...recapSegments, ...coveredSelection] : coveredSelection;
+  if (!override && tunedConfig.orderStyle === 'arc') {
+    timeline = orderByStoryArc(timeline);
+    onLog('Order: story arc, opening on the strongest moment, building up, ending on the runner-up.');
+  }
   if (recapSegments.length) {
     onLog(`Prepended recap: ${recapSegments.length} clip${recapSegments.length === 1 ? '' : 's'} (${formatSeconds(recapSegments.reduce((sum, s) => sum + s.duration, 0))}).`);
   }
 
-  timeline = await snapTimelineToSpeechEnds(timeline, tools, tunedConfig, onLog);
-  timeline = await alignReelToMusic(timeline, tools, tunedConfig, onLog);
-  timeline = removeDuplicateTimelineFootage(timeline, onLog);
-  timeline = removeConsecutiveSimilar(timeline, tunedConfig, onLog);
+  if (override) {
+    onLog('Saved project: cut points kept exactly as saved.');
+  } else {
+    timeline = await snapTimelineToSpeechEnds(timeline, tools, tunedConfig, onLog);
+    timeline = await alignReelToMusic(timeline, tools, tunedConfig, onLog);
+    timeline = removeDuplicateTimelineFootage(timeline, onLog);
+    timeline = removeConsecutiveSimilar(timeline, tunedConfig, onLog);
+  }
   timeline = annotateTimelineMusicNeeds(timeline, tunedConfig);
   timeline = await applyOrientationFix(timeline, tools, tunedConfig, onLog);
   timeline = await applyColorGrading(timeline, tools, tunedConfig, onLog);
@@ -1936,6 +2060,7 @@ function deriveVariantOutputs(outputPath) {
       youtube: `${base}.youtube.mp4`,
       shorts: `${base}.shorts.mp4`,
       square: `${base}.square.mp4`,
+      instagram: `${base}.instagram.mp4`,
       teaser: `${base}.teaser.mp4`,
       broll: `${base}.broll.mp4`
     };
@@ -1945,6 +2070,7 @@ function deriveVariantOutputs(outputPath) {
     youtube: path.join(normalized, 'youtube.mp4'),
     shorts: path.join(normalized, 'shorts.mp4'),
     square: path.join(normalized, 'square.mp4'),
+    instagram: path.join(normalized, 'instagram.mp4'),
     teaser: path.join(normalized, 'teaser.mp4'),
     broll: path.join(normalized, 'broll.mp4')
   };
@@ -1980,6 +2106,11 @@ function variantConfigs(baseConfig, outputs) {
       key: 'square',
       name: 'Square 1:1',
       config: reelVariantConfig(baseConfig, outputs.square, 'square')
+    } : null,
+    baseConfig.variants?.instagram ? {
+      key: 'instagram',
+      name: 'Portrait 4:5',
+      config: reelVariantConfig(baseConfig, outputs.instagram, 'tall')
     } : null,
     baseConfig.variants?.teaser ? {
       key: 'teaser',

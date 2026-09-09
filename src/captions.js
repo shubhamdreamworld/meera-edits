@@ -186,7 +186,11 @@ export function buildSrt(segments, config = {}) {
     const start = Number(segment.start);
     const end = Number(segment.end);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
-    const lines = splitForReadability(text, maxChars).slice(0, 2).join('\n');
+    // Bilingual captions arrive as "original\nEnglish": keep each on its own
+    // line. Otherwise wrap to at most two readable lines.
+    const lines = text.includes('\n')
+      ? text.split('\n').slice(0, 2).map((part) => part.trim()).filter(Boolean).join('\n')
+      : splitForReadability(text, maxChars).slice(0, 2).join('\n');
     blocks.push(`${index}\n${formatTimestamp(start)} --> ${formatTimestamp(end)}\n${lines}\n`);
     index += 1;
   }
@@ -348,21 +352,21 @@ async function transcribeSamples(audio, config, onLog, session = {}, { quiet = f
   }
   session.announced = true;
   const output = await transcriber(audio, options);
+  const raw = chunksToLines(output, durationSeconds);
 
-  const chunks = Array.isArray(output?.chunks) ? output.chunks : [];
-  const raw = [];
-  for (const chunk of chunks) {
-    const text = String(chunk?.text || '').trim();
-    const start = Number(chunk?.timestamp?.[0]);
-    // Whisper leaves the final chunk's end open sometimes; fall back to the
-    // clip duration so the last caption still shows.
-    const rawEnd = Number(chunk?.timestamp?.[1]);
-    const end = Number.isFinite(rawEnd) ? rawEnd : durationSeconds;
-    if (!text || !Number.isFinite(start) || !(end > start)) continue;
-    raw.push({ start, end, text });
+  const { kept: recognised, dropped } = filterLikelyHallucinations(raw, audio, SAMPLE_RATE);
+  let segments = recognised;
+  // Bilingual: a second pass translates the same audio; each English line is
+  // attached under the original caption it overlaps.
+  if (config.captionsBilingual === true && choice.multilingual && choice.task === 'transcribe' && options.language && options.language !== 'en' && segments.length) {
+    try {
+      const english = chunksToLines(await transcriber(audio, { ...options, task: 'translate' }), durationSeconds);
+      segments = mergeBilingual(segments, filterLikelyHallucinations(english, audio, SAMPLE_RATE).kept);
+      if (!quiet) onLog('Captions: added an English line under each caption.');
+    } catch (error) {
+      if (!quiet) onLog(`Captions: the English line could not be added (${String(error?.message || error).split('\n')[0]}); keeping the spoken language only.`);
+    }
   }
-
-  const { kept: segments, dropped } = filterLikelyHallucinations(raw, audio, SAMPLE_RATE);
   if (dropped && !quiet) {
     onLog(`Captions: dropped ${dropped} caption${dropped === 1 ? '' : 's'} that looked like noise being mistaken for speech (repeated text or near-silent audio).`);
   }
@@ -373,6 +377,41 @@ async function transcribeSamples(audio, config, onLog, session = {}, { quiet = f
   }
   if (!quiet) onLog(`Captions: ${segments.length} caption${segments.length === 1 ? '' : 's'} from local speech recognition.`);
   return segments;
+}
+
+function chunksToLines(output, durationSeconds) {
+  const chunks = Array.isArray(output?.chunks) ? output.chunks : [];
+  const lines = [];
+  for (const chunk of chunks) {
+    const text = String(chunk?.text || '').trim();
+    const start = Number(chunk?.timestamp?.[0]);
+    // Whisper leaves the final chunk's end open sometimes; fall back to the
+    // clip duration so the last caption still shows.
+    const rawEnd = Number(chunk?.timestamp?.[1]);
+    const end = Number.isFinite(rawEnd) ? rawEnd : durationSeconds;
+    if (!text || !Number.isFinite(start) || !(end > start)) continue;
+    lines.push({ start, end, text });
+  }
+  return lines;
+}
+
+// Attach English lines under the original captions they overlap in time. A
+// caption with no overlapping translation keeps its single line.
+export function mergeBilingual(original, english) {
+  const translations = Array.isArray(english) ? english : [];
+  return (Array.isArray(original) ? original : []).map((line) => {
+    const start = Number(line.start);
+    const end = Number(line.end);
+    const overlapping = translations.filter((candidate) => {
+      const overlap = Math.min(end, Number(candidate.end)) - Math.max(start, Number(candidate.start));
+      const span = Math.max(0.1, Number(candidate.end) - Number(candidate.start));
+      return overlap > 0 && overlap / span >= 0.4;
+    });
+    if (!overlapping.length) return line;
+    const text = collapseRepeatedWords(overlapping.map((candidate) => String(candidate.text || '').trim()).join(' ')).text;
+    if (!text || text.toLowerCase() === String(line.text || '').toLowerCase()) return line;
+    return { ...line, text: `${String(line.text || '').trim()}\n${text}` };
+  });
 }
 
 // Place per-clip captions (source times, possibly edited on the review screen)
