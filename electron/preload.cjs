@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   saveSettings: (patch) => ipcRenderer.invoke('save-settings', patch),
   getLastJob: () => ipcRenderer.invoke('get-last-job'),
   dismissLastJob: (id) => ipcRenderer.invoke('dismiss-last-job', id),
+  resumeLastJob: (id) => ipcRenderer.invoke('resume-last-job', id),
+  watchSeen: () => ipcRenderer.invoke('watch-seen'),
   saveProject: (payload) => ipcRenderer.invoke('save-project', payload),
   openProject: () => ipcRenderer.invoke('open-project'),
   watchFolder: (folder) => ipcRenderer.invoke('watch-folder', folder),

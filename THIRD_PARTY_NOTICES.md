@@ -31,6 +31,27 @@
 - License: Apache-2.0
 - Use: optional bundled model for captions in languages other than English (Hindi, Marathi, Gujarati, Punjabi, Bengali, Tamil, Telugu, Urdu, Spanish, French, ...) and for translating any speech into English captions. Fetched by `scripts/fetch-whisper-multilingual-model.cjs`. Runs entirely on the local machine; audio is never uploaded.
 
+## FFmpeg and FFprobe Binaries
+
+- Packages: `ffmpeg-static`, `ffprobe-static` (Windows x64 builds)
+- Source: https://ffmpeg.org/ , https://github.com/eugeneware/ffmpeg-static
+- License: the bundled builds are distributed under the **GNU General Public License v3 or later** (they include GPL-licensed components such as libx264 and libvidstab). The FFmpeg source for these builds is available from https://ffmpeg.org/download.html and from the build provider linked in the package.
+- Use: all decoding, filtering and encoding. Meera Edits itself is MIT-licensed and calls these binaries as separate programs; they are redistributed unmodified under the GPL, and this notice is the accompanying offer of source.
+
+## ONNX Runtime
+
+- Package: `onnxruntime-node`
+- Source: https://github.com/microsoft/onnxruntime
+- License: MIT
+- Use: runs every bundled model on the CPU.
+
+## sharp / libvips
+
+- Package: `sharp` (with `@img/sharp-win32-x64`)
+- Source: https://github.com/lovell/sharp
+- License: Apache-2.0 (libvips: LGPL-2.1-or-later)
+- Use: image handling for thumbnails and posters.
+
 ## Transformers.js
 
 - Package: `@huggingface/transformers`

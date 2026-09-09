@@ -1,5 +1,5 @@
 {
-  "appId": "com.meera.edits",
+  "appId": "com.meera.edits.lite",
   "productName": "Meera Edits Lite",
   "directories": {
     "output": "dist-lite"
@@ -33,7 +33,8 @@
     "!node_modules/@img/sharp-linux*",
     "!node_modules/@img/sharp-linuxmusl*",
     "!node_modules/@img/sharp-darwin*",
-    "!node_modules/@img/sharp-wasm32"
+    "!node_modules/@img/sharp-wasm32",
+    "!models/builtin/clip/prompts.backup.json"
   ],
   "asarUnpack": [
     "node_modules/ffmpeg-static/**/*",

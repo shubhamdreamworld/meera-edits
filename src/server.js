@@ -10,6 +10,18 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '..', 'public');
 const port = Number(process.env.PORT || 3000);
 const jobs = new Map();
+// A request body larger than this is a mistake or an attack, not a job.
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
+// Finished jobs are kept only long enough for the page to read the result.
+const JOB_RETENTION_MS = 60 * 60 * 1000;
+
+function forgetOldJobs() {
+  const now = Date.now();
+  for (const [id, job] of jobs) {
+    const finished = job.finishedAt ? Date.parse(job.finishedAt) : 0;
+    if (finished && now - finished > JOB_RETENTION_MS) jobs.delete(id);
+  }
+}
 
 const mimeTypes = new Map([
   ['.html', 'text/html; charset=utf-8'],
@@ -40,12 +52,19 @@ function sendJson(response, statusCode, body) {
 
 async function readRequestJson(request) {
   const chunks = [];
-  for await (const chunk of request) chunks.push(chunk);
+  let received = 0;
+  for await (const chunk of request) {
+    received += chunk.length;
+    // A body this large is a mistake or an attack, not a job.
+    if (received > MAX_BODY_BYTES) throw new Error('Request body is too large.');
+    chunks.push(chunk);
+  }
   const text = Buffer.concat(chunks).toString('utf8');
   return text ? JSON.parse(text) : {};
 }
 
 function startJob(config) {
+  forgetOldJobs();
   const id = uniqueId('edit');
   const job = {
     id,
@@ -100,16 +119,11 @@ function updateProgress(event) {
       job.status = 'timeline-edit';
       job.waitingForTimelineEdit = true;
       
+      // No timeout: a review takes as long as it takes, and a timeout used to
+      // render the automatic cut while the browser still showed the review
+      // screen, silently throwing the edits away. Cancel the job to stop.
       return new Promise((resolve) => {
         job._timelineEditResolver = resolve;
-        const timeoutId = setTimeout(() => {
-          if (!job.timelineEdited) {
-            job.waitingForTimelineEdit = false;
-            job.status = 'running';
-            resolve(null);
-          }
-        }, 300000); // 5 minutes timeout
-        job._timelineTimeout = timeoutId;
       });
     }
   };
@@ -276,8 +290,19 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 400, { error: 'Timeline not ready' });
         return;
       }
+      // Say so rather than accepting edits that can no longer be applied.
+      if (!job.waitingForTimelineEdit) {
+        sendJson(response, 409, { error: 'This job is no longer waiting for review; its edits cannot be applied.' });
+        return;
+      }
 
-      const editedTimeline = await readRequestJson(request);
+      let editedTimeline;
+      try {
+        editedTimeline = await readRequestJson(request);
+      } catch {
+        sendJson(response, 400, { error: 'The request body is not valid JSON.' });
+        return;
+      }
       if (!Array.isArray(editedTimeline)) {
         sendJson(response, 400, { error: 'Timeline must be an array' });
         return;
@@ -333,6 +358,8 @@ const server = http.createServer(async (request, response) => {
   }
 });
 
-server.listen(port, () => {
+// Localhost only: the API starts ffmpeg jobs with paths the caller chooses,
+// so it must never be reachable from the network.
+server.listen(port, '127.0.0.1', () => {
   console.log(`Meera Edits running at http://localhost:${port}`);
 });

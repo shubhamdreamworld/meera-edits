@@ -7,6 +7,7 @@ import {
   fileName, folderName, formatClock, formatPrecise, escapeHtml,
   defaultOutputFor, suggestCaptionCopy, parseBrief
 } from './logic.js';
+import { initI18n } from './i18n.js';
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
@@ -24,6 +25,7 @@ const state = {
   startedAt: 0,
   stopRequested: false,
   lastResult: null,
+  lastJobStatus: null,
   lastOutputs: [],
   reviewSubmittedFor: null,
   runConfig: null
@@ -160,6 +162,7 @@ function applyBrief(commit) {
   let next = { ...current };
   if (parsed.values.editGoal) next = applyGoal(next, parsed.values.editGoal);
   next = { ...next, ...parsed.values };
+  if (parsed.values.peoplePriority !== undefined) next.peoplePriority = parsed.values.peoplePriority ? 'on' : '';
   applyForm(next);
   renderGoalCards();
   updateContract();
@@ -187,7 +190,7 @@ function updateContract() {
   const goal = GOALS[values.editGoal] || GOALS.highlights;
   const length = values.targetLength === 'auto' ? 'auto length' : values.targetLength === 'full' ? 'full journey' : `about ${formatClock(Number(values.targetLength))} long`;
   const outputs = Object.entries(applyVariantPack({}, values.outputPreset).variantYoutube !== undefined ? {
-    youtube: values.variantYoutube, shorts: values.variantShorts, square: values.variantSquare, teaser: values.variantTeaser, broll: values.variantBroll
+    youtube: values.variantYoutube, shorts: values.variantShorts, square: values.variantSquare, instagram: values.variantInstagram, teaser: values.variantTeaser, broll: values.variantBroll
   } : {}).filter(([, on]) => on).length || 1;
   const target = values.output ? fileName(values.output) : 'a file next to your footage';
   const review = desktop && values.timelineEdit ? ', with a review before rendering' : '';
@@ -361,10 +364,15 @@ form.addEventListener('submit', async (event) => {
 // Start a job from a finished config. `values` (the form) is only used for the
 // summary on the Working screen; a resumed job rebuilds it from the config.
 async function launchJob(config, values = null) {
+  // One job at a time: the previous one is still rendering in the background
+  // and would fight this one for the CPU and the output file.
+  if (state.jobId && state.lastJobStatus && ['running', 'timeline-edit'].includes(state.lastJobStatus)) {
+    try { await api.cancelJob(state.jobId); } catch { /* it may have just finished */ }
+  }
   const summaryValues = values || {
-    editGoal: config.editGoal || 'highlights',
-    targetLength: config.targetMode === 'full' ? 'full' : (config.maxTotalSeconds || 'auto'),
-    outputPreset: config.outputPreset,
+    editGoal: config.ui?.editGoal || 'highlights',
+    targetLength: config.durationMode === 'full' ? 'full' : config.targetMode === 'auto' ? 'auto' : String(config.targetDuration || 'auto'),
+    outputPreset: config.ui?.outputPreset,
     captions: Boolean(config.captions),
     captionsLanguage: config.captionsLanguage,
     captionsTranslate: Boolean(config.captionsTranslate),
@@ -566,6 +574,7 @@ async function refreshResume() {
 $('#resume-job')?.addEventListener('click', async () => {
   if (!lastJob?.config) return;
   $('#resume-panel').hidden = true;
+  if (lastJob.id && desktop?.resumeLastJob) { try { await desktop.resumeLastJob(lastJob.id); } catch { /* best effort */ } }
   await launchJob({ ...lastJob.config }, null);
 });
 $('#resume-dismiss')?.addEventListener('click', async () => {
@@ -622,6 +631,10 @@ function updateLogs(job) {
   $('#logs-stopped').textContent = text;
 }
 
+function rememberJobStatus(job) {
+  state.lastJobStatus = job?.status || null;
+}
+
 function updateProgress(job) {
   const items = job?.progress || [];
   $('#progress-count').textContent = `${items.length} stage${items.length === 1 ? '' : 's'}`;
@@ -651,15 +664,19 @@ async function pollJob(id) {
     return;
   }
   if (!job || !job.status || id !== state.jobId) return;
+  rememberJobStatus(job);
   updateLogs(job);
   updateProgress(job);
 
   const screen = screenForJob(job);
   if (screen === 'review') {
     if (state.reviewSubmittedFor !== id) {
+      const firstTime = te.activeJobId !== id;
       if (Array.isArray(job.pendingTimeline)) te.show(job.pendingTimeline, id, job.pendingRejected || []);
       else te.showLoading(id);
-      if (state.screen !== 'review') showScreen('review');
+      // Only bring the review screen forward when it opens. Forcing it on
+      // every poll made it impossible to look at anything else.
+      if (firstTime && state.screen !== 'review') showScreen('review');
     }
     return;
   }
@@ -682,6 +699,7 @@ async function pollJob(id) {
   if (screen === 'done') {
     state.lastResult = job.result;
     showDone(job.result);
+    if (desktop?.watchSeen) desktop.watchSeen().catch(() => {});
     queueJobFinished('done');
     if (watching) syncWatchFolder();
     refreshRecents();
@@ -712,6 +730,10 @@ function showDone(result) {
   $('#open-video').hidden = !canOpen;
   $('#show-folder').hidden = !canOpen;
 
+  const failed = Array.isArray(result?.variants) ? result.variants.filter((variant) => variant?.error) : [];
+  if (failed.length) {
+    $('#done-sub').textContent += ` · ${failed.length} export${failed.length === 1 ? '' : 's'} failed: ${failed.map((variant) => variant.name || variant.key).join(', ')}`;
+  }
   const selected = primary?.selected || [];
   $('#timeline-count').textContent = `${selected.length} clip${selected.length === 1 ? '' : 's'}`;
   $('#timeline').innerHTML = selected.length
@@ -1008,7 +1030,14 @@ const te = {
 
   setFocus(index) {
     if (!this.segments.length) return;
-    this.focusIndex = Math.max(0, Math.min(this.segments.length - 1, index));
+    // Step over cards a scene filter is hiding, in the direction of travel.
+    let next = Math.max(0, Math.min(this.segments.length - 1, index));
+    if (this.filterTag) {
+      const step = index > this.focusIndex ? 1 : -1;
+      while (next >= 0 && next < this.segments.length && !this.segmentHasTag(this.segments[next], this.filterTag)) next += step;
+      if (next < 0 || next >= this.segments.length) return;
+    }
+    this.focusIndex = next;
     $$('#te-clip-grid .clip-card').forEach((card) => {
       const focused = Number(card.dataset.index) === this.focusIndex;
       card.classList.toggle('focused', focused);
@@ -1420,6 +1449,7 @@ window.__meera = {
 
 // ── Boot ───────────────────────────────────────────────────────────────────
 (async () => {
+  initI18n();
   const settings = await loadSettings();
   const restored = applyForm(settings.form);
   if (!restored) applyForm(applyGoal(collectForm(), 'highlights'));

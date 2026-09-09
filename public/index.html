@@ -24,6 +24,7 @@
           <button class="step" type="button" data-step="review" disabled><span class="n">4</span>Review</button>
           <button class="step" type="button" data-step="done" disabled><span class="n">5</span>Done</button>
         </nav>
+        <select id="uiLanguage" class="ui-language" aria-label="Language"><option value="en">English</option><option value="hi">हिन्दी</option></select>
         <div id="health" class="health"><span class="dot"></span><span>Checking</span></div>
       </header>
 
@@ -379,7 +380,7 @@
                           <label class="check"><input id="audioMastering" name="audioMastering" type="checkbox" checked> Even out loudness</label>
                           <label class="check" title="Cuts low-frequency wind roar common on action-cam and drone audio."><input id="windReduction" name="windReduction" type="checkbox"> Reduce wind noise</label>
                           <label class="check" title="Neural noise removal tuned for voices. Off by default because it also strips music and ambience."><input id="speechDenoise" name="speechDenoise" type="checkbox"> Neural voice denoise (removes background sound)</label>
-                          <label class="check" title="Smooths camera shake on handheld clips (two passes per shaky clip, so those clips render about twice as slowly). Steady clips are left alone."><input id="stabilize" name="stabilize" type="checkbox"> Stabilise shaky clips (slower)</label>
+                          <label class="check" title="Smooths camera shake using two analysis passes per clip, so the render takes about twice as long. Steady footage is left looking the same."><input id="stabilize" name="stabilize" type="checkbox"> Stabilise camera shake (slower)</label>
                           <div class="check-detail" id="denoiseDetail" hidden>
                             <div class="field">
                               <label for="speechDenoiseStrength">Denoise strength <span id="denoise-strength-value" class="mono">70%</span></label>

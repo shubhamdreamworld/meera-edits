@@ -563,7 +563,11 @@ export function filterLikelyHallucinations(segments, audio = null, sampleRate = 
 // measurement: forward slashes plus a single-backslash-escaped colon works,
 // while both the raw path and a double-escaped colon fail.
 function escapeSubtitlePath(filePath) {
-  return filePath.replace(/\\/g, '/').replace(/:/g, '\\:');
+  return filePath
+    .replace(/\\/g, '/')
+    .replace(/:/g, '\\:')
+    // Folders like "D:\Shubham's edits" otherwise end the quoted value early.
+    .replace(/'/g, "'\\\\''");
 }
 
 // Three looks. ASS colours are &HAABBGGRR. "classic" is the readable default;
@@ -626,7 +630,21 @@ export function subtitleStyle(config = {}) {
 // This is the default because captions should not be painted permanently onto
 // someone's video — and it is also far cheaper than burning in, since both
 // streams are copied rather than re-encoded.
-export async function embedSoftSubtitles(videoPath, srtPath, outputPath, tools, onLog) {
+// ISO 639-2 codes for the languages the app offers, for the subtitle track's
+// metadata. Players show this in their subtitle menu.
+const SUBTITLE_LANGUAGE_CODES = {
+  en: 'eng', hi: 'hin', mr: 'mar', gu: 'guj', pa: 'pan', bn: 'ben', ta: 'tam',
+  te: 'tel', ur: 'urd', es: 'spa', fr: 'fra', de: 'deu', pt: 'por', ar: 'ara',
+  zh: 'zho', ja: 'jpn'
+};
+
+export function subtitleLanguageCode(config = {}) {
+  if (config.captionsTranslate === true) return 'eng';
+  const code = normalizeCaptionLanguage(config.captionsLanguage);
+  return SUBTITLE_LANGUAGE_CODES[code] || 'und';
+}
+
+export async function embedSoftSubtitles(videoPath, srtPath, outputPath, tools, onLog, config = {}) {
   onLog('Captions: adding a subtitle track the viewer can switch on or off.');
   await runProcess(tools.ffmpegPath, [
     '-hide_banner', '-y',
@@ -638,7 +656,7 @@ export async function embedSoftSubtitles(videoPath, srtPath, outputPath, tools, 
     '-c:v', 'copy',
     '-c:a', 'copy',
     '-c:s', 'mov_text',
-    '-metadata:s:s:0', 'language=eng',
+    '-metadata:s:s:0', `language=${subtitleLanguageCode(config)}`,
     '-metadata:s:s:0', 'title=Captions',
     // Leave the track present but not force-displayed, so players only show it
     // when the viewer asks for it.
@@ -650,6 +668,9 @@ export async function embedSoftSubtitles(videoPath, srtPath, outputPath, tools, 
 }
 
 // The subtitles video filter for a given .srt, usable inside any -vf chain.
+// `srtPath` may be a bare file name, in which case ffmpeg must be run with
+// its working directory set to the folder that holds it (see renderTimeline).
+// That is the only form that survives a folder name containing an apostrophe.
 export function subtitlesFilter(srtPath, config = {}) {
   return `subtitles='${escapeSubtitlePath(srtPath)}':force_style='${subtitleStyle(config)}'`;
 }

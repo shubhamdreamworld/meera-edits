@@ -548,12 +548,17 @@ describe('bilingual captions', () => {
 });
 
 describe('finishing helpers', () => {
-  it('computes clip offsets with transition overlaps', () => {
+  it('computes clip offsets with transition overlaps, including the one-frame dissolve margin', () => {
     expect(timelineOffsets([4, 4, 4], { transitionEnabled: false }, 0.5)).toEqual([0, 4, 8]);
-    const withFades = timelineOffsets([4, 4, 4], { transitionEnabled: true }, 0.5);
+    // The assembler starts each dissolve one frame early, so the captions must
+    // shift by the same amount or they drift later through a long cut.
+    const withFades = timelineOffsets([4, 4, 4], { transitionEnabled: true, fps: 30 }, 0.5);
     expect(withFades[0]).toBe(0);
-    expect(withFades[1]).toBeCloseTo(3.5, 5);
-    expect(withFades[2]).toBeCloseTo(7, 5);
+    expect(withFades[1]).toBeCloseTo(4 - 0.5 - 1 / 30, 5);
+    expect(withFades[2]).toBeCloseTo(8 - 2 * (0.5 + 1 / 30), 5);
+    // A different frame rate changes the margin.
+    const at60 = timelineOffsets([4, 4], { transitionEnabled: true, fps: 60 }, 0.5);
+    expect(at60[1]).toBeCloseTo(4 - 0.5 - 1 / 60, 5);
   });
   it('builds chapters from consecutive clips sharing a strong scene tag', () => {
     const tag = (id, score) => ({ id, score });

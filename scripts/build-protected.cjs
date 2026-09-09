@@ -92,7 +92,11 @@ process.on('SIGTERM', () => { restore(); process.exit(1); });
 
 try {
   backupAndObfuscate();
-  execSync('npx electron-builder --win nsis', { stdio: 'inherit', cwd: ROOT });
+  // Extra arguments are forwarded, so "build-protected.cjs --config
+  // electron-builder.lite.json" builds the Lite installer from the same
+  // obfuscated sources instead of a second, readable build.
+  const extra = process.argv.slice(2).map((argument) => (/[\s"]/.test(argument) ? JSON.stringify(argument) : argument)).join(' ');
+  execSync(`npx electron-builder --win nsis${extra ? ` ${extra}` : ''}`, { stdio: 'inherit', cwd: ROOT });
 } finally {
   restore();
 }

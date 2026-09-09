@@ -510,3 +510,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ── Header language picker ─────────────────────────────────────────────── */
+header { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+.ui-language { width: auto; min-height: 32px; padding: 4px 28px 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; color: var(--soft); background-color: var(--surface); border-color: var(--line); background-position: right 10px center; justify-self: end; }

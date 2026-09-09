@@ -64,7 +64,9 @@ export function buildChapters(timeline) {
       cursor += Number(segment.duration) || 0;
       continue;
     }
-    const tags = Array.isArray(segment.tags) ? segment.tags : [];
+    // Tags are usually {id, score, group}, but a clip restored from the
+    // skipped list carries plain strings.
+    const tags = (Array.isArray(segment.tags) ? segment.tags : []).map((tag) => (typeof tag === 'string' ? { id: tag } : tag)).filter((tag) => tag && tag.id);
     const place = tags.find((tag) => (tag.group === 'place' || tag.group === 'light') && Number(tag.score) >= 0.25) || tags[0];
     const key = place ? String(place.id).toLowerCase() : null;
     if (key && (!current || current.key !== key)) {
@@ -855,7 +857,10 @@ function resolveAutoTarget(config, videos, onLog) {
   const total = videos.reduce((sum, video) => sum + (Number(video.duration) || 0), 0);
   const target = Math.round(Math.max(40, Math.min(360, total * 0.12)));
   onLog(`Auto length: about ${formatSeconds(target)} of highlights from ${formatSeconds(total)} of footage.`);
-  return { ...config, durationMode: 'target', targetDuration: target };
+  // targetMode becomes 'fixed': the length is now decided, and a second pass
+  // through normalizeConfig (every variant of a multi-export run) must not
+  // reset it to the default.
+  return { ...config, durationMode: 'target', targetMode: 'fixed', targetDuration: target };
 }
 
 function throwIfAborted() {
@@ -1545,7 +1550,10 @@ function removeConsecutiveSimilar(timeline, config, onLog = () => {}) {
     if (prev && !prev.isRecap) {
       const sameSource = prev.filePath === current.filePath;
       const sameCluster = current.similarityCluster && prev.similarityCluster === current.similarityCluster;
-      const veryClose = sameSource && Math.abs(current.start - prev.start) < prev.duration + 2;
+      // Two windows are "very close" only when they actually overlap. Adjacent
+      // windows (a long video scanned end to end) are different moments, and
+      // treating them as repeats used to throw away most of a full journey.
+      const veryClose = sameSource && current.start < prev.start + prev.duration - 0.05 && current.start > prev.start - prev.duration + 0.05;
       if (sameCluster || veryClose) {
         // Never drop a source video entirely: keep it if this is its last segment.
         if (current.score <= prev.score) {
@@ -1663,6 +1671,11 @@ export function timelineFromOverride(config, videos, onLog = () => {}) {
       duration,
       hasAudio: video.hasAudio !== false,
       orientation: video.orientation || 'landscape',
+      width: video.width,
+      height: video.height,
+      rawWidth: video.rawWidth,
+      rawHeight: video.rawHeight,
+      codec: video.codec,
       sourceDuration,
       createdAt: video.createdAt,
       score: Number.isFinite(entry.score) ? entry.score : 0.8,
@@ -1803,6 +1816,14 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   }, {});
   const timeSummary = Object.entries(timeSources).map(([key, count]) => `${count} by ${key}`).join(', ');
   onLog(`Shooting time source: ${timeSummary}.`);
+  // Embedded times are absolute (UTC); a timestamp in a file name is the
+  // camera's local wall clock. Mixing both in one folder can offset part of
+  // the timeline by the timezone, which looks like scrambled order.
+  const metadataCount = Object.entries(timeSources).filter(([key]) => /creation_time|metadata/i.test(key)).reduce((sum, [, count]) => sum + count, 0);
+  const filenameCount = timeSources['file name timestamp'] || 0;
+  if (metadataCount && filenameCount) {
+    onLog('Note: some clips are ordered by their embedded time and some by the timestamp in their name. If the order looks shifted by a few hours, that is why.');
+  }
   const fileTimeCount = timeSources['file time'] || 0;
   if (fileTimeCount && videos.length > 1) {
     onLog(`Note: ${fileTimeCount} video${fileTimeCount === 1 ? ' has' : 's have'} no embedded or filename timestamp, so file time was used. If those clips look out of order, that is why.`);
@@ -1900,8 +1921,13 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
     segment.reasons = reasons;
   }
 
+  // Speech is recognised from each source clip, not from the finished mix:
+  // the mix has background music over the voices, which makes Whisper collapse
+  // into a repeated-word loop (measured: a whole Hindi cut came out as one
+  // repeated word and was thrown away by the repetition guard).
+  if (tunedConfig.captions === true) await attachClipTranscripts(timeline, tools, tunedConfig, onLog);
+
   if (callbacks.onTimelineReady && tunedConfig.timelineEdit) {
-    if (tunedConfig.captions === true) await attachClipTranscripts(timeline, tools, tunedConfig, onLog);
     onLog('Timeline ready for review.');
     emitProgress(onProgress, {
       id: 'timeline-edit',
@@ -1975,10 +2001,12 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
         }
         return editedSegment;
       });
-      // A clip restored from the "skipped" list arrives out of order; the review
-      // screen has no reordering, so shooting order (recap first) is always the
-      // intended result.
-      const ordered = tunedConfig.orderStyle === 'hook'
+      // The review screen can reorder clips (drag and drop), and the main
+      // process returns them in that order. Keep it. Only when no clip carries
+      // an explicit order, and the cut is not hook-first, fall back to
+      // shooting order (a clip restored from the skipped list arrives last).
+      const userOrdered = editedWithMetadata.some((segment) => Number.isFinite(Number(segment.editOrder)));
+      const ordered = userOrdered || tunedConfig.orderStyle === 'hook' || tunedConfig.orderStyle === 'arc'
         ? editedWithMetadata
         : [...editedWithMetadata].sort((a, b) => {
           if (Boolean(a.isRecap) !== Boolean(b.isRecap)) return a.isRecap ? -1 : 1;
@@ -1987,6 +2015,11 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
           return (a.start ?? 0) - (b.start ?? 0);
         });
       timeline = annotateTimelineMusicNeeds(ordered, tunedConfig);
+      // Clips added back from the skipped list were not transcribed before the
+      // review; without this their speech would be missing from the captions.
+      if (tunedConfig.captions === true && timeline.some((segment) => !Array.isArray(segment.captions))) {
+        await attachClipTranscripts(timeline.filter((segment) => !Array.isArray(segment.captions)), tools, tunedConfig, onLog);
+      }
       const restored = timeline.filter((segment) => !preReviewTimeline.some((original) => original.id === segment.id)).length;
       onLog(`Timeline updated: ${timeline.length} segment${timeline.length === 1 ? '' : 's'} after edits${restored ? ` (${restored} restored from skipped clips)` : ''}.`);
     }
@@ -2203,6 +2236,7 @@ function buildSingleVariantConfig(baseConfig, variantKey) {
     youtube: baseConfig.output,
     shorts: baseConfig.output,
     square: baseConfig.output,
+    instagram: baseConfig.output,
     teaser: baseConfig.output,
     broll: baseConfig.output
   };
@@ -2344,6 +2378,8 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
   // best-of picks trim to the peak inside a window, so the short windows serve
   // the long variants too (they grow across strong neighbours), while 12 s
   // windows cannot be turned into good 3 s beats.
+  // A saved project names its own cuts; every variant renders exactly those.
+  const overrideTimeline = timelineFromOverride(baseConfig, videos, onLog);
   const wantsShortForm = variants.some((variant) => variant.config.clipStyle === 'short');
   const analysisConfig = wantsShortForm && baseConfig.clipStyle !== 'short'
     ? { ...baseConfig, clipStyle: 'short', shortClipSeconds: Math.max(3.2, ensureNumber(baseConfig.shortClipSeconds, 3.2)), selectionStyle: 'best' }
@@ -2351,6 +2387,18 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
   if (analysisConfig !== baseConfig) onLog('Analysis uses short overlapping windows so the reel can cut on the best beats.');
   const scoredCandidates = await scoreCandidates(videos, tools, analysisConfig, onLog);
   throwIfAborted();
+
+  // Long variants (a full video, a journey cut) need their own longer windows:
+  // short beats cannot be stitched into a watchable long edit, and the journey
+  // pickers do not grow clips. The decode work is cached, so this second pass
+  // is cheap.
+  const wantsLongForm = variants.some((variant) => variant.config.clipStyle !== 'short' && variant.key !== 'broll');
+  let longCandidates = scoredCandidates;
+  if (analysisConfig !== baseConfig && wantsLongForm) {
+    onLog('Scoring longer windows for the full-length export (reusing the same decode).');
+    longCandidates = await scoreCandidates(videos, tools, baseConfig, onLog);
+    throwIfAborted();
+  }
   emitProgress(onProgress, {
     id: 'analysis',
     label: 'Analysis',
@@ -2375,12 +2423,15 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     const config = normalizeConfig(variant.config);
     let selected;
 
-    if (variant.key === 'broll') {
-      selected = pickBrollSegments(scoredCandidates, config, onLog);
+    const pool = config.clipStyle === 'short' ? scoredCandidates : longCandidates;
+    if (overrideTimeline) {
+      selected = overrideTimeline.map((segment) => ({ ...segment }));
+    } else if (variant.key === 'broll') {
+      selected = pickBrollSegments(pool, config, onLog);
     } else {
       // Long variants analysed with short windows: let their picks grow to a
       // natural length around the strongest beats.
-      const variantConfig = config.clipStyle === 'short' || analysisConfig === baseConfig
+      const variantConfig = config.clipStyle === 'short' || pool !== scoredCandidates || analysisConfig === baseConfig
         ? config
         : { ...config, clipGrowth: true, maxClipSeconds: Math.max(ensureNumber(config.maxClipSeconds, 0), ensureNumber(config.segmentSeconds, 12)) };
       onLog(config.selectionStyle === 'best'
@@ -2388,16 +2439,21 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
         : isFullDurationMode(config)
           ? 'Selection: full journey, every usable moment in shooting order.'
           : `Selection: journey highlights around ${formatSeconds(config.targetDuration)}, every video represented.`);
-      selected = selectSegmentsFromCandidates(scoredCandidates, variantConfig, onLog);
+      selected = selectSegmentsFromCandidates(pool, variantConfig, onLog);
       if (config.selectionStyle !== 'best') {
-        selected = ensureAllVideosRepresented(selected, scoredCandidates, videos, config, onLog);
-        logJourneyCoverage(selected, videos, scoredCandidates, onLog);
+        selected = ensureAllVideosRepresented(selected, pool, videos, config, onLog);
+        logJourneyCoverage(selected, videos, pool, onLog);
       }
     }
 
-    const recapSegments = buildRecapSegments(selected, config);
+    const recapSegments = overrideTimeline ? [] : buildRecapSegments(selected, config);
     let timeline = recapSegments.length ? [...recapSegments, ...selected] : selected;
-    timeline = await snapTimelineToSpeechEnds(timeline, tools, config, onLog);
+    if (!overrideTimeline && config.orderStyle === 'arc') {
+      timeline = orderByStoryArc(timeline);
+      onLog('Order: story arc, opening on the strongest moment, building up, ending on the runner-up.');
+    }
+    if (!overrideTimeline) timeline = await snapTimelineToSpeechEnds(timeline, tools, config, onLog);
+    if (config.captions === true) await attachClipTranscripts(timeline, tools, config, onLog);
     timeline = await alignReelToMusic(timeline, tools, config, onLog);
     timeline = removeDuplicateTimelineFootage(timeline, onLog);
     timeline = removeConsecutiveSimilar(timeline, config, onLog);

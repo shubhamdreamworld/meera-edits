@@ -21,7 +21,7 @@ Options:
   --target-duration           Final video duration in seconds
   --segment-seconds           Candidate clip length in seconds
   --performance-mode          turbo, balanced, or quality
-  --min-score                 Quality threshold from 0 to 1, default 0.52
+  --min-score                 Quality threshold from 0 to 1, default 0.38
   --ai-analysis-mode          off, shortlist, or all for offline AI scoring depth
   --diversity-mode            on or off (avoid repeats)
   --max-similar-segments      Max segments per similar scene cluster
@@ -45,7 +45,7 @@ Options:
   --overlay-animation          fade, slide, or none
   --music-mode                 off, smart, or full (background music)
   --max-similar-videos         keep only the best N near-identical source videos, default 3
-  --video-similarity-threshold how similar videos must be to count as repeats, default 0.88
+  --video-similarity-threshold how similar videos must be to count as repeats, default 0.85 (0.955 with CLIP)
   --quality-enhance             true or false (light denoise + sharpen pass)
   --orientation-fix             true or false (flip upside-down footage upright)
   --color-grade                 true or false (match colour across different cameras)
@@ -53,7 +53,7 @@ Options:
   --smart-zoom                  true or false (subtle Ken Burns push-in on scenic shots)
   --representativeness          true or false (keep the most typical shot of each repeated scene)
   --audio-excitement            true or false (favour clips with a stand-out sound)
-  --ai-backbone                 mobilenet (default) or clip (CLIP ViT-B/32, understands shot quality)
+  --ai-backbone                 clip (default, CLIP ViT-B/32, understands shot quality) or mobilenet (faster, objects only)
   --output-quality              1080p (default), 1440p, 4k, or source (match the footage)
   --smart-reframe               true or false (portrait/square: crop to the key area, no letterbox bars)
   --captions                    true or false (offline auto-captions: switchable subtitle track + .srt)
@@ -136,7 +136,6 @@ function withCliValues(config, values) {
     resolution: 'resolution',
     fps: 'fps',
     music: 'music',
-    'auto-music': 'autoMusic',
     'music-mode': 'musicMode',
     'max-similar-videos': 'maxSimilarVideos',
     'video-similarity-threshold': 'videoSimilarityThreshold',
@@ -177,6 +176,7 @@ function withCliValues(config, values) {
     next.variants = Object.fromEntries(known.map((name) => [name, enableAll || requested.includes(name)]));
   }
 
+  if (values['auto-music']) next.autoMusic = true;
   if (values['dry-run']) next.dryRun = true;
   if (values['keep-temp']) next.keepTemp = true;
   if (values.flat) next.recursive = false;
@@ -254,7 +254,7 @@ async function main() {
       resolution: { type: 'string' },
       fps: { type: 'string' },
       music: { type: 'string' },
-      'auto-music': { type: 'string' },
+      'auto-music': { type: 'boolean' },
       'timeline-edit': { type: 'boolean' },
       'gpu-mode': { type: 'string' },
       'dry-run': { type: 'boolean' },
@@ -289,7 +289,7 @@ async function main() {
       if (variant.error) {
         console.log(`- ${variant.name}: FAILED (${variant.error.split('\n')[0]})`);
       } else {
-        console.log(`- ${variant.name}: ${variant.render?.outputPath || variant.output}`);
+        console.log(`- ${variant.name}: ${variant.render?.outputPath || `${variant.output} (planned, not rendered)`}`);
       }
     }
     const failedCount = result.variants.filter((variant) => variant.error).length;

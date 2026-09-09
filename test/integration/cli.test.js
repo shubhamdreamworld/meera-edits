@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '../..');
 
-const testInput = path.join(projectRoot, 'output', 'app-regression', 'input');
+// The test makes its own clips. It used to read a folder under output/, which
+// is gitignored, so the whole suite failed on a fresh clone.
+const testInput = path.join(projectRoot, '.tmp-test-input');
 const tmpOutput = path.join(projectRoot, '.tmp-test-output.mp4');
 
 // Use the bundled ffmpeg from the project
@@ -32,7 +34,43 @@ async function getVideoDuration(filePath) {
   }
 }
 
+// Four short synthetic clips with sound, so the integration test needs no
+// footage of its own and runs anywhere.
+async function makeTestClips() {
+  const { runProcess } = await import('../../src/ffmpeg.js');
+  await fs.mkdir(testInput, { recursive: true });
+  const existing = await findVideoFiles(testInput);
+  if (existing.length >= 4) return;
+  const clips = [
+    { name: 'clip-a.mp4', seconds: 4, pattern: 'testsrc2' },
+    { name: 'clip-b.mp4', seconds: 5, pattern: 'smptebars' },
+    { name: 'clip-c.mp4', seconds: 4, pattern: 'testsrc' },
+    { name: 'clip-d.mp4', seconds: 6, pattern: 'testsrc2' }
+  ];
+  for (const clip of clips) {
+    const target = path.join(testInput, clip.name);
+    try {
+      await fs.access(target);
+      continue;
+    } catch {
+      // Not there yet: make it.
+    }
+    await runProcess(ffmpegPath, [
+      '-hide_banner', '-v', 'error', '-y',
+      '-f', 'lavfi', '-i', `${clip.pattern}=size=640x360:rate=30:duration=${clip.seconds}`,
+      '-f', 'lavfi', '-i', `sine=frequency=320:duration=${clip.seconds}:sample_rate=48000`,
+      '-shortest', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac',
+      target
+    ], { collectStderr: true, timeoutMs: 120000 });
+  }
+}
+
 async function findVideoFiles(dir) {
+  try {
+    await fs.access(dir);
+  } catch {
+    return [];
+  }
   const entries = await fs.readdir(dir, { withFileTypes: true });
   const files = entries
     .filter(e => e.isFile() && /\.(mp4|mov|avi|mkv)$/i.test(e.name))
@@ -44,6 +82,7 @@ describe('CLI Integration', () => {
   let inputFiles;
 
   beforeAll(async () => {
+    await makeTestClips();
     inputFiles = await findVideoFiles(testInput);
     // Clean up any previous test output
     try { await fs.unlink(tmpOutput); } catch {}

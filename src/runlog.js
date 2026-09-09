@@ -27,7 +27,10 @@ export function createRunLog(inputPath, config = {}) {
     // The input can be a folder of clips or a single file; log beside either.
     const stat = fs.existsSync(resolved) ? fs.statSync(resolved) : null;
     const dir = stat && stat.isFile() ? path.dirname(resolved) : resolved;
-    fs.mkdirSync(dir, { recursive: true });
+    // Never create a folder for a path the user mistyped: the run is about to
+  // fail with "no videos found", and an empty folder with a log in it is worse
+  // than no log.
+  if (!fs.existsSync(dir)) return null;
     target = path.join(dir, LOG_FILE_NAME);
   } catch {
     target = null;
@@ -49,7 +52,7 @@ export function createRunLog(inputPath, config = {}) {
       `Meera Edits run started ${timestamp()}`,
       `Input:  ${config.input || inputPath}`,
       `Output: ${config.output || '(not set)'}`,
-      `Mode:   ${config.performanceMode || 'balanced'} | duration: ${config.durationMode || 'full'} | music: ${config.musicMode || 'off'}`,
+      `Mode:   ${config.performanceMode || 'balanced'} | duration: ${config.durationMode || 'full'} | music: ${config.musicMode || 'smart'}`,
       '='.repeat(72)
     ].join('\n');
     write(header);

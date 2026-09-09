@@ -203,10 +203,10 @@ Outputs are named from the base `--output` path, e.g. `trip.youtube.mp4`, `trip.
 - `--flat`: scan only the selected folder
 - `--skip-audio-analysis`: faster visual-only scoring
 - `maxSimilarVideos` (config/desktop, default 3): when many source videos are near-identical (repeated takes of the same scene), keep only the best few and skip the rest entirely rather than sampling from every one
-- `videoSimilarityThreshold` (config/desktop, default 0.88): how similar two source videos must be (AI embedding cosine similarity, or perceptual hash if AI is off) to count as the same repeated footage
+- `videoSimilarityThreshold` (default 0.85; 0.955 when the CLIP backbone is active)): how similar two source videos must be (AI embedding cosine similarity, or perceptual hash if AI is off) to count as the same repeated footage
 - `qualityEnhance` (config/desktop, default on for `balanced`/`quality`, off for `turbo`): applies a light denoise + sharpen pass to every rendered clip
 - `recapEnabled` (config/desktop, default off): prepend a fast highlights teaser before the chronological timeline — off by default so a plain run stays strictly in shooting-time order
-- `orientationFix` (config/desktop, default on): detects footage shot upside down and flips it the right way up at render time
+- `orientationFix` (default off: it can misread a blue object as sky)): detects footage shot upside down and flips it the right way up at render time
 - `colorGrade` (config/desktop/`--color-grade`, default off): colour-matches the final-cut clips toward one consistent look, so footage from different cameras (e.g. a drone and an action cam) stops jumping in tone. Conservative and clamped — a legitimately warm sunset or blue river is nudged, not neutralised. Tune with `colorGradeStrength` (0-1, default 0.5)
 - `windReduction` (config/desktop/`--wind-reduction`, default off): raises the voice high-pass to 120 Hz and denoises harder to cut the low-frequency wind roar common on action-cam and drone audio
 - `smartZoom` (config/desktop/`--smart-zoom`, default off): adds a subtle slow push-in (Ken Burns, ~4% over the clip) to keep long scenic shots feeling alive; kept gentle so it never looks gimmicky
@@ -265,7 +265,7 @@ models\builtin\mobilenetv2-10.onnx
 
 ### Best-quality backbone: CLIP ViT-B/32 (optional)
 
-A second, stronger backbone is bundled: **OpenAI CLIP ViT-B/32** (int8 ONNX, MIT-licensed). It is the **default** since 0.4 (`aiBackbone: 'clip'`); choose `mobilenet` for a faster pass that only recognises objects. Because CLIP embeddings are compressed (any two outdoor shots sit above 0.85 cosine), the duplicate-detection thresholds default to 0.955 (whole videos) and 0.94 (segments) when CLIP is active; MobileNet keeps 0.85 and 0.9.
+A second, stronger backbone is bundled: **OpenAI CLIP ViT-B/32** (int8 ONNX, MIT-licensed). It is the **default** since 0.4 (`aiBackbone: 'clip'`); choose `mobilenet` for a faster pass that only recognises objects. Because CLIP embeddings are compressed (any two outdoor shots sit above 0.85 cosine), the duplicate-detection thresholds default to 0.955 (whole videos) and 0.96 (segments) with the default single-pass engine, 0.94 with the legacy engine; MobileNet keeps 0.85 and 0.9.
 
 Why it matters: MobileNetV2 is an ImageNet *classifier* — it recognises objects but cannot judge whether a shot is *good*. CLIP was trained to align images with language, so it scores each frame against text-prompt pairs with no training of our own — `"a beautiful photo"` vs `"an ugly photo"`, `"a sharp photo"` vs `"a blurry photo"` (the CLIP-IQA method, [arXiv 2308.13094](https://arxiv.org/pdf/2308.13094)). This measurably separates good footage from bad: on validation, a clean frame scored ~0.88 while a blurred/dark/noisy copy scored ~0.26 — a gap MobileNetV2 cannot produce. Its 512-dimensional image embedding is also a far stronger scene fingerprint, improving dedup, clustering, and representativeness.
 

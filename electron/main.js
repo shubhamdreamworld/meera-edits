@@ -271,6 +271,19 @@ function listVideoFiles(folder) {
   return out;
 }
 
+// Files this app wrote (the exports and their sidecars) must never count as
+// new footage, or finishing a video would offer to make a video of itself.
+const producedFiles = new Set();
+
+function rememberProducedFiles(paths = []) {
+  for (const file of paths) {
+    if (!file) continue;
+    const resolved = path.resolve(String(file)).toLowerCase();
+    producedFiles.add(resolved);
+    if (folderWatch?.known) folderWatch.known.add(resolved);
+  }
+}
+
 function stopFolderWatch() {
   if (folderWatch?.watcher) {
     try { folderWatch.watcher.close(); } catch { /* already closed */ }
@@ -294,7 +307,7 @@ function startFolderWatch(folder) {
       if (size < 0) { state.pending.delete(file); continue; }
       if (size !== seenSize) { state.pending.set(file, size); continue; } // still copying
       state.pending.delete(file);
-      if (!state.known.has(file)) {
+      if (!state.known.has(file) && !producedFiles.has(file)) {
         state.known.add(file);
         fresh.push(file);
       }
@@ -314,7 +327,7 @@ function startFolderWatch(folder) {
     state.watcher = fs.watch(resolved, { recursive: true }, (_event, name) => {
       if (!name) return;
       const full = path.join(resolved, String(name)).toLowerCase();
-      if (!isVideoFile(full) || state.known.has(full)) return;
+      if (!isVideoFile(full) || state.known.has(full) || producedFiles.has(full)) return;
       let size = -1;
       try { size = fs.statSync(full).size; } catch { return; }
       state.pending.set(full, size);
@@ -445,7 +458,10 @@ function mergeTimelineEdits(baseTimeline = [], editTimeline = [], rejected = [])
   const result = merged.map((segment, index) => {
     const ownIndex = Number.isInteger(Number(segment.editIndex)) ? Number(segment.editIndex) : index;
     const edit = editsByIndex.get(ownIndex);
-    if (!edit) return { ...segment, editIndex: ownIndex };
+    // A clip added back from the skipped list only exists while the review
+    // screen still lists it. When it disappears (undo), drop it again;
+    // an ordinary clip with no edit simply keeps its current state.
+    if (!edit) return { ...segment, editIndex: ownIndex, editRemoved: segment.restored ? true : Boolean(segment.editRemoved) };
 
     const sourceStart = Number(segment.start || 0);
     const sourceDuration = Math.max(0.1, Number(segment.duration || 0));
@@ -517,6 +533,19 @@ function finishJobControls(id) {
   jobControls.delete(id);
 }
 
+// The variant file names a run can produce, so the folder watcher can ignore
+// them all (mirrors deriveVariantOutputs in the editor).
+function deriveWatchExcludes(outputPath) {
+  const normalized = String(outputPath || '');
+  if (!normalized) return {};
+  const base = normalized.toLowerCase().endsWith('.mp4') ? normalized.slice(0, -4) : path.join(normalized, 'x');
+  const stem = normalized.toLowerCase().endsWith('.mp4') ? base : path.dirname(base);
+  const names = ['youtube', 'shorts', 'square', 'instagram', 'teaser', 'broll', 'draft'];
+  return normalized.toLowerCase().endsWith('.mp4')
+    ? Object.fromEntries(names.map((name) => [name, `${base}.${name}.mp4`]))
+    : Object.fromEntries(names.map((name) => [name, path.join(stem, `${name}.mp4`)]));
+}
+
 function startJob(config) {
   const id = uniqueId('desktop-edit');
   const job = {
@@ -531,6 +560,7 @@ function startJob(config) {
   };
 
   jobs.set(id, job);
+  rememberProducedFiles([config.output, ...Object.values(deriveWatchExcludes(config.output))]);
   journalUpsert({
     id,
     status: 'running',
@@ -598,12 +628,22 @@ function startJob(config) {
         const checkInterval = setInterval(() => {
           if (abort.signal.aborted) {
             clearInterval(checkInterval);
-            pendingTimelineEdit = null;
-            allowedMediaPaths.clear();
+            if (pendingTimelineEdit?.jobId === id) {
+              pendingTimelineEdit = null;
+              allowedMediaPaths.clear();
+            }
             resolve(null);
             return;
           }
-          if (pendingTimelineEdit && pendingTimelineEdit.confirmed) {
+          // Another job took over the review screen: this one can only render
+          // the cut it already has.
+          if (pendingTimelineEdit && pendingTimelineEdit.jobId !== id) {
+            clearInterval(checkInterval);
+            job.logs.push({ at: new Date().toISOString(), message: 'Another job opened the review screen; rendering this one without further edits.' });
+            resolve(null);
+            return;
+          }
+          if (pendingTimelineEdit && pendingTimelineEdit.jobId === id && pendingTimelineEdit.confirmed) {
             clearInterval(checkInterval);
             const edited = pendingTimelineEdit.timeline
               .filter((s) => !s.editRemoved)
@@ -631,6 +671,7 @@ function startJob(config) {
       finishJobControls(id);
       setTaskbarProgress(-1);
       const outputs = primaryOutputs(result);
+      rememberProducedFiles(outputs);
       const primary = Array.isArray(result?.variants) && result.variants.length ? result.variants[0] : result;
       if (outputs.length) {
         rememberRecent({
@@ -764,6 +805,11 @@ ipcMain.handle('open-project', async () => {
 
 ipcMain.handle('watch-folder', async (_event, folder) => startFolderWatch(folder));
 ipcMain.handle('unwatch-folder', async () => { stopFolderWatch(); return { ok: true }; });
+// The banner was acted on (or dismissed): start counting again from zero.
+ipcMain.handle('watch-seen', async () => {
+  if (folderWatch) folderWatch.newCount = 0;
+  return { ok: true };
+});
 
 ipcMain.handle('get-last-job', async () => {
   const entry = lastUnfinishedJob();
@@ -782,6 +828,12 @@ ipcMain.handle('get-last-job', async () => {
 ipcMain.handle('dismiss-last-job', async (_event, id) => {
   if (!id) return false;
   return journalUpdate(String(id), { dismissed: true });
+});
+
+ipcMain.handle('resume-last-job', async (_event, id) => {
+  if (!id) return { ok: false };
+  journalUpdate(String(id), { dismissed: true });
+  return { ok: true };
 });
 
 ipcMain.handle('save-settings', async (_event, patch = {}) => {

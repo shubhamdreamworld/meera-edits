@@ -1,0 +1,7 @@
+# Model files are verified against pinned SHA-256 hashes, so their bytes must
+# never be rewritten by git's line-ending conversion.
+models/** -text
+test/fixtures/** -text
+*.onnx binary
+*.wav binary
+*.mp4 binary

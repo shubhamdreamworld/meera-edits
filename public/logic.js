@@ -97,6 +97,12 @@ const num = (value, fallback) => {
 const on = (value) => value === true || value === 'on' || value === 'true';
 
 // Form values (name -> string | boolean) to the job config the pipeline takes.
+// How many separate files a run will export.
+export function enabledVariantCount(values = {}) {
+  return ['variantYoutube', 'variantShorts', 'variantSquare', 'variantInstagram', 'variantTeaser', 'variantBroll']
+    .filter((key) => values[key] === true || values[key] === 'on' || values[key] === 'true').length;
+}
+
 export function buildJobConfig(values, { desktop = false } = {}) {
   const goal = values.editGoal || 'highlights';
   const lengthChoice = String(values.targetLength || 'auto');
@@ -113,7 +119,9 @@ export function buildJobConfig(values, { desktop = false } = {}) {
     selectionStyle: bestOf ? 'best' : 'journey',
     clipStyle: 'auto',
     orderStyle: 'chronological',
-    peoplePriority: goal === 'family',
+    peoplePriority: values.peoplePriority === undefined || values.peoplePriority === ''
+      ? goal === 'family'
+      : on(values.peoplePriority),
     segmentSeconds: num(values.segmentSeconds, 12),
     shortClipSeconds: num(values.shortClipSeconds, 3.2),
     shortsSeconds: num(values.shortsSeconds, 45),
@@ -157,6 +165,7 @@ export function buildJobConfig(values, { desktop = false } = {}) {
     audioExcitement: on(values.audioExcitement),
     smartReframe: on(values.smartReframe),
     speechDenoise: on(values.speechDenoise),
+    speechDenoiseStrength: num(values.speechDenoiseStrength, 0.7),
     beatSync: values.beatSync === undefined ? true : on(values.beatSync),
     shotDetection: on(values.shotDetection),
     captions: on(values.captions),
@@ -177,8 +186,9 @@ export function buildJobConfig(values, { desktop = false } = {}) {
     voiceEnhance: on(values.voiceEnhance),
     audioMastering: on(values.audioMastering),
     musicMode: values.musicMode || 'smart',
-    // Review needs the desktop bridge for previews and thumbnails.
-    timelineEdit: desktop && on(values.timelineEdit),
+    // Review needs the desktop bridge for previews and thumbnails, and it can
+    // only show one timeline, so a run that exports several files skips it.
+    timelineEdit: desktop && on(values.timelineEdit) && enabledVariantCount(values) < 2,
     draftPreview: desktop && on(values.draftPreview),
     journeyCoverageMode: bestOf ? 'off' : (on(values.journeyCoverageEnabled) ? 'on' : 'off'),
     journeyCoverageClipSeconds: num(values.journeyCoverageClipSeconds, 1.5),
@@ -374,7 +384,7 @@ const TAG_WORDS = {
   lake: ['lake', 'lakes'],
   river: ['river', 'stream'],
   waterfall: ['waterfall', 'falls'],
-  mountains: ['mountain', 'mountains', 'hills', 'peak', 'peaks', 'himalaya', 'himalayas'],
+  mountains: ['mountain', 'mountains', 'hills', 'himalaya', 'himalayas'],
   forest: ['forest', 'jungle', 'woods', 'trees'],
   desert: ['desert', 'dunes'],
   snow: ['snow', 'snowy', 'ski', 'skiing'],
@@ -387,18 +397,18 @@ const TAG_WORDS = {
   temple: ['temple', 'temples', 'mandir', 'church', 'mosque', 'gurudwara', 'shrine'],
   monument: ['monument', 'fort', 'palace', 'ruins', 'taj'],
   garden: ['garden', 'park', 'flowers'],
-  indoors: ['indoors', 'inside', 'home', 'house', 'room'],
+  indoors: ['indoors', 'inside the house', 'at home', 'house', 'room'],
   restaurant: ['restaurant', 'cafe', 'dhaba'],
   hotel: ['hotel', 'resort'],
   airport: ['airport', 'flight', 'plane'],
   train: ['train', 'railway', 'metro'],
   sunset: ['sunset', 'sunrise', 'golden hour', 'dusk', 'dawn'],
   night: ['night', 'nights', 'evening', 'lights'],
-  aerial: ['aerial', 'drone', 'from above', 'bird'],
+  aerial: ['aerial', 'drone', 'from above', 'birds eye'],
   boat: ['boat', 'boats', 'ferry', 'cruise', 'ship'],
   swimming: ['swimming', 'swim', 'pool'],
   hiking: ['hiking', 'hike', 'trek', 'trekking', 'trail'],
-  sports: ['sports', 'match', 'game', 'cricket', 'football'],
+  sports: ['sports', 'cricket', 'football', 'match point', 'the game'],
   cycling: ['cycling', 'bike', 'bicycle'],
   food: ['food', 'eating', 'dinner', 'lunch', 'breakfast', 'meal', 'meals', 'cooking', 'snacks'],
   party: ['party', 'celebration', 'dancing', 'dance'],
@@ -408,13 +418,13 @@ const TAG_WORDS = {
   dog: ['dog', 'dogs', 'puppy'],
   cat: ['cat', 'cats', 'kitten'],
   wildlife: ['wildlife', 'animals', 'safari', 'birds', 'elephant', 'tiger'],
-  concert: ['concert', 'show', 'stage', 'live music'],
+  concert: ['concert', 'stage', 'live music', 'gig'],
   campfire: ['campfire', 'bonfire', 'camping'],
   selfie: ['selfie', 'selfies'],
   group: ['group', 'friends', 'everyone', 'family'],
   shopping: ['shopping', 'mall', 'shops'],
   driving: ['driving', 'drive', 'car', 'cars', 'bike ride'],
-  screen: ['screen']
+  screen: ['screen recording', 'screen share']
 };
 
 function wordIn(text, phrase) {
@@ -434,8 +444,10 @@ export function parseBrief(input) {
   let seconds = null;
   const secondsMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:-|\s)?\s*(sec|secs|second|seconds|s)\b/);
   const minutesMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:-|\s)?\s*(min|mins|minute|minutes)\b/);
-  if (secondsMatch) seconds = Number(secondsMatch[1]);
-  else if (minutesMatch) seconds = Number(minutesMatch[1]) * 60;
+  // "2 minutes 30 seconds" is both, not either.
+  if (minutesMatch || secondsMatch) {
+    seconds = (minutesMatch ? Number(minutesMatch[1]) * 60 : 0) + (secondsMatch ? Number(secondsMatch[1]) : 0);
+  }
   else if (/half a minute/.test(text)) seconds = 30;
   else if (/(one|a) minute\b/.test(text)) seconds = 60;
   else if (/under a minute|less than a minute/.test(text)) seconds = 60;
@@ -444,7 +456,9 @@ export function parseBrief(input) {
   else if (/ten minutes/.test(text)) seconds = 600;
 
   // Format and video type.
-  const wantsReel = /\b(reel|reels|short|shorts|vertical|tiktok|story|stories|9:16)\b/.test(text);
+  // "story" alone is too common ("a story arc", "the story of the trip") to
+  // mean a vertical video; only the plural Instagram sense counts.
+  const wantsReel = /\b(reel|reels|short|shorts|vertical|tiktok|stories|insta story|9:16)\b/.test(text);
   const wantsSquare = /\b(square|1:1)\b/.test(text);
   const wantsInstagramFeed = /\b(4:5|feed post|instagram post|insta post)\b/.test(text);
   const wantsLandscape = /\b(youtube|landscape|widescreen|16:9|full video)\b/.test(text);
@@ -511,6 +525,7 @@ export function parseBrief(input) {
   else if (values.targetLength) parts.push(`about ${Number(values.targetLength) >= 60 ? `${Math.round(Number(values.targetLength) / 60)} minute${Number(values.targetLength) >= 120 ? 's' : ''}` : `${values.targetLength} seconds`}`);
   if (preferTags.length) parts.push(`favouring ${preferTags.slice(0, 4).join(', ')}`);
   if (values.peoplePriority === true) parts.push('people first');
+  if (values.orderStyle === 'arc') parts.push('building up to the best');
   if (values.captions) parts.push(values.captionsTranslate ? 'English captions' : values.captionsLanguage ? `${Object.keys(languages).find((name) => languages[name] === values.captionsLanguage)} captions` : 'captions');
   if (values.musicMode === 'off') parts.push('no music');
   if (values.musicMode === 'full') parts.push('music throughout');

@@ -5,6 +5,40 @@ version are hosted on the [GitHub releases page](https://github.com/shubhamdream
 and the live [download page](https://meeraedits.netlify.app/download.html) lists
 them with this changelog.
 
+## v0.6.1 — unreleased (bug fix sweep, 2026-09-10)
+
+A full read of the code by four independent reviews, then every confirmed defect fixed and re-verified with real renders.
+
+**Wrong output (you would have seen this)**
+- **Reels from landscape footage were squashed.** The push-in resampled the frame into the vertical size *before* it had been cropped, so faces were stretched and the face-anchored crop did nothing at all. The push-in now runs last, on a frame that is already the right shape.
+- **"Stabilise" never stabilised anything.** The Windows path in the filter ended at the drive letter, the measurement file could not be read back, and the steadiness test never fired because the fast analysis engine's steadiness score saturates at 1.0. All three fixed; the option now stabilises every clip, as it says.
+- **An apostrophe in your text or folder name silently removed the overlay and the burned-in captions.** No amount of escaping survives ffmpeg's parsers, so the overlay text and the subtitle file are now handed over as files rather than as text in a command. "Shubham's trip: day 1, Goa" renders correctly, in a folder called "Shubham's edits".
+- **Captions were recognised from the finished mix, music and all**, which made the speech model collapse into a repeated word that the guard then threw away. Speech is now recognised from each source clip before the music is added.
+- **A single "Portrait 4:5" export ignored your chosen file name** and wrote to a default path.
+- **An automatic length became a flat 90 seconds** for every extra export in a pack.
+- **A full-length export in a pack was built from 4-second reel beats** and then pruned, losing about 60% of the footage. Long exports now get their own longer windows from the same decode.
+- **"Full journey" dropped most of a long video**, because consecutive windows from one file were treated as repeats of each other.
+- **Dragging clips into a new order in review was undone** before rendering.
+- **Undoing an "add back" left the clip in the video anyway.**
+- **Captions and chapter cards drifted later and later** through a cut with transitions, by one frame per cut.
+- **Changing the colour look or the denoiser reused clips rendered without them**, because neither was part of the clip cache key.
+- **A clip added back in review was never transcribed**, so its speech was missing from the captions.
+
+**Would have failed outright**
+- **Every installer build died at its first step**: the model downloads could not follow the redirects the host now sends. The Lite build also produced a full installer with unprotected source.
+
+**Also fixed**
+- The web server listened on every network interface with no authentication, so anyone on the same network could start jobs that read and write files. It now listens on this machine only, rejects oversized and malformed requests, and forgets finished jobs.
+- Without the CLIP model (the Lite installer) nothing was judged by the AI at all, silently. It now falls back to the smaller model and says so, as do the missing face, sound and denoise models.
+- A review that took more than five minutes in the browser silently discarded every edit.
+- Two jobs could run at once, invisibly fighting each other; the review screen could not be left; a resumed job was offered again for ever; the folder watcher counted Meera's own exports as new footage.
+- Restored clips made an "Undefined" chapter; the denoise strength slider did nothing; "people first" from a written brief was dropped; "2 minutes 30 seconds" was read as 30 seconds; "a story arc" was read as "a Reel"; everyday words ("home", "match", "show", "peak") were matched as scene tags.
+- The subtitle track is labelled with the language actually spoken, not always English.
+- A run that failed one export in a pack now says so on the finished screen.
+- A GPU encoder is only abandoned for a real encoder error, not for any failure.
+- The integration test makes its own clips instead of reading a folder that is not in the repository.
+- Documentation corrected where it disagreed with the code, and the bundled FFmpeg binaries are now declared as GPL with an offer of source.
+
 ## v0.6.0 — unreleased (work in progress, 2026-09-10)
 
 **Describe it in words, queue folders, save projects, and every export shape**

@@ -50,6 +50,10 @@ async function segmentCacheKey(segment, config) {
     qualityEnhance: config.qualityEnhance !== false,
     correctionRotation: Number(segment.correctionRotation) || 0,
     colorCorrection: segment.colorCorrection || null,
+    colorLook: String(config.colorLook || 'none'),
+    speechDenoise: config.speechDenoise === true,
+    speechDenoiseStrength: ensureNumber(config.speechDenoiseStrength, 0.7),
+    noiseFloorDb: ensureNumber(config.noiseFloorDb, -30),
     stabilize: config.stabilize === true,
     smartZoom: config.smartZoom === true,
     windReduction: config.windReduction === true,
@@ -250,6 +254,10 @@ async function runVideoEncode(tools, createArgs, config, onLog, options = {}) {
   } catch (error) {
     const encoder = normalizeVideoEncoder(config);
     if (encoder === 'libx264') throw error;
+    // Only an encoder problem justifies giving up the GPU for the whole job;
+    // a bad filter string would fail on the CPU too.
+    const reason = String(error?.stderrText || error?.message || '');
+    if (!/nvenc|qsv|amf|cannot load|no capable devices|device creation failed|openencodesessionex/i.test(reason)) throw error;
     onLog(`GPU encoder ${encoder} failed, switching to CPU libx264 fallback.`);
     config.videoEncoder = 'libx264';
     config.gpuActive = false;
@@ -264,12 +272,14 @@ function transitionOverlapSeconds(previousDuration, currentDuration, requested) 
   return Math.min(requested, prevDur * 0.35, currDur * 0.35);
 }
 
-function durationAfterTransitions(segmentDurations, requested) {
+function durationAfterTransitions(segmentDurations, requested, fps = 30) {
   if (!segmentDurations.length) return 0;
+  // Matches assembleTransitionBatch, which starts each dissolve one frame early.
+  const frameSeconds = 1 / Math.max(1, Number(fps) || 30);
   let total = Number(segmentDurations[0] || 0);
   for (let i = 1; i < segmentDurations.length; i += 1) {
     total += Number(segmentDurations[i] || 0);
-    total -= transitionOverlapSeconds(segmentDurations[i - 1], segmentDurations[i], requested);
+    total -= transitionOverlapSeconds(segmentDurations[i - 1], segmentDurations[i], requested) + frameSeconds;
   }
   return Math.max(0, total);
 }
@@ -297,6 +307,8 @@ function chunkIndexes(total, size) {
   return chunks;
 }
 
+let warnedNoDenoise = false;
+
 function voiceFilter(config) {
   const baseResample = 'aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS';
   if (config.voiceEnhance === false) {
@@ -310,6 +322,11 @@ function voiceFilter(config) {
   // Neural speech denoise (RNNoise) first when asked for: it needs 48 kHz and
   // wants unprocessed audio. Off by default because it also removes music and
   // ambience, which scenic footage usually wants to keep.
+  if (config.speechDenoise === true && !isDenoiseAvailable() && !warnedNoDenoise) {
+    warnedNoDenoise = true;
+    // Not fatal, but the user asked for something they are not getting.
+    console.warn('Meera Edits: neural voice denoise was requested but its model is not installed; the normal voice clean-up is used instead.');
+  }
   const denoise = config.speechDenoise === true && isDenoiseAvailable()
     ? voiceDenoiseFilter({ strength: ensureNumber(config.speechDenoiseStrength, 0.7), alignDelay: true })
     : null;
@@ -384,7 +401,9 @@ function escapeDrawtextValue(value) {
   return String(value)
     .replace(/\\/g, '/')
     .replace(/:/g, '\\:')
-    .replace(/'/g, "\\\\'");
+    // An apostrophe has to survive two parsers: end the quoted run, emit an
+    // escaped quote, start a new quoted run.
+    .replace(/'/g, "'\\\\''");
 }
 
 // World-class text overlay. Presets combine a font, a legibility treatment
@@ -402,7 +421,7 @@ const OVERLAY_PRESETS = {
   clean:      { font: 'segoe ui semibold', size: 0.044, plate: 'black@0.45',  outline: 0, upper: false, align: 'center' }
 };
 
-function buildOverlayFilter(config, durationSeconds) {
+function buildOverlayFilter(config, durationSeconds, textFileName = null) {
   let text = (config.overlayText || '').trim();
   if (!text) return null;
 
@@ -434,7 +453,9 @@ function buildOverlayFilter(config, durationSeconds) {
 
   const options = [
     fontFile ? `fontfile='${escapeDrawtextValue(fontFile)}'` : null,
-    `text='${escapeDrawtextValue(text)}'`,
+    // A file keeps punctuation out of the filtergraph entirely: apostrophes and
+    // commas in "Shubham's trip, day 1" cannot be escaped through drawtext.
+    textFileName ? `textfile='${textFileName}'` : `text='${escapeDrawtextValue(text)}'`,
     `alpha='${alphaExpr}'`,
     `fontsize=h*${preset.size}`,
     'fontcolor=white',
@@ -460,10 +481,14 @@ function buildOverlayFilter(config, durationSeconds) {
 // the transition overlaps between neighbours.
 export function timelineOffsets(renderedDurations, config, requestedTransition) {
   const offsets = [];
+  // The assembler shortens every clip by one frame before computing its
+  // crossfade offsets; without the same allowance here the captions drift
+  // later and later through a long cut.
+  const frameSeconds = 1 / Math.max(1, ensureNumber(config?.fps, 30));
   let cursor = 0;
   (renderedDurations || []).forEach((duration, index) => {
     const overlap = index > 0 && config.transitionEnabled && renderedDurations.length > 1
-      ? transitionOverlapSeconds(renderedDurations[index - 1], duration, requestedTransition)
+      ? transitionOverlapSeconds(renderedDurations[index - 1], duration, requestedTransition) + frameSeconds
       : 0;
     cursor -= overlap;
     offsets.push(Math.max(0, cursor));
@@ -567,8 +592,25 @@ async function fitToSize(inputPath, outputPath, durationSeconds, tools, config, 
 }
 
 // Plain drawtext filter for the single finishing pass (null when no overlay).
-function buildOverlayDrawtext(config) {
-  return buildOverlayFilter(config) || null;
+function buildOverlayDrawtext(config, textFileName = null) {
+  return buildOverlayFilter(config, 0, textFileName) || null;
+}
+
+// Everything the finishing pass needs to read by bare name, written into the
+// render's own temp folder. ffmpeg then runs with that folder as its working
+// directory, so no user-chosen path or punctuation reaches the parser.
+async function stageFinishingInputs(tempDir, config, srtPath) {
+  const staged = { overlayFile: null, subtitleFile: null };
+  const text = String(config.overlayText || '').trim();
+  if (text) {
+    staged.overlayFile = 'overlay.txt';
+    await fs.writeFile(path.join(tempDir, staged.overlayFile), text, 'utf8');
+  }
+  if (srtPath) {
+    staged.subtitleFile = 'captions.srt';
+    await fs.copyFile(srtPath, path.join(tempDir, staged.subtitleFile));
+  }
+  return staged;
 }
 
 function segmentAudioFilter(config) {
@@ -605,14 +647,17 @@ function colorCorrectionFilter(correction) {
 // Subtle slow push-in (Ken Burns) to keep long scenic shots feeling alive.
 // Opt-in (smartZoom). Kept gentle (~4% over the clip) so it never induces
 // motion sickness or looks gimmicky.
+// Subtle push-in. It MUST run after the frame has been cropped and scaled to
+// the output size: zoompan resamples its input into `s` without preserving
+// aspect, so zooming a 16:9 source straight into a 9:16 box squashes the
+// picture and makes the reframe crop a no-op.
 function smartZoomFilter(config, durationSeconds, fps) {
   if (config.smartZoom !== true) return '';
   const frames = Math.max(1, Math.round(Math.max(0.5, Number(durationSeconds) || 2) * fps));
   const maxZoom = 1.04;
   const step = (maxZoom - 1) / frames;
-  // zoompan needs an explicit output size; use the render resolution.
   const res = parseResolution(config.resolution);
-  return `zoompan=z='min(zoom+${step.toFixed(6)}\\,${maxZoom})':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${res.width}x${res.height}:fps=${fps},`;
+  return `,zoompan=z='min(zoom+${step.toFixed(6)}\\,${maxZoom})':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${res.width}x${res.height}:fps=${fps}`;
 }
 
 // Content-aware reframe: crop a target-shaped window at the salient horizontal
@@ -631,7 +676,12 @@ function reframeCropFilter(config, reframeOffsetX, resolution) {
 // vidstab reads its transforms file as a filter option, so the path needs the
 // same escaping as the subtitles filter: forward slashes and an escaped colon.
 function escapeFilterPath(filePath) {
-  return String(filePath).replace(/\\/g, '/').replace(/:/g, '\\:');
+  return String(filePath)
+    .replace(/\\/g, '/')
+    .replace(/:/g, '\\:')
+    // The value is wrapped in single quotes, so an apostrophe in a folder name
+    // ("D:\Shubham's edits") has to close and reopen the quoted run.
+    .replace(/'/g, "'\\\\''");
 }
 
 // Pass 2 of ffmpeg's vidstab: apply the camera-motion transforms measured in
@@ -639,7 +689,9 @@ function escapeFilterPath(filePath) {
 // zoom, and restoring a little sharpness lost to the resampling.
 function stabilizeFilter(transformsPath) {
   if (!transformsPath) return '';
-  return `vidstabtransform=input=${escapeFilterPath(transformsPath)}:zoom=1:optzoom=1:smoothing=15:interpol=bicubic,unsharp=5:5:0.6:3:3:0.3,`;
+  // The path must be quoted: the graph parser unescapes "\:" before the
+  // option parser splits on ":", so an unquoted "C:/..." ends at the drive.
+  return `vidstabtransform=input='${escapeFilterPath(transformsPath)}':zoom=1:optzoom=1:smoothing=15:interpol=bicubic,unsharp=5:5:0.6:3:3:0.3,`;
 }
 
 // Pass 1: measure the shake. Runs on the clip's window only.
@@ -656,7 +708,9 @@ async function detectStabilizeTransforms(segment, transformsPath, tools) {
     Number(segment.duration).toFixed(3),
     '-an',
     '-vf',
-    `${orientationFixFilter(segment.correctionRotation)}vidstabdetect=shakiness=6:accuracy=9:stepsize=6:result=${escapeFilterPath(transformsPath)}`,
+    // fileformat=ascii: the binary transforms file this build writes cannot be
+    // read back by vidstabtransform ("Cannot parse localmotion").
+    `${orientationFixFilter(segment.correctionRotation)}vidstabdetect=shakiness=6:accuracy=9:stepsize=6:fileformat=ascii:result='${escapeFilterPath(transformsPath)}'`,
     '-f',
     'null',
     '-'
@@ -666,13 +720,14 @@ async function detectStabilizeTransforms(segment, transformsPath, tools) {
 
 // Only clips that actually shake are stabilised: steady footage gains nothing
 // and would still pay two passes. Missing metrics count as shaky.
+// Measured on real footage: the fast analysis engine samples keyframes about a
+// second apart, so its steadiness score saturates at 1.0 even for handheld
+// clips. It cannot decide this. When the user turns stabilisation on, every
+// clip is stabilised; vidstab leaves genuinely steady footage almost
+// untouched, and its own detection pass is the real measurement.
 function segmentWantsStabilize(segment, config) {
   if (config.stabilize !== true) return false;
-  if (segment.isRecap) return false;
-  const stability = Number(segment?.metrics?.visual?.stabilityScore);
-  // The stability score saturates at 1 for anything reasonably smooth; only a
-  // perfectly steady (tripod, gimbal) clip is skipped when the user opted in.
-  return !Number.isFinite(stability) || stability < 0.985;
+  return !segment.isRecap;
 }
 
 // Named colour looks, applied after camera matching so every clip shares the
@@ -698,15 +753,17 @@ function renderFilter(config, correctionRotation = 0, correction = null, duratio
     + stabilizeFilter(stabilizeTransforms)
     + colorCorrectionFilter(correction)
     + colorLookFilter(config)
-    + qualityEnhanceFilter(config)
-    + smartZoomFilter(config, durationSeconds, fps);
+    + qualityEnhanceFilter(config);
+  const zoom = smartZoomFilter(config, durationSeconds, fps);
 
   const reframe = reframeCropFilter(config, reframeOffsetX, resolution);
   if (reframe) {
     return pre + [
       reframe,
       `scale=${resolution.width}:${resolution.height}`,
-      'setsar=1',
+      'setsar=1'
+    ].join(',') + zoom + [
+      '',
       'setpts=PTS-STARTPTS',
       `fps=${fps}`,
       'format=yuv420p'
@@ -717,7 +774,9 @@ function renderFilter(config, correctionRotation = 0, correction = null, duratio
     return pre + [
       `scale=${resolution.width}:${resolution.height}:force_original_aspect_ratio=increase`,
       `crop=${resolution.width}:${resolution.height}`,
-      'setsar=1',
+      'setsar=1'
+    ].join(',') + zoom + [
+      '',
       'setpts=PTS-STARTPTS',
       `fps=${fps}`,
       'format=yuv420p'
@@ -729,14 +788,16 @@ function renderFilter(config, correctionRotation = 0, correction = null, duratio
       'split[bg][fg]',
       `[bg]scale=${resolution.width}:${resolution.height}:force_original_aspect_ratio=increase,crop=${resolution.width}:${resolution.height},boxblur=28:1,eq=brightness=-0.05:saturation=0.82[base]`,
       `[fg]scale=${resolution.width}:${resolution.height}:force_original_aspect_ratio=decrease[fit]`,
-      `[base][fit]overlay=(W-w)/2:(H-h)/2,setsar=1,setpts=PTS-STARTPTS,fps=${fps},format=yuv420p`
+      `[base][fit]overlay=(W-w)/2:(H-h)/2,setsar=1${zoom},setpts=PTS-STARTPTS,fps=${fps},format=yuv420p`
     ].join(';');
   }
 
   return pre + [
     `scale=${resolution.width}:${resolution.height}:force_original_aspect_ratio=decrease`,
     `pad=${resolution.width}:${resolution.height}:(ow-iw)/2:(oh-ih)/2`,
-    'setsar=1',
+    'setsar=1'
+  ].join(',') + zoom + [
+    '',
     'setpts=PTS-STARTPTS',
     `fps=${fps}`,
     'format=yuv420p'
@@ -1255,7 +1316,7 @@ async function assembleWithTransitions(segmentPaths, segmentDurations, outputPat
         total: totalUnits,
         status: 'running'
       });
-      return { batchPath, duration: probed || durationAfterTransitions(batchDurations, ensureNumber(config.transitionSeconds, 0.45)) };
+      return { batchPath, duration: probed || durationAfterTransitions(batchDurations, ensureNumber(config.transitionSeconds, 0.45), ensureNumber(config.fps, 30)) };
     });
     for (const result of batchResults) {
       nextPaths.push(result.batchPath);
@@ -1452,7 +1513,7 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
   if (config.stabilize === true) {
     const stabilizedCount = usableItems.filter((item) => item.stabilized).length;
     onLog(stabilizedCount
-      ? `Stabilised ${stabilizedCount} of ${usableItems.length} clip${usableItems.length === 1 ? '' : 's'}${stabilizedCount < usableItems.length ? ' (the rest were already steady or came from the cache)' : ''}.`
+      ? `Stabilised ${stabilizedCount} of ${usableItems.length} clip${usableItems.length === 1 ? '' : 's'}${stabilizedCount < usableItems.length ? ' (the rest came from the cache)' : ''}.`
       : 'Stabilisation was on but no clip needed it (all steady, or all reused from the cache).');
   }
   const renderSegments = usableItems.map((item) => item.segment);
@@ -1463,7 +1524,7 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
   const renderedDurations = usableItems.map((item, index) => (item.duration > 0 ? item.duration : renderSegments[index].duration));
   const requestedTransition = Math.max(0, ensureNumber(config.transitionSeconds, 0.45));
   let totalDuration = config.transitionEnabled && renderedSegments.length > 1
-    ? durationAfterTransitions(renderedDurations, requestedTransition)
+    ? durationAfterTransitions(renderedDurations, requestedTransition, ensureNumber(config.fps, 30))
     : renderedDurations.reduce((sum, duration) => sum + duration, 0);
   const assembledPath = path.join(tempDir, 'assembled.mp4');
   if (config.transitionEnabled && renderedSegments.length > 1) {
@@ -1580,16 +1641,7 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
       // speech recognition again on the mixed cut.
       const reviewed = renderSegments.some((segment) => Array.isArray(segment?.captions));
       if (reviewed) {
-        const offsets = [];
-        let cursor = 0;
-        renderedDurations.forEach((duration, index) => {
-          const overlap = index > 0 && config.transitionEnabled && renderedDurations.length > 1
-            ? transitionOverlapSeconds(renderedDurations[index - 1], duration, requestedTransition)
-            : 0;
-          cursor -= overlap;
-          offsets.push(Math.max(0, cursor));
-          cursor += duration;
-        });
+        const offsets = timelineOffsets(renderedDurations, config, requestedTransition);
         const lines = captionsFromClips(renderSegments, offsets);
         if (lines.length) {
           srtPath = outputPath.replace(/\.mp4$/i, '.srt');
@@ -1619,8 +1671,9 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
     }
   }
 
-  const overlay = buildOverlayDrawtext(config);
-  const burn = captionsInfo && config.captionsBurnIn === true ? subtitlesFilter(srtPath, config) : null;
+  const staged = await stageFinishingInputs(tempDir, config, captionsInfo && config.captionsBurnIn === true ? srtPath : null);
+  const overlay = buildOverlayDrawtext(config, staged.overlayFile);
+  const burn = staged.subtitleFile ? subtitlesFilter(staged.subtitleFile, config) : null;
   const chapterCards = config.chapterTitleCards === true
     ? buildChapterCardFilters(renderSegments, timelineOffsets(renderedDurations, config, requestedTransition), config)
     : [];
@@ -1650,6 +1703,8 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
         finishedPath
       ], config, onLog, {
         timeoutMs: 14_400_000,
+        // The overlay text and subtitle file are referenced by bare name.
+        cwd: tempDir,
         onLog: (message) => {
           if (isReportableFfmpegLine(message)) onLog(message);
         }
@@ -1677,7 +1732,7 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
       // viewer turns them on. Stream copy, no re-encode.
       try {
         const softPath = path.join(tempDir, 'soft-captions.mp4');
-        await embedSoftSubtitles(outputPath, srtPath, softPath, tools, onLog);
+        await embedSoftSubtitles(outputPath, srtPath, softPath, tools, onLog, config);
         await fs.copyFile(softPath, outputPath);
         captionsInfo.softTrack = true;
       } catch (error) {

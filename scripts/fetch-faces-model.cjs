@@ -54,7 +54,8 @@ function download(url, dest, redirects = 0) {
     https.get(url, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
-        return resolve(download(res.headers.location, dest, redirects + 1));
+        // Hugging Face sends a relative Location for cached files.
+        return resolve(download(new URL(res.headers.location, url).href, dest, redirects + 1));
       }
       if (res.statusCode !== 200) {
         res.resume();

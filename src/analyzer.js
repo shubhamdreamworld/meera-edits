@@ -1530,6 +1530,12 @@ async function enrichShortlist(scoredCandidates, tools, config, onLog) {
   const wantFaces = config.facesInScoring !== false && isFaceDetectorAvailable()
     && (config.peoplePriority === true || String(config.clipStyle || 'auto') === 'short' || config.selectionStyle === 'best');
   const wantSounds = config.audioExcitement === true && isSoundModelAvailable();
+  if (config.audioExcitement === true && !isSoundModelAvailable()) {
+    onLog('Stand-out sounds were asked for but the sound model is not installed; loudness is used instead.');
+  }
+  if (config.facesInScoring !== false && !isFaceDetectorAvailable() && (config.peoplePriority === true || config.selectionStyle === 'best')) {
+    onLog('The face detector is not installed, so people are judged from the picture alone.');
+  }
   if (!wantFaces && !wantSounds) return;
 
   const ranked = [...scoredCandidates].filter((candidate) => !isGarbageCandidate(candidate, config)).sort((a, b) => b.score - a.score);
@@ -1728,7 +1734,15 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
 
   const engine = String(config.analysisEngine || 'single-pass').toLowerCase();
   const aiOn = (config.aiAnalysisMode || 'off') !== 'off';
-  const singlePass = engine !== 'legacy' && !(aiOn && config.aiBackbone === 'mobilenet');
+  // The single-pass engine judges frames with CLIP. Without that model (the
+  // Lite installer) fall back to the MobileNet passes rather than silently
+  // scoring nothing with the AI.
+  const clipWanted = config.aiBackbone !== 'mobilenet';
+  const clipUsable = clipWanted && isClipAvailable();
+  if (aiOn && clipWanted && !clipUsable) {
+    onLog('The CLIP model is not installed, so shots are judged by the smaller MobileNet model instead (run "npm run fetch:clip" for the better one).');
+  }
+  const singlePass = engine !== 'legacy' && !(aiOn && !clipUsable);
   let scoredCandidates;
   if (singlePass) {
     onLog(`Machine: ${describeProfile(profile, { decodeSlots: slots, decodeThreads: threads })}. One decode pass per video, ${config.performanceMode || 'balanced'} mode.`);
@@ -1749,8 +1763,10 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
   // Enrichment on the shortlist with the heavier offline models: real face
   // counts (people-first cuts, reels) and sound events (exciting moments).
   await enrichShortlist(scoredCandidates, tools, config, onLog);
+  // enrichShortlist re-ranks people across the whole pool, so every candidate's
+  // appeal is recomputed; scoring only the enriched ones would mix two scales.
   for (const candidate of scoredCandidates) {
-    if (candidate.enriched) candidate.score = computeAppealScore(candidate, config);
+    candidate.score = computeAppealScore(candidate, config);
   }
 
   // Scenes the user asked for ("the beach parts") rise in the ranking. The
