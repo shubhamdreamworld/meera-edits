@@ -5,6 +5,31 @@ version are hosted on the [GitHub releases page](https://github.com/shubhamdream
 and the live [download page](https://meeraedits.netlify.app/download.html) lists
 them with this changelog.
 
+## v0.4.0 — unreleased (work in progress, 2026-09-09)
+
+**Chooses the best moments, makes real Reels, and gets out of your way**
+
+- **Selection now ranks appeal, not just cleanliness.** A new appeal score blends the technical quality (sharp, exposed, steady) with CLIP's judgement of whether a shot is good, whether people are in frame, whether something is happening, and whether there is speech or a stand-out sound. CLIP is now the default AI backbone, and the AI looks at every source video's best windows instead of only the technical shortlist.
+- **"Best moments" mode.** The desktop app defaults to picking the moments a viewer wants within a length target (auto: about 12% of the footage) instead of keeping everything above a low bar. Full journey remains a choice. Candidate windows adapt to each clip (short clips are used whole, long ones scanned in overlapping windows), strong moments grow to a natural length, and per-frame scores let a pick be trimmed to its peak.
+- **Reels rebuilt.** The Shorts/Reel variant is a strict 60-second best-of cut: 2 to 4 second beats cut at their peak (longer only to finish a sentence), best moment first as the hook and the runner-up as the closer, quick 0.12 s dissolves, person-aware portrait reframe on, gentle music throughout ducked under speech, a subtle push-in so static shots still move, and captions burned in when captions are on. Never padded with a snippet from every clip, never longer than 60 s.
+- **Every kept clip explains itself.** Review cards show a thumbnail, a confidence bucket (Strong / Good / Uncertain) and reason chips ("people", "has speech", "steady", "best of 3 similar takes"). A "Skipped clips" drawer lists what was left out and why, with one-click "Add back". Arrow keys move, Delete drops, Enter opens.
+- **Stop button.** A running job can be stopped; ffmpeg processes are killed and finished clips stay in the resume cache.
+- **Remembers you.** Settings, the last folders and recent results persist between launches. Drop a folder anywhere on the window to start. Taskbar progress, a toast when the video is ready or clips are ready to review, and the machine no longer sleeps mid-render.
+- **Plain-language progress** with time remaining; the raw log stays in its panel.
+- **Video types that actually differ** (Best moments, Travel vlog, Family, Event, Full journey, Reel, Quick draft) and they no longer overwrite your own toggles when you press Start. All timing fields are now in seconds.
+- **Offline by default, for real.** Background music uses the generated ambient bed unless you explicitly opt in to fetching a public-domain track online. Previously a default run contacted archive.org.
+- Discovery now reports files it could not read instead of silently dropping them (deep Windows paths over 260 characters are the usual cause).
+- CLI: `--duration-mode best`, `--target-minutes auto`.
+- **Analysis is one decode pass per video.** Each source is decoded once (keyframes only where the footage allows it, which is every frame of interest on DJI, GoPro and phone footage) into a small grey stream for sharpness/motion, a 224px stream for the AI, and one audio pass. Every candidate window is scored from those series, so the AI now judges every moment instead of a shortlist. On a 28-thread machine the DJI test pool went from 47 s to 6 s of cold analysis.
+- **Machine-aware concurrency.** Decode slots, decode threads, render slots, encoder threads and inference threads are sized from the CPU, memory and footage (4K gets fewer, wider slots). `analysisConcurrency`/`renderConcurrency` default to 0 = auto; a number still forces it.
+- **GPU encode works again.** The encoder list parser read the wrong token, so NVENC/Quick Sync/AMF were never detected. Detection now smoke-tests the encoder; NVENC uses p5/p6 presets with lookahead and adaptive quantisation. Captions and the text overlay are applied in one finishing encode instead of two, after transcribing the mixed cut.
+- **Five new offline models (all permissively licensed, all optional):** Silero voice activity (sentence snapping, caption gate), YuNet faces (people-first ranking, reel reframing anchored on faces), AudioSet sound events (laughter, applause, cheering count as exciting; stand-out sounds), RNNoise voice denoise (`speechDenoise`, off by default), TransNetV2 scene changes (`shotDetection`, off by default), plus a pure-JS beat tracker that nudges Reel cuts onto the beat of the music you supply (`beatSync`).
+- **Captions in your language.** An optional multilingual Whisper model (`npm run fetch:whisper-multilingual`, ~77 MB) recognises Hindi, Marathi, Gujarati, Punjabi, Bengali, Tamil, Telugu, Urdu, Spanish, French and more; the spoken language is detected automatically or can be chosen, and "Translate captions to English" writes English captions for any speech. The English-only model previously invented English sentences over Hindi speech. A repetition guard drops Whisper's stuck-word loops, and the voice-activity model skips captioning cuts with no speech at all.
+- **Best-of cuts respect their budget.** Finishing a sentence may extend a clip by up to 8% of the target but never past the hard cap (60 s for Reels).
+- **Scene tags, chapters and caption copy.** 46 CLIP scene prompts tag every kept clip (beach, mountains, city at night, food, ...); chapters are built from consecutive same-scene clips, and the finished screen offers a title, description and hashtags to copy.
+- **New desktop UI.** Five real screens (Start, Set up, Working, Review, Done), light and dark themes following Windows, Windows 11 geometry and type, a draft preview rendered before the full-quality video, drag-and-drop anywhere, keyboard triage in review. The renderer is split into `index.html`, `styles.css`, `logic.js` (pure, unit-tested) and `app.js`.
+- Test suite: 300+ unit tests across selection, captions, renderer logic and each new model module.
+
 ## v0.1.2 — 2026-07-23
 
 **Cleaner render logs** (no change to video output)

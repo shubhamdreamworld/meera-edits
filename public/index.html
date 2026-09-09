@@ -3,2499 +3,592 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; media-src 'self' local-media:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: local-media:; media-src 'self' local-media:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'">
     <title>Meera Edits</title>
-    <style>
-
-      :root {
-        --bg: #05050a;
-        --bg-light: #0a0a0f;
-        --surface: rgba(15, 15, 25, 0.85);
-        --surface-2: rgba(20, 20, 35, 0.75);
-        --surface-3: rgba(30, 30, 50, 0.65);
-        --line: rgba(255, 255, 255, 0.07);
-        --line-strong: rgba(255, 255, 255, 0.15);
-        --ink: #ffffff;
-        --muted: rgba(255, 255, 255, 0.5);
-        --soft: rgba(255, 255, 255, 0.8);
-        --field: rgba(0, 0, 0, 0.4);
-        --accent: #00d4ff;
-        --accent-2: #a78bfa;
-        --accent-3: #ff6b9d;
-        --accent-glow: rgba(0, 212, 255, 0.45);
-        --bad: #ff6b9d;
-        --good: #00ff88;
-        --shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
-        --shadow-glow: 0 0 40px rgba(0, 212, 255, 0.2);
-        --radius: 14px;
-        --radius-sm: 10px;
-        --transition: 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
-      }
-
-      * { box-sizing: border-box; margin: 0; padding: 0; }
-
-      body {
-        min-height: 100vh;
-        background: var(--bg);
-        color: var(--ink);
-        font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
-        overflow-x: hidden;
-      }
-
-      /* Quiet workbench background */
-      body::before, body::after {
-        display: none;
-      }
-
-      @keyframes blobFloat {
-        0% { transform: translate(0, 0) scale(1); opacity: 0.12; }
-        33% { transform: translate(80px, 60px) scale(1.2); opacity: 0.18; }
-        66% { transform: translate(-40px, -30px) scale(0.85); opacity: 0.14; }
-        100% { transform: translate(20px, -50px) scale(1.05); opacity: 0.12; }
-      }
-
-      @keyframes slideUp {
-        from { opacity: 0; transform: translateY(20px); }
-        to { opacity: 1; transform: translateY(0); }
-      }
-
-      @keyframes glowPulse {
-        0% { box-shadow: 0 0 20px rgba(0, 212, 255, 0.3), 0 0 40px rgba(0, 212, 255, 0.1); }
-        50% { box-shadow: 0 0 40px rgba(0, 212, 255, 0.5), 0 0 80px rgba(167, 139, 250, 0.2); }
-        100% { box-shadow: 0 0 20px rgba(0, 212, 255, 0.3), 0 0 40px rgba(0, 212, 255, 0.1); }
-      }
-
-      @keyframes shimmerShine {
-        0% { left: -100%; }
-        100% { left: 100%; }
-      }
-
-      @keyframes scaleIn {
-        from { opacity: 0; transform: scale(0.95); }
-        to { opacity: 1; transform: scale(1); }
-      }
-
-      @keyframes cardLift {
-        from { opacity: 0; transform: translateY(15px); }
-        to { opacity: 1; transform: translateY(0); }
-      }
-
-      button, input, select { font: inherit; }
-
-      ::-webkit-scrollbar { width: 10px; height: 10px; }
-      ::-webkit-scrollbar-track { background: transparent; }
-      ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 99px; border: 2px solid transparent; background-clip: content-box; }
-      ::-webkit-scrollbar-thumb:hover { background: rgba(0, 212, 255, 0.35); background-clip: content-box; border: 2px solid transparent; }
-
-      button { transition: transform 0.15s ease, box-shadow 0.2s ease, background 0.2s ease, border-color 0.2s ease, filter 0.2s ease; }
-      button:not(:disabled):hover { filter: brightness(1.12); }
-      button:not(:disabled):active { transform: scale(0.97); }
-      button:disabled { opacity: 0.55; cursor: not-allowed; }
-
-      .shell {
-        min-height: 100vh;
-        display: grid;
-        grid-template-rows: 64px 1fr;
-        position: relative;
-        z-index: 1;
-      }
-
-      header {
-        border-bottom: 1px solid var(--line);
-        background: linear-gradient(180deg, rgba(5, 5, 10, 0.95) 0%, rgba(10, 10, 20, 0.85) 100%);
-        backdrop-filter: blur(40px);
-        -webkit-backdrop-filter: blur(40px);
-        position: sticky;
-        top: 0;
-        z-index: 100;
-        animation: slideUp 0.7s ease-out;
-        box-shadow: 0 1px 0 var(--line), 0 0 30px rgba(0, 212, 255, 0.08);
-      }
-
-      header::after {
-        content: '';
-        position: absolute;
-        bottom: -1px;
-        left: 10%;
-        right: 10%;
-        height: 1px;
-        background: linear-gradient(90deg, transparent, rgba(0, 212, 255, 0.4), transparent);
-      }
-
-      .topbar {
-        height: 64px;
-        padding: 0 24px;
-        display: grid;
-        grid-template-columns: minmax(260px, 1fr) auto;
-        align-items: center;
-        gap: 16px;
-      }
-
-      .brand {
-        display: flex;
-        align-items: center;
-        gap: 14px;
-        min-width: 0;
-      }
-
-      .mark {
-        width: 42px;
-        height: 42px;
-        display: grid;
-        place-items: center;
-        border-radius: 12px;
-        background: linear-gradient(135deg, var(--accent), var(--accent-2));
-        color: #fff;
-        font-weight: 900;
-        font-size: 0;
-        box-shadow: 0 0 30px var(--accent-glow), 0 0 60px rgba(0, 212, 255, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.2);
-        transition: var(--transition);
-        animation: glowPulse 3.5s ease-in-out infinite;
-        position: relative;
-      }
-      .mark::before {
-        content: '';
-        position: absolute;
-        inset: -2px;
-        border-radius: 12px;
-        background: linear-gradient(135deg, var(--accent), var(--accent-2));
-        opacity: 0.2;
-        filter: blur(12px);
-        z-index: -1;
-      }
-      .mark:hover { 
-        transform: scale(1.08) translateY(-2px);
-        box-shadow: 0 0 50px rgba(0, 212, 255, 0.6), 0 0 100px rgba(167, 139, 250, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.3);
-      }
-      .mark img {
-        width: 100%;
-        height: 100%;
-        display: block;
-        border-radius: 12px;
-        object-fit: cover;
-      }
-
-      .brand-text {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        animation: slideUp 0.7s ease-out 0.1s both;
-      }
-      .brand-text h1 {
-        font-size: 1.1rem;
-        font-weight: 900;
-        letter-spacing: -0.03em;
-        background: linear-gradient(135deg, #ffffff 0%, rgba(255,255,255,0.8) 100%);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        background-clip: text;
-        text-shadow: 0 0 30px rgba(0, 212, 255, 0.2);
-      }
-      .brand-tag {
-        font-size: 0.63rem;
-        color: var(--accent);
-        letter-spacing: 0.18em;
-        text-transform: uppercase;
-        font-weight: 600;
-        opacity: 0.85;
-      }
-
-      .health {
-        min-height: 38px;
-        display: inline-flex;
-        align-items: center;
-        gap: 10px;
-        border: 1px solid rgba(0, 212, 255, 0.2);
-        border-radius: 999px;
-        padding: 0 18px 0 16px;
-        color: var(--soft);
-        background: rgba(0, 212, 255, 0.08);
-        white-space: nowrap;
-        font-size: 0.82rem;
-        font-weight: 600;
-        backdrop-filter: blur(20px);
-        transition: var(--transition);
-        animation: slideUp 0.7s ease-out 0.15s both;
-        box-shadow: 0 0 20px rgba(0, 212, 255, 0.05);
-      }
-      .health:hover { 
-        border-color: rgba(0, 212, 255, 0.4);
-        background: rgba(0, 212, 255, 0.15);
-        box-shadow: 0 0 30px rgba(0, 212, 255, 0.15);
-        transform: translateY(-2px);
-      }
-
-      .dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        background: var(--accent-2);
-        transition: var(--transition);
-      }
-      .health.ok .dot { background: var(--good); box-shadow: 0 0 12px rgba(81, 207, 102, 0.5); }
-      .health.bad .dot { background: var(--bad); box-shadow: 0 0 12px rgba(255, 107, 107, 0.5); }
-
-      main {
-        padding: 20px;
-        display: grid;
-        grid-template-columns: 400px minmax(0, 1fr);
-        gap: 20px;
-        height: calc(100vh - 84px);
-        min-height: 0;
-        animation: fadeIn 0.6s ease-out;
-      }
-
-      .sidebar, .workbench { min-height: 0; overflow: hidden; }
-
-      .sidebar {
-        display: grid;
-        grid-template-rows: 1fr auto;
-        gap: 16px;
-      }
-
-      form {
-        min-height: 0;
-        overflow: auto;
-        border: 1px solid var(--line);
-        border-radius: var(--radius);
-        background: var(--surface);
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
-        box-shadow: var(--shadow);
-      }
-      form::-webkit-scrollbar { width: 4px; }
-      form::-webkit-scrollbar-track { background: transparent; }
-      form::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
-
-      .section {
-        padding: 16px 18px;
-        border-bottom: 1px solid var(--line);
-        animation: fadeIn 0.4s ease-out both;
-      }
-      .section:nth-child(1) { animation-delay: 0.05s; }
-      .section:nth-child(2) { animation-delay: 0.1s; }
-      .section:nth-child(3) { animation-delay: 0.15s; }
-      .section:nth-child(4) { animation-delay: 0.2s; }
-      .section:nth-child(5) { animation-delay: 0.25s; }
-      .section:nth-child(6) { animation-delay: 0.3s; }
-      .section:last-child { border-bottom: 0; }
-
-      h2 {
-        margin: 0 0 14px;
-        font-size: 0.7rem;
-        letter-spacing: 0.12em;
-        text-transform: uppercase;
-        color: var(--muted);
-        font-weight: 700;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-      h2::before {
-        content: '';
-        width: 3px;
-        height: 14px;
-        border-radius: 999px;
-        background: linear-gradient(180deg, var(--accent), var(--accent-2));
-        flex-shrink: 0;
-      }
-
-      .field {
-        display: grid;
-        gap: 6px;
-        margin-bottom: 14px;
-      }
-      .field:last-child { margin-bottom: 0; }
-
-      .path-row {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: 8px;
-      }
-
-      .grid-2 {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px;
-      }
-
-      label {
-        color: var(--muted);
-        font-size: 0.7rem;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-      }
-
-      input, select {
-        width: 100%;
-        border: 1px solid var(--line);
-        border-radius: var(--radius-sm);
-        background: rgba(0, 0, 0, 0.35);
-        color: var(--ink);
-        min-height: 40px;
-        padding: 8px 14px;
-        outline: none;
-        transition: var(--transition);
-        font-size: 0.88rem;
-      }
-      input:hover, select:hover { 
-        border-color: rgba(0, 212, 255, 0.3);
-        background: rgba(0, 0, 0, 0.42);
-      }
-      input:focus, select:focus {
-        border-color: var(--accent);
-        box-shadow: 0 0 0 3px var(--accent-glow), 0 0 20px rgba(0, 212, 255, 0.1), inset 0 0 8px rgba(0, 212, 255, 0.03);
-        background: rgba(0, 0, 0, 0.45);
-      }
-
-      select {
-        appearance: none;
-        -webkit-appearance: none;
-        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%2300d4ff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-        background-repeat: no-repeat;
-        background-position: right 13px center;
-        padding-right: 36px;
-        cursor: pointer;
-      }
-      select option { background: #0d0d16; color: var(--ink); }
-
-      .checks {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 8px;
-      }
-
-      .group-caption {
-        margin: 16px 0 8px;
-        font-size: 0.68rem;
-        font-weight: 700;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        color: var(--soft);
-        opacity: 0.6;
-      }
-      .group-caption:first-of-type { margin-top: 4px; }
-
-      /* The "Show advanced controls" toggle sets [hidden] on advanced rows, but
-         .grid-2/.checks/.field set display:grid/flex which would override the
-         UA [hidden] rule — force the hide so the default view stays lean. */
-      [data-advanced="true"][hidden] { display: none !important; }
-
-      .check {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        color: var(--soft);
-        font-size: 0.82rem;
-        padding: 10px 12px;
-        border-radius: var(--radius-sm);
-        border: 1px solid var(--line);
-        background: rgba(0, 0, 0, 0.25);
-        transition: var(--transition);
-        cursor: pointer;
-        animation: slideUp 0.5s ease-out;
-      }
-      .check:hover {
-        border-color: rgba(0, 212, 255, 0.3);
-        background: rgba(0, 212, 255, 0.08);
-        transform: translateY(-2px);
-        box-shadow: 0 4px 15px rgba(0, 212, 255, 0.1);
-      }
-
-      /* Checkboxes rendered as modern toggle switches */
-      .check input {
-        appearance: none;
-        -webkit-appearance: none;
-        width: 36px;
-        height: 20px;
-        min-height: 20px;
-        flex: 0 0 36px;
-        border-radius: 99px;
-        border: 1px solid var(--line-strong);
-        background: rgba(255, 255, 255, 0.08);
-        cursor: pointer;
-        position: relative;
-        transition: background 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
-      }
-      .check input::before {
-        content: '';
-        position: absolute;
-        top: 2px;
-        left: 2px;
-        width: 14px;
-        height: 14px;
-        border-radius: 50%;
-        background: rgba(255, 255, 255, 0.75);
-        transition: transform 0.25s cubic-bezier(0.34, 1.4, 0.64, 1), background 0.25s ease;
-      }
-      .check input:checked {
-        background: linear-gradient(135deg, var(--accent), var(--accent-2));
-        border-color: transparent;
-        box-shadow: 0 0 14px var(--accent-glow);
-      }
-      .check input:checked::before {
-        transform: translateX(16px);
-        background: #fff;
-      }
-      .check input:focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
-      }
-
-      .actions {
-        border: 1px solid var(--line);
-        border-radius: var(--radius);
-        background: linear-gradient(135deg, rgba(0, 0, 0, 0.2), rgba(0, 212, 255, 0.02));
-        backdrop-filter: blur(20px);
-        padding: 16px;
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 12px;
-        box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-        animation: slideUp 0.6s ease-out 0.4s both;
-      }
-
-      button {
-        border: 1px solid transparent;
-        border-radius: var(--radius-sm);
-        min-height: 44px;
-        padding: 0 20px;
-        cursor: pointer;
-        font-weight: 700;
-        white-space: nowrap;
-        transition: var(--transition);
-        position: relative;
-        overflow: hidden;
-        font-size: 0.9rem;
-      }
-      button::after {
-        content: '';
-        position: absolute;
-        inset: 0;
-        background: linear-gradient(45deg, transparent 30%, rgba(255,255,255,0.15), transparent 70%);
-        opacity: 0;
-        transition: 0.7s;
-        transform: translateX(-100%);
-      }
-      button:hover::after { 
-        opacity: 1;
-        transform: translateX(100%);
-      }
-
-      button.primary {
-        background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
-        color: #fff;
-        box-shadow: 0 8px 24px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.2);
-        animation: slideUp 0.7s ease-out 0.35s both;
-      }
-      button.primary:hover {
-        transform: translateY(-3px);
-        box-shadow: 0 12px 40px var(--accent-glow), 0 0 40px rgba(0, 212, 255, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.3);
-      }
-      button.primary:active { transform: translateY(-1px); }
-
-      button.secondary {
-        background: linear-gradient(135deg, rgba(0, 212, 255, 0.1), rgba(167, 139, 250, 0.05));
-        color: var(--soft);
-        border-color: rgba(0, 212, 255, 0.2);
-        transition: var(--transition);
-      }
-      button.secondary:hover {
-        background: linear-gradient(135deg, rgba(0, 212, 255, 0.18), rgba(167, 139, 250, 0.12));
-        border-color: rgba(0, 212, 255, 0.4);
-        transform: translateY(-2px);
-        box-shadow: 0 6px 20px rgba(0, 212, 255, 0.15);
-        color: var(--accent);
-      }
-
-      button:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-        transform: none !important;
-      }
-
-      .desktop-only { display: none; }
-      body.desktop .desktop-only { display: inline-flex; align-items: center; justify-content: center; }
-
-      /* Workbench */
-      .workbench {
-        display: grid;
-        grid-template-rows: auto minmax(260px, 1fr) 180px 240px;
-        gap: 16px;
-        min-height: 0;
-        max-height: 100%;
-        overflow: hidden;
-      }
-
-      .panel {
-        border: 1px solid var(--line);
-        border-radius: var(--radius);
-        background: linear-gradient(135deg, rgba(15, 15, 25, 0.9), rgba(20, 20, 35, 0.8));
-        transition: border-color 0.35s ease, box-shadow 0.35s ease;
-        backdrop-filter: blur(24px);
-        -webkit-backdrop-filter: blur(24px);
-        box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-        min-width: 0;
-        overflow: hidden;
-        animation: cardLift 0.6s ease-out both;
-        transition: var(--transition);
-      }
-      .panel:hover {
-        border-color: var(--line-strong);
-        box-shadow: var(--shadow), var(--shadow-glow), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-      }
-      .panel:nth-child(1) { animation-delay: 0.15s; }
-      .panel:nth-child(2) { animation-delay: 0.25s; }
-      .panel:nth-child(3) { animation-delay: 0.35s; }
-      .panel:nth-child(4) { animation-delay: 0.45s; }
-
-      .monitor {
-        display: grid;
-        grid-template-columns: minmax(220px, 1.2fr) repeat(4, minmax(100px, 0.7fr));
-        background: linear-gradient(135deg, rgba(108,92,231,0.03), transparent);
-      }
-
-      .tile {
-        padding: 16px;
-        border-right: 1px solid var(--line);
-        min-width: 0;
-        position: relative;
-        transition: var(--transition);
-      }
-      .tile:hover { background: rgba(255,255,255,0.02); }
-      .tile:last-child { border-right: 0; }
-      .panel:hover { border-color: rgba(0, 212, 255, 0.18); box-shadow: 0 0 30px rgba(0, 212, 255, 0.06); }
-
-      .tile-label {
-        color: var(--muted);
-        font-size: 0.68rem;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-      }
-
-      .tile-value {
-        margin-top: 8px;
-        color: var(--ink);
-        font-size: clamp(1.1rem, 2vw, 1.6rem);
-        font-weight: 800;
-        line-height: 1.1;
-        overflow-wrap: anywhere;
-        letter-spacing: -0.02em;
-      }
-
-      .tile-note {
-        margin-top: 8px;
-        color: var(--muted);
-        line-height: 1.4;
-        font-size: 0.82rem;
-        overflow-wrap: anywhere;
-      }
-
-      .meter {
-        margin-top: 12px;
-        height: 6px;
-        border-radius: 999px;
-        background: rgba(0,0,0,0.5);
-        overflow: hidden;
-        position: relative;
-        border: 1px solid rgba(0, 212, 255, 0.1);
-      }
-      .meter::before {
-        content: '';
-        position: absolute;
-        inset: 0;
-        border-radius: 999px;
-        background: linear-gradient(90deg, transparent, rgba(0, 212, 255, 0.1), transparent);
-        pointer-events: none;
-      }
-      .fill {
-        height: 100%;
-        width: 0%;
-        background: linear-gradient(90deg, var(--accent), var(--accent-2));
-        border-radius: 999px;
-        transition: width 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
-        position: relative;
-        box-shadow: 0 0 20px var(--accent-glow), inset 0 0 4px rgba(255, 255, 255, 0.2);
-      }
-      .fill::after {
-        content: '';
-        position: absolute;
-        inset: 0;
-        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.3), transparent);
-        animation: shimmerShine 2.5s ease-in-out infinite;
-      }
-
-      .panel-head {
-        height: 48px;
-        padding: 0 16px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        border-bottom: 1px solid var(--line);
-        background: rgba(255,255,255,0.02);
-      }
-      .panel-head h2 { margin: 0; }
-      .panel-head h2::before { display: none; }
-
-      .table-wrap {
-        height: calc(100% - 48px);
-        overflow: auto;
-      }
-      .table-wrap::-webkit-scrollbar { width: 4px; }
-      .table-wrap::-webkit-scrollbar-track { background: transparent; }
-      .table-wrap::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
-
-      table {
-        width: 100%;
-        border-collapse: collapse;
-        min-width: 600px;
-      }
-      th, td {
-        padding: 12px 14px;
-        border-bottom: 1px solid var(--line);
-        text-align: left;
-        vertical-align: middle;
-        font-size: 0.85rem;
-      }
-      th {
-        color: var(--muted);
-        font-size: 0.68rem;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        font-weight: 700;
-        background: rgba(0,0,0,0.2);
-        position: sticky;
-        top: 0;
-        z-index: 1;
-      }
-      td { font-size: 0.85rem; }
-      tr { transition: var(--transition); }
-      tr:hover td { background: rgba(255,255,255,0.02); }
-
-      .score {
-        font-weight: 800;
-        color: var(--accent-2);
-      }
-
-      .badge {
-        display: inline-flex;
-        align-items: center;
-        min-height: 28px;
-        border: 1px solid rgba(0, 212, 255, 0.2);
-        border-radius: 999px;
-        padding: 0 14px;
-        color: var(--accent);
-        background: rgba(0, 212, 255, 0.1);
-        font-size: 0.75rem;
-        font-weight: 600;
-        text-transform: capitalize;
-        white-space: nowrap;
-        transition: var(--transition);
-        animation: slideUp 0.5s ease-out;
-        box-shadow: 0 0 12px rgba(0, 212, 255, 0.08);
-      }
-      .badge:hover {
-        background: rgba(0, 212, 255, 0.18);
-        border-color: rgba(0, 212, 255, 0.4);
-        box-shadow: 0 0 20px rgba(0, 212, 255, 0.15);
-        transform: translateY(-2px);
-      }
-
-      .logs {
-        height: calc(100% - 48px);
-        overflow: auto;
-        margin: 0;
-        padding: 14px 16px;
-        background: rgba(0,0,0,0.25);
-        color: #d4d4e8;
-        font-family: 'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
-        font-size: 0.78rem;
-        line-height: 1.6;
-        white-space: pre-wrap;
-      }
-      .logs::-webkit-scrollbar { width: 4px; }
-      .logs::-webkit-scrollbar-track { background: transparent; }
-      .logs::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
-
-      .progress-list {
-        height: calc(100% - 48px);
-        overflow: auto;
-        padding: 12px 16px;
-        display: grid;
-        gap: 8px;
-      }
-      .progress-list::-webkit-scrollbar { width: 4px; }
-      .progress-list::-webkit-scrollbar-track { background: transparent; }
-      .progress-list::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
-
-      .progress-row {
-        display: grid;
-        grid-template-columns: 140px minmax(0, 1fr) 54px;
-        align-items: center;
-        gap: 12px;
-        min-height: 36px;
-        padding: 8px 12px;
-        border-radius: var(--radius-sm);
-        border: 1px solid transparent;
-        transition: var(--transition);
-        background: rgba(0, 0, 0, 0.2);
-        position: relative;
-        overflow: hidden;
-        animation: slideUp 0.5s ease-out;
-      }
-      .progress-row::before {
-        content: '';
-        position: absolute;
-        inset: 0;
-        background: linear-gradient(135deg, rgba(0, 212, 255, 0.05), transparent);
-        opacity: 0;
-        transition: var(--transition);
-        pointer-events: none;
-      }
-      .progress-row:hover { 
-        border-color: rgba(0, 212, 255, 0.2);
-        background: rgba(0, 212, 255, 0.08);
-        transform: translateX(4px);
-      }
-      .progress-row:hover::before { opacity: 1; }
-
-      .progress-meter {
-        height: 6px;
-        border-radius: 999px;
-        background: rgba(0,0,0,0.4);
-        overflow: hidden;
-        position: relative;
-        border: 1px solid rgba(0, 212, 255, 0.1);
-      }
-      .progress-fill {
-        width: 0%;
-        height: 100%;
-        background: linear-gradient(90deg, var(--accent), var(--accent-2));
-        border-radius: 999px;
-        transition: width 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
-        box-shadow: 0 0 15px var(--accent-glow), inset 0 0 2px rgba(255, 255, 255, 0.2);
-      }
-      .progress-fill::after {
-        content: '';
-        position: absolute;
-        inset: 0;
-        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.3), transparent);
-        animation: shimmerShine 2.5s ease-in-out infinite;
-      }
-
-      .progress-name {
-        min-width: 0;
-        color: var(--soft);
-        font-size: 0.82rem;
-        font-weight: 600;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .progress-track {
-        min-width: 0;
-        display: grid;
-        gap: 4px;
-      }
-
-      .progress-detail {
-        color: var(--muted);
-        font-family: 'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
-        font-size: 0.68rem;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .progress-percent {
-        color: var(--accent);
-        font-family: 'JetBrains Mono', 'Cascadia Mono', monospace;
-        font-size: 0.82rem;
-        font-weight: 700;
-        text-align: right;
-      }
-
-      .progress-row.done .progress-fill { 
-        background: linear-gradient(90deg, var(--good), #69db7c);
-        box-shadow: 0 0 15px rgba(0, 255, 136, 0.4);
-      }
-      .progress-row.done .progress-fill::after { display: none; }
-      .progress-row.done .progress-percent { color: var(--good); }
-      .progress-row.error .progress-fill { 
-        background: linear-gradient(90deg, var(--bad), #ff8787);
-        box-shadow: 0 0 15px rgba(255, 107, 157, 0.4);
-      }
-      .progress-row.error .progress-fill::after { display: none; }
-      .progress-row.error .progress-percent { color: var(--bad); }
-
-      .empty {
-        padding: 20px;
-        color: var(--muted);
-        text-align: center;
-        font-size: 0.85rem;
-      }
-
-      /* Small indicator light for running */
-      .progress-row.running .progress-name::before {
-        content: '';
-        display: inline-block;
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        background: var(--accent);
-        margin-right: 8px;
-        vertical-align: middle;
-        animation: pulse 1.8s ease-in-out infinite;
-      }
-
-      /* Responsive */
-      @media (max-width: 1200px) {
-        main { grid-template-columns: 1fr; }
-        .sidebar { grid-template-rows: auto auto; }
-        form { overflow: visible; }
-        .monitor { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .tile:nth-child(2n) { border-right: 0; }
-        .tile { border-bottom: 1px solid var(--line); }
-      }
-
-      @media (max-width: 640px) {
-        .shell { grid-template-rows: auto 1fr; }
-        .topbar { height: auto; padding: 14px; grid-template-columns: 1fr; }
-        main { padding: 12px; height: auto; min-height: 0; }
-        .grid-2, .checks, .path-row, .actions, .monitor { grid-template-columns: 1fr; }
-        .tile { border-right: 0; }
-        .progress-row { grid-template-columns: 1fr 54px; }
-        .progress-name { grid-column: 1 / -1; }
-      }
-
-      /* Scrollable sidebar */
-      .sidebar form { max-height: calc(100vh - 160px); }
-      body.desktop .sidebar form { max-height: calc(100vh - 180px); }
-
-      /* Animated gradient line */
-      .panel-head::after {
-        content: '';
-        position: absolute;
-        bottom: 0;
-        left: 0;
-        right: 0;
-        height: 1px;
-        background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent);
-        opacity: 0.3;
-      }
-      .panel-head { position: relative; }
-
-      /* Visual timeline editor */
-      .te-workspace { display:grid; grid-template-columns:minmax(320px, 0.9fr) minmax(420px, 1.1fr); gap:14px; padding:14px 16px; min-height:0; }
-      .te-preview { position:relative; background:#000; border-radius:var(--radius-sm); overflow:hidden; display:grid; grid-template-rows:minmax(220px, 1fr) auto auto; border:1px solid var(--line); }
-      .te-preview video { width:100%; height:100%; max-height:360px; display:block; object-fit:contain; background:#000; cursor:pointer; }
-      .te-range { display:grid; grid-template-columns:auto 1fr auto; gap:10px; align-items:center; padding:8px 12px; background:rgba(255,255,255,0.03); border-top:1px solid var(--line); }
-      .te-range-track { position:relative; height:8px; border-radius:999px; background:rgba(255,255,255,0.12); overflow:hidden; }
-      .te-range-fill { position:absolute; top:0; bottom:0; border-radius:999px; background:linear-gradient(90deg,var(--accent),var(--good)); box-shadow:0 0 16px rgba(0,212,255,0.35); }
-      .te-range-play { position:absolute; top:-4px; width:2px; height:16px; background:#fff; box-shadow:0 0 10px rgba(255,255,255,0.55); }
-      .te-preview-controls { display:grid; grid-template-columns:auto auto 1fr auto auto auto; gap:8px; align-items:center; padding:7px 12px; background:rgba(0,0,0,0.55); border-top:1px solid var(--line); }
-      .te-preview-btn { width:34px;height:34px;border:1px solid var(--line);border-radius:6px;background:rgba(255,255,255,0.06);color:var(--ink);cursor:pointer;display:grid;place-items:center;font-size:1rem;transition:var(--transition); }
-      .te-preview-btn:hover { background:rgba(0,212,255,0.15); border-color:var(--accent); }
-      .te-preview-time { color:var(--muted);font-family:'JetBrains Mono',monospace;font-size:0.75rem;white-space:nowrap; }
-      .te-preview-info { font-size:0.72rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
-      .te-preview-label { font-size:0.65rem;text-transform:uppercase;letter-spacing:0.04em;color:var(--muted);font-weight:600; }
-      .te-fieldset { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; padding:10px 12px; border-top:1px solid var(--line); background:rgba(0,0,0,0.35); }
-      .te-field { display:grid; gap:4px; min-width:0; }
-      .te-field span { color:var(--muted); font-size:0.62rem; text-transform:uppercase; letter-spacing:0.04em; }
-      .te-field strong { font-family:'JetBrains Mono',monospace; font-size:0.82rem; color:var(--ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-
-      .te-editor-side { display:grid; grid-template-rows:auto minmax(110px, 1fr) auto; min-height:0; background:rgba(0,0,0,0.18); border:1px solid var(--line); border-radius:var(--radius-sm); overflow:hidden; }
-      .te-editor-toolbar { display:grid; grid-template-columns:auto auto 1fr auto; gap:8px; align-items:center; padding:10px 12px; border-bottom:1px solid var(--line); background:rgba(255,255,255,0.03); }
-      .te-zoom { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:0.72rem; }
-      .te-zoom input { width:130px; }
-      .te-timeline-wrap { overflow-x:auto; overflow-y:hidden; padding:12px 12px 8px; position:relative; min-height:150px; }
-      .te-timeline-wrap::-webkit-scrollbar { height:5px; }
-      .te-timeline-wrap::-webkit-scrollbar-track { background:transparent; }
-      .te-timeline-wrap::-webkit-scrollbar-thumb { background:var(--line-strong); border-radius:999px; }
-
-      .te-ruler { position:relative; height:20px; margin-bottom:4px; min-width:100%; }
-      .te-ruler-mark { position:absolute; top:0; font-size:0.6rem; color:var(--muted); font-family:'JetBrains Mono',monospace; transform:translateX(-50%); white-space:nowrap; }
-      .te-ruler-tick { position:absolute; top:12px; width:1px; height:6px; background:var(--line-strong); }
-
-      .te-track { position:relative; height:76px; background:rgba(0,0,0,0.34); border-radius:8px; border:1px solid var(--line); overflow:visible; margin-bottom:8px; min-width:100%; }
-      .te-track-highlight { position:absolute; inset:0; background:linear-gradient(90deg,transparent,rgba(0,212,255,0.03),transparent); pointer-events:none; border-radius:8px; }
-      .te-music-lane { position:relative; height:24px; background:rgba(255,255,255,0.04); border:1px solid var(--line); border-radius:7px; min-width:100%; overflow:hidden; }
-      .te-music-region { position:absolute; top:4px; bottom:4px; border-radius:999px; background:linear-gradient(90deg, rgba(241,184,58,0.28), rgba(0,255,136,0.22)); border:1px solid rgba(241,184,58,0.34); }
-      .te-playhead { position:absolute; top:0; bottom:-32px; width:2px; background:#fff; box-shadow:0 0 14px rgba(255,255,255,0.7); pointer-events:none; z-index:7; opacity:0; }
-
-      .te-seg { position:absolute; top:7px; height:62px; border-radius:6px; cursor:pointer; transition:box-shadow 0.15s, border-color 0.15s; border:1px solid rgba(255,255,255,0.08); overflow:hidden; display:flex; align-items:end; justify-content:center; min-width:8px; background-size:cover; background-position:center; }
-      .te-seg::before { content:''; position:absolute; inset:0; background:linear-gradient(180deg,rgba(0,0,0,0.05),rgba(0,0,0,0.62)); pointer-events:none; }
-      .te-seg.music::after { content:''; position:absolute; left:6px; right:6px; bottom:5px; height:3px; border-radius:999px; background:linear-gradient(90deg,#f1b83a,#00ff88); box-shadow:0 0 10px rgba(241,184,58,0.35); }
-      .te-seg:hover { border-color:rgba(0,212,255,0.3); z-index:2; }
-      .te-seg.selected { border-color:var(--accent); box-shadow:0 0 18px var(--accent-glow),inset 0 0 12px rgba(0,212,255,0.08); z-index:3; }
-      .te-seg.removed { opacity:0.25; cursor:default; border-style:dashed; }
-      .te-seg-label { position:relative; z-index:1; width:100%; font-size:0.62rem; font-weight:800; color:rgba(255,255,255,0.9); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0 7px 9px; text-shadow:0 1px 3px rgba(0,0,0,0.7); pointer-events:none; }
-      .te-seg-score { position:absolute; top:-18px; right:2px; font-size:0.55rem; font-weight:700; opacity:0; transition:opacity 0.15s; }
-      .te-seg:hover .te-seg-score,
-      .te-seg.selected .te-seg-score { opacity:1; }
-
-      .te-handle { position:absolute; top:0; width:14px; height:62px; cursor:col-resize; z-index:5; display:grid; place-items:center; background:rgba(0,0,0,0.08); }
-      .te-handle::before { content:''; width:4px; height:38px; border-radius:2px; background:rgba(255,255,255,0.28); transition:background 0.15s; }
-      .te-handle:hover::before,
-      .te-seg.selected .te-handle::before { background:var(--accent); box-shadow:0 0 8px var(--accent-glow); }
-      .te-handle.left { left:0; border-radius:6px 0 0 6px; }
-      .te-handle.right { right:0; border-radius:0 6px 6px 0; }
-      .te-seg.removed .te-handle { display:none; }
-
-      .te-info { padding:8px 16px 12px; display:grid; grid-template-columns:1fr auto; gap:8px; align-items:center; border-top:1px solid var(--line); }
-      .te-info-left { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
-      .te-actions { display:flex; gap:8px; align-items:center; }
-      .te-actions button { min-height:34px; font-size:0.8rem; padding:0 14px; }
-      .te-seg-remove { position:absolute; top:-12px; left:50%; transform:translateX(-50%); width:20px; height:20px; border-radius:50%; border:1px solid var(--bad); background:rgba(0,0,0,0.7); color:var(--bad); font-size:0.7rem; cursor:pointer; display:none; place-items:center; font-weight:700; z-index:6; transition:var(--transition); }
-      .te-seg:hover .te-seg-remove,
-      .te-seg.selected .te-seg-remove { display:grid; }
-      .te-seg-remove:hover { background:var(--bad); color:#fff; }
-
-      .te-empty { padding:40px; text-align:center; color:var(--muted); font-size:0.85rem; animation:emptyPulse 1.8s ease-in-out infinite; }
-      @keyframes emptyPulse { 0%, 100% { opacity:0.65; } 50% { opacity:1; } }
-      .te-skeleton { border:1px solid var(--line); border-radius:10px; overflow:hidden; background:rgba(255,255,255,0.03); animation:cardLift 0.35s ease-out both; }
-      .te-skeleton-top { height:96px; background:linear-gradient(110deg, rgba(255,255,255,0.04) 30%, rgba(0,212,255,0.10) 50%, rgba(255,255,255,0.04) 70%); background-size:200% 100%; animation:skeletonSweep 1.4s ease-in-out infinite; }
-      .te-skeleton-line { height:10px; margin:12px; border-radius:99px; background:linear-gradient(110deg, rgba(255,255,255,0.06) 30%, rgba(255,255,255,0.14) 50%, rgba(255,255,255,0.06) 70%); background-size:200% 100%; animation:skeletonSweep 1.4s ease-in-out infinite; }
-      .te-skeleton-line.short { width:55%; margin-top:0; }
-      @keyframes skeletonSweep { 0% { background-position:200% 0; } 100% { background-position:-200% 0; } }
-
-      .te-workspace { display:grid; grid-template-columns:minmax(320px,1fr) minmax(300px,1.2fr); gap:0; min-height:0; overflow:hidden; }
-      .te-editor-side { display:grid; grid-template-rows:auto 1fr auto; min-height:0; overflow:hidden; border-left:1px solid var(--line); }
-      .te-editor-toolbar { display:flex; align-items:center; gap:10px; padding:6px 12px; border-bottom:1px solid var(--line); background:rgba(0,0,0,0.15); font-size:0.75rem; color:var(--muted); }
-      .te-editor-toolbar .te-preview-btn { width:28px; height:28px; font-size:0.8rem; }
-      .te-zoom { display:flex; align-items:center; gap:6px; margin-left:auto; font-size:0.7rem; color:var(--muted); }
-      .te-zoom input { width:80px; accent-color:var(--accent); }
-
-      .te-range { display:grid; grid-template-columns:42px 1fr 42px; gap:6px; align-items:center; padding:2px 12px 4px; }
-      .te-range-track { position:relative; height:18px; background:rgba(255,255,255,0.04); border-radius:4px; border:1px solid var(--line); cursor:pointer; overflow:hidden; }
-      .te-range-fill { position:absolute; top:0; bottom:0; background:linear-gradient(90deg,var(--accent),var(--accent-2)); opacity:0.35; border-radius:3px; pointer-events:none; left:0; width:0; }
-      .te-range-play { position:absolute; top:-1px; bottom:-1px; width:2px; background:var(--accent); border-radius:1px; pointer-events:none; box-shadow:0 0 6px var(--accent-glow); left:0; }
-
-      .te-fieldset { display:grid; grid-template-columns:repeat(3,1fr); gap:1px; padding:6px 12px; border-top:1px solid var(--line); background:rgba(0,0,0,0.12); }
-      .te-field { display:flex; flex-direction:column; gap:1px; padding:4px 8px; }
-      .te-field span { font-size:0.6rem; text-transform:uppercase; letter-spacing:0.04em; color:var(--muted); font-weight:600; }
-      .te-field strong { font-size:0.78rem; color:var(--ink); font-family:'JetBrains Mono',monospace; }
-
-      .te-music-lane { position:relative; height:20px; border-top:1px solid var(--line); min-width:100%; }
-      .te-music-region { position:absolute; top:2px; bottom:2px; background:linear-gradient(90deg,rgba(167,139,250,0.25),rgba(167,139,250,0.12)); border-radius:3px; border:1px solid rgba(167,139,250,0.3); }
-
-      .te-playhead { position:absolute; top:0; bottom:0; width:2px; background:var(--accent); z-index:10; pointer-events:none; opacity:0; transition:left 0.08s linear, opacity 0.15s; box-shadow:0 0 8px var(--accent-glow); }
-
-      #timeline-editor-panel {
-        animation: none !important;
-        opacity: 1 !important;
-        overflow: auto;
-      }
-      .timeline-review { display:grid; grid-template-rows:auto minmax(220px, 1fr); min-height:0; }
-      .review-bar { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:14px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); background:rgba(255,255,255,0.025); }
-      .review-summary { display:grid; gap:2px; min-width:0; }
-      .review-summary strong { font-size:0.95rem; color:var(--ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .review-actions { display:flex; gap:8px; align-items:center; }
-      .clip-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:12px; padding:16px; overflow:auto; min-height:0; }
-      .clip-card { border:1px solid var(--line); border-radius:10px; background:rgba(255,255,255,0.035); color:inherit; font:inherit; text-align:left; overflow:hidden; cursor:pointer; transition:transform 0.2s cubic-bezier(0.34, 1.4, 0.64, 1), border-color 0.2s ease, box-shadow 0.2s ease; animation:cardLift 0.35s ease-out both; }
-      .clip-card:hover { transform:translateY(-4px) scale(1.015); border-color:rgba(0,212,255,0.45); box-shadow:0 14px 32px rgba(0,0,0,0.35), 0 0 24px rgba(0,212,255,0.12); }
-      .clip-card:active { transform:translateY(-1px) scale(0.99); }
-      .clip-card:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
-      .clip-card.removed { opacity:0.45; border-style:dashed; }
-      .clip-card-top { height:96px; display:grid; place-items:center; background:linear-gradient(135deg,rgba(0,212,255,0.08),rgba(167,139,250,0.06)); position:relative; overflow:hidden; }
-      .clip-card-top span { font-size:1rem; color:rgba(255,255,255,0.75); width:44px; height:44px; display:grid; place-items:center; border-radius:50%; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.14); transition:transform 0.2s ease, background 0.2s ease, border-color 0.2s ease; }
-      .clip-card:hover .clip-card-top span { transform:scale(1.14); background:rgba(0,212,255,0.22); border-color:rgba(0,212,255,0.5); color:#fff; }
-      .clip-card.music .clip-card-top::after { content:''; position:absolute; left:10px; right:10px; bottom:10px; height:3px; border-radius:99px; background:linear-gradient(90deg,#f1b83a,#00ff88); }
-      .clip-card-body { display:grid; gap:6px; padding:10px 12px; }
-      .clip-card-title { font-size:0.8rem; font-weight:800; color:var(--ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .clip-card-meta { display:flex; justify-content:space-between; gap:8px; color:var(--muted); font-size:0.7rem; font-family:'JetBrains Mono',monospace; }
-      .clip-card-state { font-size:0.68rem; color:var(--muted); }
-      .trim-modal[hidden] { display:none !important; }
-      .trim-modal { position:fixed; inset:0; z-index:9999; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,0.82); backdrop-filter:blur(12px); padding:18px; animation:fadeInBackdrop 0.2s ease-out; }
-      @keyframes fadeInBackdrop { from { opacity:0; } to { opacity:1; } }
-      .trim-dialog { width:min(900px, 96vw); max-height:92vh; display:grid; grid-template-rows:auto minmax(0,1fr) auto; background:var(--bg-light); border:1px solid var(--line); border-radius:12px; box-shadow:var(--shadow), var(--shadow-glow); overflow:hidden; animation:scaleIn 0.25s cubic-bezier(0.34, 1.3, 0.64, 1); }
-      .trim-video-wrap { position:relative; min-height:0; display:grid; background:#000; }
-      .trim-loading { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; background:rgba(0,0,0,0.72); backdrop-filter:blur(4px); color:var(--soft); font-size:0.8rem; z-index:2; }
-      .trim-loading.error { color:var(--bad); }
-      .trim-loading.error .trim-spinner { display:none; }
-      .trim-spinner { width:34px; height:34px; border-radius:50%; border:3px solid rgba(0,212,255,0.18); border-top-color:var(--accent); animation:trimSpin 0.8s linear infinite; }
-      @keyframes trimSpin { to { transform:rotate(360deg); } }
-      .trim-head { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center; padding:14px 16px; border-bottom:1px solid var(--line); }
-      .trim-title { margin:0; color:var(--ink); font-size:0.95rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .trim-body { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(240px,0.7fr); gap:14px; padding:16px; min-height:0; overflow:auto; }
-      .trim-monitor { display:grid; grid-template-rows:minmax(220px,1fr) auto auto; border:1px solid var(--line); border-radius:10px; background:#000; overflow:hidden; min-height:0; }
-      .trim-monitor video { width:100%; height:100%; max-height:420px; object-fit:contain; background:#000; }
-      .trim-controls { display:grid; grid-template-columns:auto auto auto 1fr auto; gap:8px; align-items:center; padding:9px 10px; border-top:1px solid var(--line); background:rgba(255,255,255,0.035); }
-      .trim-time { color:var(--muted); font-size:0.75rem; font-family:'JetBrains Mono',monospace; white-space:nowrap; }
-      .trim-range-wrap { padding:10px 12px 12px; border-top:1px solid var(--line); background:rgba(0,0,0,0.35); }
-      .trim-rail { position:relative; height:34px; border:1px solid var(--line); border-radius:7px; background:rgba(255,255,255,0.05); overflow:hidden; }
-      .trim-fill { position:absolute; top:0; bottom:0; border-radius:6px; background:linear-gradient(90deg,rgba(0,212,255,0.34),rgba(0,255,136,0.24)); pointer-events:none; }
-      .trim-playhead { position:absolute; top:0; bottom:0; width:2px; background:#fff; box-shadow:0 0 10px rgba(255,255,255,0.55); pointer-events:none; }
-      .trim-range { position:absolute; inset:0; width:100%; appearance:none; background:transparent; pointer-events:none; }
-      .trim-range::-webkit-slider-thumb { appearance:none; pointer-events:auto; width:14px; height:34px; border-radius:4px; background:var(--accent); border:1px solid rgba(255,255,255,0.55); box-shadow:0 0 10px var(--accent-glow); cursor:ew-resize; }
-      .trim-inspector { display:grid; align-content:start; gap:10px; }
-      .trim-field { display:grid; gap:4px; padding:10px; border:1px solid var(--line); border-radius:8px; background:rgba(255,255,255,0.035); min-width:0; }
-      .trim-field span { color:var(--muted); font-size:0.66rem; text-transform:uppercase; letter-spacing:0.04em; }
-      .trim-field strong { color:var(--ink); font-family:'JetBrains Mono',monospace; font-size:0.82rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .trim-foot { display:flex; justify-content:flex-end; gap:8px; padding:12px 16px; border-top:1px solid var(--line); background:rgba(255,255,255,0.025); }
-      .trim-dialog button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
-      @media (max-width: 820px) {
-        .trim-body { grid-template-columns:1fr; }
-        .review-bar { grid-template-columns:1fr; }
-        .review-actions { justify-content:flex-start; }
-      }
-      @media (max-width: 1200px) {
-        .te-workspace { grid-template-columns:1fr; }
-        .te-preview video { max-height:300px; }
-      }
-    </style>
+    <link rel="stylesheet" href="styles.css">
   </head>
   <body>
     <div class="shell">
       <header>
-        <div class="topbar">
-          <div class="brand">
-            <div class="mark"><img src="app-icon.png" alt=""></div>
-            <div class="brand-text">
-              <h1>Meera Edits</h1>
-              <span class="brand-tag">Intelligent Video Editor</span>
-            </div>
+        <div class="brand">
+          <div class="mark"><img src="app-icon.png" alt=""></div>
+          <div>
+            <h1>Meera Edits</h1>
+            <span class="brand-tag">Offline AI video editor</span>
           </div>
-          <div id="health" class="health"><span class="dot"></span><span>Checking ffmpeg</span></div>
         </div>
+        <nav class="steps" aria-label="Steps">
+          <button class="step current" type="button" data-step="start"><span class="n">1</span>Start</button>
+          <button class="step" type="button" data-step="brief"><span class="n">2</span>Brief</button>
+          <button class="step" type="button" data-step="working" disabled><span class="n">3</span>Working</button>
+          <button class="step" type="button" data-step="review" disabled><span class="n">4</span>Review</button>
+          <button class="step" type="button" data-step="done" disabled><span class="n">5</span>Done</button>
+        </nav>
+        <div id="health" class="health"><span class="dot"></span><span>Checking</span></div>
       </header>
 
-      <main>
-        <aside class="sidebar">
-          <form id="job-form">
-            <section class="section">
-              <h2>Workflow</h2>
-              <div class="checks" style="grid-template-columns: 1fr;">
-                <label class="check desktop-only"><input id="timelineEdit" name="timelineEdit" type="checkbox"> Review timeline before render</label>
-                <label class="check"><input id="showAdvanced" name="showAdvanced" type="checkbox"> Show advanced controls</label>
-              </div>
-            </section>
+      <main id="main" data-screen="start">
+        <form id="job-form" autocomplete="off">
 
-            <section class="section">
-              <h2>Media</h2>
-              <div class="field">
-                <label for="input">Video folder</label>
-                <div class="path-row">
-                  <input id="input" name="input" required placeholder="C:\Users\HP\Videos\raw">
-                  <button class="secondary desktop-only" type="button" data-picker="input">Browse</button>
+          <!-- 1 · Start -->
+          <section class="screen" data-for="start">
+            <div class="start-grid">
+              <div id="dropzone" class="dropzone">
+                <div>
+                  <div class="icon">&#9654;</div>
+                  <h2>Drop a folder of clips</h2>
+                  <p>Meera looks through every clip on this PC, keeps the moments a viewer wants to see, never cuts a sentence in half, and renders the video. Nothing is uploaded.</p>
+                  <div class="actions">
+                    <button class="btn primary big desktop-only" type="button" data-picker="input">Choose a folder</button>
+                    <button id="start-continue" class="btn big" type="button" data-goto="brief">Continue</button>
+                  </div>
+                  <p class="hint" id="start-folder"></p>
                 </div>
               </div>
-              <div class="field">
-                <label for="output">Export file</label>
-                <div class="path-row">
-                  <input id="output" name="output" required placeholder="C:\Users\HP\Videos\final\meera-edits.mp4">
-                  <button class="secondary desktop-only" type="button" data-picker="output">Save</button>
+              <div style="display:grid; gap:18px;">
+                <div class="panel">
+                  <div class="panel-head"><h2>Recent</h2></div>
+                  <div class="panel-body"><div id="recents" class="recents"><p class="muted">Your last videos will appear here.</p></div></div>
+                </div>
+                <div class="panel">
+                  <div class="panel-head"><h2>What happens next</h2></div>
+                  <div class="panel-body expect">
+                    <ol>
+                      <li>Say what you are making and how long it should be.</li>
+                      <li>Every moment is scored offline and the best are picked.</li>
+                      <li>You review the picks: keep, trim, drop, or add one back.</li>
+                      <li>The video renders and lands next to your footage.</li>
+                    </ol>
+                    <p class="muted">Works best with 10 to 500 clips from one day or trip. Phone, drone and action-cam footage can be mixed.</p>
+                  </div>
                 </div>
               </div>
-              <div class="field">
-                <label for="music">Music file (optional)</label>
-                <div class="path-row">
-                  <input id="music" name="music" placeholder="Optional">
-                  <button class="secondary desktop-only" type="button" data-picker="music">Browse</button>
-                </div>
-              </div>
-            </section>
+            </div>
+          </section>
 
-            <section class="section">
-              <h2>Timing</h2>
-              <div class="field">
-                <label for="editGoal">Editing goal</label>
-                <select id="editGoal" name="editGoal">
-                  <option value="balanced">Balanced story</option>
-                  <option value="cinematic">Cinematic journey</option>
-                  <option value="social">Social dynamic</option>
-                  <option value="fast">Fast processing</option>
-                </select>
-              </div>
-              <div class="grid-2 advanced-option" data-advanced="true">
-                <div class="field">
-                  <label for="performanceMode">Performance</label>
-                  <select id="performanceMode" name="performanceMode">
-                    <option value="balanced">Balanced</option>
-                    <option value="turbo">Turbo</option>
-                    <option value="quality">Quality</option>
+          <!-- 2 · Brief -->
+          <section class="screen" data-for="brief">
+            <div class="brief-grid">
+              <div class="panel">
+                <div class="panel-body" style="display:grid; gap:18px;">
+                  <div>
+                    <h2>What are you making?</h2>
+                    <p class="hint" id="goal-hint"></p>
+                  </div>
+                  <div id="goal-cards" class="goal-cards" role="radiogroup" aria-label="Video type"></div>
+                  <select id="editGoal" name="editGoal" hidden aria-hidden="true">
+                    <option value="highlights">Best moments</option>
+                    <option value="travel">Travel vlog</option>
+                    <option value="family">Family &amp; friends</option>
+                    <option value="event">Event</option>
+                    <option value="fulltrip">Full journey</option>
+                    <option value="reel">Reel / Short</option>
+                    <option value="fast">Quick draft</option>
                   </select>
-                </div>
-                <div class="field">
-                  <label for="segmentMinutes">Scene clip minutes</label>
-                  <input id="segmentMinutes" name="segmentMinutes" type="number" min="0.05" max="10" step="0.05" value="0.2">
-                </div>
-              </div>
-              <div class="grid-2 advanced-option" data-advanced="true">
-                <div class="field">
-                  <label for="minScore">Minimum score</label>
-                  <input id="minScore" name="minScore" type="number" min="0" max="1" step="0.01" value="0.38">
-                </div>
-              </div>
-            </section>
 
-            <section class="section">
-              <h2>Intro &amp; Overlay</h2>
-              <div class="checks">
-                <label class="check"><input id="recapEnabled" name="recapEnabled" type="checkbox"> Add recap intro</label>
-                <label class="check"><input id="snapToSpeech" name="snapToSpeech" type="checkbox" checked> Finish sentences</label>
-                <label class="check"><input id="transitionEnabled" name="transitionEnabled" type="checkbox" checked> Smooth transitions</label>
-              </div>
-              <div class="grid-2" style="margin-top: 12px;">
-                <div class="field advanced-option" data-advanced="true">
-                  <label for="recapMinutes">Recap minutes</label>
-                  <input id="recapMinutes" name="recapMinutes" type="number" min="0.15" max="1" step="0.01" value="0.42">
-                </div>
-                <div class="field advanced-option" data-advanced="true">
-                  <label for="overlayEveryMinutes">Overlay interval (minutes)</label>
-                  <input id="overlayEveryMinutes" name="overlayEveryMinutes" type="number" min="0.25" max="10" step="0.05" value="1">
-                </div>
-              </div>
-              <div class="grid-2 advanced-option" data-advanced="true">
-                <div class="field">
-                  <label for="transitionMinutes">Transition minutes</label>
-                  <input id="transitionMinutes" name="transitionMinutes" type="number" min="0.005" max="0.03" step="0.001" value="0.008">
-                </div>
-                <div class="field">
-                  <label for="transitionStyle">Transition style</label>
-                  <select id="transitionStyle" name="transitionStyle">
-                    <option value="fade">Crossfade</option>
-                    <option value="fadeblack">Dip to black</option>
-                    <option value="fadewhite">Dip to white</option>
-                    <option value="wipeleft">Wipe left</option>
-                    <option value="smoothleft">Smooth slide</option>
-                  </select>
-                </div>
-              </div>
-              <div class="field">
-                <label for="overlayText">Overlay text</label>
-                <input id="overlayText" name="overlayText" placeholder="Like | Subscribe | Share">
-              </div>
-              <div class="field">
-                <label for="overlayStyle">Overlay style</label>
-                <select id="overlayStyle" name="overlayStyle">
-                  <option value="minimal">Minimal — clean caption</option>
-                  <option value="elegant">Elegant — refined serif</option>
-                  <option value="bold">Bold — big social caption</option>
-                  <option value="lowerthird">Lower third — broadcast bar</option>
-                  <option value="boxed">Boxed — colour plate</option>
-                </select>
-              </div>
-              <div class="grid-2 advanced-option" data-advanced="true">
-                <div class="field">
-                  <label for="overlayFont">Font</label>
-                  <select id="overlayFont" name="overlayFont">
-                    <option value="auto">Auto (match style)</option>
-                    <option value="segoe ui semibold">Segoe UI</option>
-                    <option value="calibri">Calibri</option>
-                    <option value="georgia">Georgia</option>
-                    <option value="times new roman">Times New Roman</option>
-                    <option value="bahnschrift">Bahnschrift</option>
-                    <option value="impact">Impact</option>
-                    <option value="verdana">Verdana</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="overlayPosition">Position</label>
-                  <select id="overlayPosition" name="overlayPosition">
-                    <option value="bottom">Bottom</option>
-                    <option value="center">Center</option>
-                    <option value="top">Top</option>
-                  </select>
-                </div>
-              </div>
-              <div class="grid-2 advanced-option" data-advanced="true">
-                <div class="field">
-                  <label for="overlayAnimation">Animation</label>
-                  <select id="overlayAnimation" name="overlayAnimation">
-                    <option value="fade">Fade in / out</option>
-                    <option value="slide">Slide up</option>
-                    <option value="none">Instant</option>
-                  </select>
-                </div>
-              </div>
-              <div class="grid-2 advanced-option" data-advanced="true">
-                <div class="field">
-                  <label for="overlayDurationMinutes">Overlay minutes</label>
-                  <input id="overlayDurationMinutes" name="overlayDurationMinutes" type="number" min="0.03" max="0.2" step="0.01" value="0.07">
-                </div>
-                <div class="field">
-                  <label for="overlayAccent">Accent colour</label>
-                  <input id="overlayAccent" name="overlayAccent" type="color" value="#12b3a6" style="height:46px; padding:4px 6px; cursor:pointer;">
-                </div>
-              </div>
-            </section>
+                  <div class="grid-3">
+                    <div class="field">
+                      <label for="targetLength">Video length</label>
+                      <select id="targetLength" name="targetLength">
+                        <option value="auto">Auto (about 12% of the footage)</option>
+                        <option value="30">30 seconds</option>
+                        <option value="60">1 minute</option>
+                        <option value="120">2 minutes</option>
+                        <option value="180">3 minutes</option>
+                        <option value="240">4 minutes</option>
+                        <option value="300">5 minutes</option>
+                        <option value="600">10 minutes</option>
+                        <option value="full">Full journey (no limit)</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="musicMode">Music</label>
+                      <select id="musicMode" name="musicMode">
+                        <option value="smart">Only on quiet, scenic parts</option>
+                        <option value="full">Gentle music throughout</option>
+                        <option value="off">No music</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="outputQuality">Quality</label>
+                      <select id="outputQuality" name="outputQuality">
+                        <option value="1080p">1080p (fastest)</option>
+                        <option value="source">Match the footage</option>
+                        <option value="1440p">1440p</option>
+                        <option value="4k">4K (slowest)</option>
+                      </select>
+                    </div>
+                  </div>
 
-            <section class="section">
-              <h2>Export</h2>
-              <div class="field">
-                <label for="outputPreset">Output package</label>
-                <select id="outputPreset" name="outputPreset">
-                  <option value="full">Full video</option>
-                  <option value="full_plus_shorts">Full + Shorts + Square</option>
-                  <option value="social_pack">Social promo pack</option>
-                  <option value="teaser_only">Teaser only</option>
-                </select>
-              </div>
-              <div class="checks advanced-option" data-advanced="true" style="margin-bottom: 12px;">
-                <label class="check"><input id="variantYoutube" name="variantYoutube" type="checkbox" checked> YouTube full</label>
-                <label class="check"><input id="variantShorts" name="variantShorts" type="checkbox"> Shorts 9:16</label>
-                <label class="check"><input id="variantSquare" name="variantSquare" type="checkbox"> Square 1:1</label>
-                <label class="check"><input id="variantTeaser" name="variantTeaser" type="checkbox"> Teaser</label>
-                <label class="check"><input id="variantBroll" name="variantBroll" type="checkbox"> B-roll</label>
-              </div>
-              <div class="field">
-                <label for="outputQuality">Output quality</label>
-                <select id="outputQuality" name="outputQuality">
-                  <option value="1080p">1080p — Full HD (fastest)</option>
-                  <option value="source">Match source footage</option>
-                  <option value="1440p">1440p — 2K</option>
-                  <option value="4k">4K — Ultra HD (slowest)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="outputMode">Frame mode</label>
-                <select id="outputMode" name="outputMode">
-                  <option value="auto">Auto</option>
-                  <option value="landscape">Landscape</option>
-                  <option value="portrait">Portrait</option>
-                  <option value="square">Square</option>
-                  <option value="manual">Manual</option>
-                </select>
-              </div>
-              <div class="grid-2 advanced-option" data-advanced="true">
-                <div class="field">
-                  <label for="fitMode">Fit (when not using Smart reframe)</label>
-                  <select id="fitMode" name="fitMode">
-                    <option value="blur">Blur fill</option>
-                    <option value="pad">Padding</option>
-                    <option value="smart">Smart crop</option>
-                  </select>
-                </div>
-              </div>
-              <div class="grid-2 advanced-option" data-advanced="true" style="margin-top: 12px;">
-                <div class="field">
-                  <label for="teaserMinutes">Teaser minutes</label>
-                  <input id="teaserMinutes" name="teaserMinutes" type="number" min="0.25" max="2" step="0.05" value="0.75">
-                </div>
-                <div class="field">
-                  <label for="brollMinutes">B-roll minutes</label>
-                  <input id="brollMinutes" name="brollMinutes" type="number" min="0.5" max="30" step="0.25" value="3">
-                </div>
-              </div>
-              <div class="grid-2 advanced-option" data-advanced="true">
-                <div class="field">
-                  <label for="resolution">Manual size</label>
-                  <select id="resolution" name="resolution">
-                    <option value="1920x1080">1920x1080</option>
-                    <option value="1080x1920">1080x1920</option>
-                    <option value="1280x720">1280x720</option>
-                    <option value="1080x1080">1080x1080</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="fps">FPS</label>
-                  <input id="fps" name="fps" type="number" min="15" max="60" value="30">
-                </div>
-              </div>
-            </section>
+                  <div class="checks">
+                    <label class="check desktop-only" title="See every chosen moment with the reason it was picked before anything renders. Keep, trim, drop, or add back a skipped clip."><input id="timelineEdit" name="timelineEdit" type="checkbox" checked> Review clips before rendering</label>
+                    <label class="check" title="Speech is recognised on this PC and added as captions. Skipped automatically when there is no speech."><input id="captions" name="captions" type="checkbox"> Captions from speech</label>
+                    <div class="check-detail" id="captionsDetail" hidden>
+                      <div class="field">
+                        <label for="captionsLanguage">Spoken language</label>
+                        <select id="captionsLanguage" name="captionsLanguage">
+                          <option value="auto">Detect automatically</option>
+                          <option value="en">English</option>
+                          <option value="hi">Hindi</option>
+                          <option value="mr">Marathi</option>
+                          <option value="gu">Gujarati</option>
+                          <option value="pa">Punjabi</option>
+                          <option value="bn">Bengali</option>
+                          <option value="ta">Tamil</option>
+                          <option value="te">Telugu</option>
+                          <option value="ur">Urdu</option>
+                          <option value="es">Spanish</option>
+                          <option value="fr">French</option>
+                          <option value="de">German</option>
+                          <option value="pt">Portuguese</option>
+                          <option value="ar">Arabic</option>
+                          <option value="zh">Chinese</option>
+                          <option value="ja">Japanese</option>
+                        </select>
+                      </div>
+                      <label class="check" title="Whatever language is spoken, the captions come out in English."><input id="captionsTranslate" name="captionsTranslate" type="checkbox"> Translate captions to English</label>
+                    </div>
+                    <label class="check" title="For vertical or square exports from landscape footage, crop to the subject instead of showing blurred bars."><input id="smartReframe" name="smartReframe" type="checkbox"> Fill vertical frames with the subject</label>
+                    <label class="check desktop-only" title="Render a fast, small preview of the cut first, then the full-quality video."><input id="draftPreview" name="draftPreview" type="checkbox"> Quick preview before the full render</label>
+                  </div>
 
-            <section class="section">
-              <h2>Processing</h2>
-              <div class="grid-2 advanced-option" data-advanced="true">
-                <div class="field">
-                  <label for="gpuMode">Processing device</label>
-                  <select id="gpuMode" name="gpuMode">
-                    <option value="auto">Auto (GPU if available)</option>
-                    <option value="on">Force GPU</option>
-                    <option value="off">CPU only</option>
-                  </select>
+                  <details id="advanced" class="advanced panel">
+                    <summary>Advanced settings</summary>
+                    <div class="adv-body">
+                      <div class="adv-section">
+                        <h3>Selection</h3>
+                        <div class="grid-3">
+                          <div class="field">
+                            <label for="performanceMode">Speed vs quality</label>
+                            <select id="performanceMode" name="performanceMode">
+                              <option value="balanced">Balanced</option>
+                              <option value="turbo">Turbo (no AI pass)</option>
+                              <option value="quality">Best quality (slow)</option>
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label for="aiBackbone">AI model</label>
+                            <select id="aiBackbone" name="aiBackbone">
+                              <option value="clip">Understands good shots and people (recommended)</option>
+                              <option value="mobilenet">Faster, recognises objects only</option>
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label for="minScore" title="Moments scoring below this are skipped. Lower it if too little footage is kept.">Quality bar (0-1)</label>
+                            <input id="minScore" name="minScore" type="number" min="0" max="1" step="0.01" value="0.38">
+                          </div>
+                          <div class="field">
+                            <label for="segmentSeconds" title="Longest single moment taken from a long video. Short clips are used whole.">Scan window (seconds)</label>
+                            <input id="segmentSeconds" name="segmentSeconds" type="number" min="2" max="60" step="1" value="12">
+                          </div>
+                          <div class="field">
+                            <label for="shortClipSeconds" title="Length of each beat in a Reel. Speech may run longer to finish a sentence.">Reel beat (seconds)</label>
+                            <input id="shortClipSeconds" name="shortClipSeconds" type="number" min="1.5" max="8" step="0.1" value="3.2">
+                          </div>
+                          <div class="field">
+                            <label for="maxSimilarSegments" title="How many moments of the same scene may appear.">Max repeats of a scene</label>
+                            <input id="maxSimilarSegments" name="maxSimilarSegments" type="number" min="1" max="6" step="1" value="2">
+                          </div>
+                        </div>
+                        <div class="checks">
+                          <label class="check"><input id="rejectGarbage" name="rejectGarbage" type="checkbox" checked> Skip blurry, dark or shaky clips</label>
+                          <label class="check"><input id="diversityMode" name="diversityMode" type="checkbox" checked> Avoid repeated scenes</label>
+                          <label class="check"><input id="recursive" name="recursive" type="checkbox" checked> Include subfolders</label>
+                          <label class="check" title="Among repeated takes of the same scene, keeps the most typical, best-framed shot."><input id="representativeness" name="representativeness" type="checkbox"> Keep the best of repeated takes</label>
+                          <label class="check" title="Favours clips with a stand-out sound: a laugh, cheer or splash."><input id="audioExcitement" name="audioExcitement" type="checkbox"> Favour exciting moments</label>
+                          <label class="check" title="Journey cuts only: reserve a moment from every video."><input id="journeyCoverageEnabled" name="journeyCoverageEnabled" type="checkbox" checked> Every video gets a moment (journey cuts)</label>
+                          <label class="check" title="Starts candidate moments where the picture actually changes. Decodes every frame, so analysis takes about three times longer."><input id="shotDetection" name="shotDetection" type="checkbox"> Cut on scene changes (slower)</label>
+                        </div>
+                        <div class="grid-3">
+                          <div class="field">
+                            <label for="journeyCoverageClipSeconds">Journey clip (seconds)</label>
+                            <input id="journeyCoverageClipSeconds" name="journeyCoverageClipSeconds" type="number" min="0.8" max="6" step="0.1" value="1.5">
+                          </div>
+                          <div class="field">
+                            <label for="snapSpeechMaxSegments" title="How many clips get their cut moved to the end of a sentence (costly on huge folders).">Sentence checks (clips)</label>
+                            <input id="snapSpeechMaxSegments" name="snapSpeechMaxSegments" type="number" min="4" max="120" step="1" value="80">
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="adv-section">
+                        <h3>Look</h3>
+                        <div class="checks">
+                          <label class="check"><input id="recapEnabled" name="recapEnabled" type="checkbox"> Add a recap intro</label>
+                          <label class="check"><input id="transitionEnabled" name="transitionEnabled" type="checkbox" checked> Smooth transitions</label>
+                          <label class="check" title="Colour-matches clips from different cameras toward one consistent look."><input id="colorGrade" name="colorGrade" type="checkbox"> Colour-match cameras</label>
+                          <label class="check" title="Subtle slow push-in on long scenic shots."><input id="smartZoom" name="smartZoom" type="checkbox"> Subtle push-in on static shots</label>
+                          <label class="check" title="Detects footage shot upside-down and flips it. Off by default because it can misread blue objects as sky."><input id="orientationFix" name="orientationFix" type="checkbox"> Fix upside-down clips</label>
+                        </div>
+                        <div class="grid-3">
+                          <div class="field">
+                            <label for="recapSeconds">Recap length (seconds)</label>
+                            <input id="recapSeconds" name="recapSeconds" type="number" min="5" max="60" step="1" value="25">
+                          </div>
+                          <div class="field">
+                            <label for="transitionSeconds">Transition (seconds)</label>
+                            <input id="transitionSeconds" name="transitionSeconds" type="number" min="0.1" max="1.5" step="0.05" value="0.45">
+                          </div>
+                          <div class="field">
+                            <label for="transitionStyle">Transition style</label>
+                            <select id="transitionStyle" name="transitionStyle">
+                              <option value="fade">Crossfade</option>
+                              <option value="fadeblack">Dip to black</option>
+                              <option value="fadewhite">Dip to white</option>
+                              <option value="wipeleft">Wipe left</option>
+                              <option value="smoothleft">Smooth slide</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div class="grid-3">
+                          <div class="field">
+                            <label for="overlayText">Overlay text</label>
+                            <input id="overlayText" name="overlayText" placeholder="Like | Subscribe | Share">
+                          </div>
+                          <div class="field">
+                            <label for="overlayStyle">Overlay style</label>
+                            <select id="overlayStyle" name="overlayStyle">
+                              <option value="minimal">Minimal</option>
+                              <option value="elegant">Elegant serif</option>
+                              <option value="bold">Bold social caption</option>
+                              <option value="lowerthird">Lower third</option>
+                              <option value="boxed">Boxed colour plate</option>
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label for="overlayFont">Font</label>
+                            <select id="overlayFont" name="overlayFont">
+                              <option value="auto">Auto (match style)</option>
+                              <option value="segoe ui semibold">Segoe UI</option>
+                              <option value="calibri">Calibri</option>
+                              <option value="georgia">Georgia</option>
+                              <option value="times new roman">Times New Roman</option>
+                              <option value="bahnschrift">Bahnschrift</option>
+                              <option value="impact">Impact</option>
+                              <option value="verdana">Verdana</option>
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label for="overlayPosition">Position</label>
+                            <select id="overlayPosition" name="overlayPosition">
+                              <option value="bottom">Bottom</option>
+                              <option value="center">Center</option>
+                              <option value="top">Top</option>
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label for="overlayAnimation">Animation</label>
+                            <select id="overlayAnimation" name="overlayAnimation">
+                              <option value="fade">Fade in / out</option>
+                              <option value="slide">Slide up</option>
+                              <option value="none">Instant</option>
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label for="overlayAccent">Accent colour</label>
+                            <input id="overlayAccent" name="overlayAccent" type="color" value="#12b3a6">
+                          </div>
+                          <div class="field">
+                            <label for="overlayEverySeconds">Overlay every (seconds)</label>
+                            <input id="overlayEverySeconds" name="overlayEverySeconds" type="number" min="15" max="600" step="5" value="60">
+                          </div>
+                          <div class="field">
+                            <label for="overlayDurationSeconds">Overlay shows for (seconds)</label>
+                            <input id="overlayDurationSeconds" name="overlayDurationSeconds" type="number" min="2" max="12" step="0.5" value="4">
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="adv-section">
+                        <h3>Sound</h3>
+                        <div class="checks">
+                          <label class="check"><input id="snapToSpeech" name="snapToSpeech" type="checkbox" checked> Finish sentences before cutting</label>
+                          <label class="check"><input id="voiceEnhance" name="voiceEnhance" type="checkbox" checked> Clean up voices</label>
+                          <label class="check"><input id="audioMastering" name="audioMastering" type="checkbox" checked> Even out loudness</label>
+                          <label class="check" title="Cuts low-frequency wind roar common on action-cam and drone audio."><input id="windReduction" name="windReduction" type="checkbox"> Reduce wind noise</label>
+                          <label class="check" title="Neural noise removal tuned for voices. Off by default because it also strips music and ambience."><input id="speechDenoise" name="speechDenoise" type="checkbox"> Neural voice denoise (removes background sound)</label>
+                          <label class="check" title="When you supply a music file for a Reel, cuts are nudged onto the beat."><input id="beatSync" name="beatSync" type="checkbox" checked> Cut Reels to the beat of my music</label>
+                          <label class="check" title="Paints captions permanently into the picture. Useful for feeds that autoplay muted."><input id="captionsBurnIn" name="captionsBurnIn" type="checkbox"> Burn captions into the picture</label>
+                          <label class="check" title="Puts a switchable subtitle track inside the video file."><input id="captionsEmbed" name="captionsEmbed" type="checkbox" checked> Embed a subtitle track</label>
+                          <label class="check" title="Off by default so a normal run never touches the internet. When on, a public-domain track is fetched from Internet Archive; offline, the generated music is used."><input id="musicInternet" name="musicInternet" type="checkbox"> Fetch a free music track online</label>
+                        </div>
+                      </div>
+
+                      <div class="adv-section">
+                        <h3>Output</h3>
+                        <div class="grid-3">
+                          <div class="field">
+                            <label for="outputPreset">Output package</label>
+                            <select id="outputPreset" name="outputPreset">
+                              <option value="full">Full video</option>
+                              <option value="full_plus_shorts">Full + Reel + Square</option>
+                              <option value="social_pack">Social promo pack</option>
+                              <option value="teaser_only">Teaser only</option>
+                              <option value="reel">Reel only (9:16 vertical)</option>
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label for="outputMode">Frame</label>
+                            <select id="outputMode" name="outputMode">
+                              <option value="auto">Auto</option>
+                              <option value="landscape">Landscape</option>
+                              <option value="portrait">Portrait</option>
+                              <option value="square">Square</option>
+                              <option value="manual">Manual size</option>
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label for="fitMode">Fit (without smart reframe)</label>
+                            <select id="fitMode" name="fitMode">
+                              <option value="blur">Blurred fill</option>
+                              <option value="pad">Padding</option>
+                              <option value="smart">Centre crop</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div class="checks">
+                          <label class="check"><input id="variantYoutube" name="variantYoutube" type="checkbox" checked> Full video (16:9)</label>
+                          <label class="check"><input id="variantShorts" name="variantShorts" type="checkbox"> Reel (9:16)</label>
+                          <label class="check"><input id="variantSquare" name="variantSquare" type="checkbox"> Square (1:1)</label>
+                          <label class="check"><input id="variantTeaser" name="variantTeaser" type="checkbox"> Teaser</label>
+                          <label class="check"><input id="variantBroll" name="variantBroll" type="checkbox"> B-roll compilation</label>
+                        </div>
+                        <div class="grid-3">
+                          <div class="field">
+                            <label for="shortsSeconds" title="Reels never exceed 60 seconds.">Reel length (seconds)</label>
+                            <input id="shortsSeconds" name="shortsSeconds" type="number" min="15" max="60" step="5" value="45">
+                          </div>
+                          <div class="field">
+                            <label for="teaserSeconds">Teaser length (seconds)</label>
+                            <input id="teaserSeconds" name="teaserSeconds" type="number" min="15" max="90" step="5" value="45">
+                          </div>
+                          <div class="field">
+                            <label for="brollSeconds">B-roll length (seconds)</label>
+                            <input id="brollSeconds" name="brollSeconds" type="number" min="30" max="900" step="15" value="180">
+                          </div>
+                          <div class="field">
+                            <label for="resolution">Manual size</label>
+                            <select id="resolution" name="resolution">
+                              <option value="1920x1080">1920x1080</option>
+                              <option value="1080x1920">1080x1920</option>
+                              <option value="1280x720">1280x720</option>
+                              <option value="1080x1080">1080x1080</option>
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label for="fps">Frames per second</label>
+                            <input id="fps" name="fps" type="number" min="15" max="60" value="30">
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="adv-section">
+                        <h3>Performance</h3>
+                        <div class="grid-3">
+                          <div class="field">
+                            <label for="gpuMode">Graphics card</label>
+                            <select id="gpuMode" name="gpuMode">
+                              <option value="auto">Use it when available</option>
+                              <option value="on">Always try the GPU</option>
+                              <option value="off">CPU only</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div class="checks">
+                          <label class="check"><input id="dryRun" name="dryRun" type="checkbox"> Plan only, do not render</label>
+                          <label class="check"><input id="skipAudioAnalysis" name="skipAudioAnalysis" type="checkbox"> Skip audio scoring</label>
+                          <label class="check"><input id="keepTemp" name="keepTemp" type="checkbox"> Keep temporary files</label>
+                        </div>
+                      </div>
+                    </div>
+                  </details>
                 </div>
-                <div class="field">
-                  <label for="maxSimilarSegments">Max repeats</label>
-                  <input id="maxSimilarSegments" name="maxSimilarSegments" type="number" min="1" max="6" step="1" value="2">
+              </div>
+
+              <div class="launch">
+                <div class="panel summary-card panel-body">
+                  <h3>Your footage</h3>
+                  <div class="field">
+                    <label for="input">Folder</label>
+                    <div class="path-row">
+                      <input id="input" name="input" required placeholder="C:\Users\you\Videos\trip">
+                      <button class="btn desktop-only" type="button" data-picker="input">Browse</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="output">Save the video as</label>
+                    <div class="path-row">
+                      <input id="output" name="output" required placeholder="Next to the footage">
+                      <button class="btn desktop-only" type="button" data-picker="output">Save</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label for="music">Music file (optional)</label>
+                    <div class="path-row">
+                      <input id="music" name="music" placeholder="Generated music is used otherwise">
+                      <button class="btn desktop-only" type="button" data-picker="music">Browse</button>
+                    </div>
+                  </div>
+                  <p class="contract" id="contract"></p>
+                  <button id="run" class="btn primary big" type="submit">Make my video</button>
+                  <button class="btn quiet" type="button" data-goto="start">Back</button>
                 </div>
               </div>
-              <div class="checks advanced-option" data-advanced="true" style="margin-top: 8px;">
-                <label class="check"><input id="journeyCoverageEnabled" name="journeyCoverageEnabled" type="checkbox" checked> Full journey coverage</label>
-              </div>
-              <div class="grid-2 advanced-option" data-advanced="true" style="margin-top: 10px;">
-                <div class="field">
-                  <label for="journeyCoverageClipMinutes">Journey clip minutes</label>
-                  <input id="journeyCoverageClipMinutes" name="journeyCoverageClipMinutes" type="number" min="0.013" max="0.1" step="0.005" value="0.025">
-                </div>
-                <div class="field">
-                  <label for="snapSpeechMaxSegments">Speech snap limit</label>
-                  <input id="snapSpeechMaxSegments" name="snapSpeechMaxSegments" type="number" min="4" max="120" step="1" value="80">
-                </div>
-              </div>
-            </section>
-
-            <section class="section">
-              <h2>Finishing &amp; options</h2>
-
-              <p class="group-caption">On for every video — recommended</p>
-              <div class="checks">
-                <label class="check"><input id="rejectGarbage" name="rejectGarbage" type="checkbox" checked> Skip weak clips</label>
-                <label class="check"><input id="voiceEnhance" name="voiceEnhance" type="checkbox" checked> Clean up voice</label>
-                <label class="check"><input id="recursive" name="recursive" type="checkbox" checked> Include subfolders</label>
-                <label class="check advanced-option" data-advanced="true"><input id="diversityMode" name="diversityMode" type="checkbox" checked> Avoid repeated scenes</label>
-                <label class="check advanced-option" data-advanced="true"><input id="audioMastering" name="audioMastering" type="checkbox" checked> Master audio levels</label>
-              </div>
-
-              <p class="group-caption">Enhancements — optional, off unless you turn them on</p>
-              <div class="checks">
-                <label class="check" title="For portrait/square exports from landscape footage, crops to the most important area (edges + motion) and fills the frame — no blurred letterbox bars."><input id="smartReframe" name="smartReframe" type="checkbox"> Smart reframe (fill portrait/square)</label>
-                <label class="check" title="Transcribes speech on your own PC (nothing is uploaded) and adds a subtitle track the viewer can switch on or off, plus a .srt file next to the video."><input id="captions" name="captions" type="checkbox"> Auto captions (offline)</label>
-                <label class="check advanced-option" data-advanced="true" title="Off by default. Paints the captions permanently into the picture so they always show and cannot be turned off — useful for social feeds that autoplay muted."><input id="captionsBurnIn" name="captionsBurnIn" type="checkbox"> Burn captions into video (always visible)</label>
-                <label class="check advanced-option" data-advanced="true" title="On by default: puts a switchable subtitle track inside the video. Uncheck to leave the video file untouched and only save the .srt file beside it."><input id="captionsEmbed" name="captionsEmbed" type="checkbox" checked> Embed subtitle track in video</label>
-                <label class="check" title="Colour-matches clips from different cameras toward one consistent look."><input id="colorGrade" name="colorGrade" type="checkbox"> Colour-match cameras</label>
-                <label class="check" title="Cuts low-frequency wind roar common on action-cam and drone audio."><input id="windReduction" name="windReduction" type="checkbox"> Reduce wind noise</label>
-                <label class="check" title="Among repeated takes of the same scene, keeps the most typical, best-framed shot (research: DR-DSN representativeness)."><input id="representativeness" name="representativeness" type="checkbox"> Keep the best of repeated takes</label>
-                <label class="check" title="Favours clips with a stand-out sound — a laugh, cheer, or splash — as highlight moments."><input id="audioExcitement" name="audioExcitement" type="checkbox"> Favour exciting moments</label>
-                <label class="check" title="Detects footage shot upside-down and flips it. Can occasionally misread blue objects (rafts, jackets) as sky, so it stays off by default."><input id="orientationFix" name="orientationFix" type="checkbox"> Fix upside-down clips</label>
-                <label class="check advanced-option" data-advanced="true" title="Subtle slow push-in on long scenic shots."><input id="smartZoom" name="smartZoom" type="checkbox"> Smart zoom (Ken Burns)</label>
-              </div>
-
-              <div class="checks advanced-option" data-advanced="true">
-                <label class="check"><input id="dryRun" name="dryRun" type="checkbox"> Dry run (plan only, no render)</label>
-                <label class="check"><input id="skipAudioAnalysis" name="skipAudioAnalysis" type="checkbox"> Visual only (skip audio scoring)</label>
-                <label class="check"><input id="keepTemp" name="keepTemp" type="checkbox"> Keep temp files</label>
-              </div>
-              <div class="field" style="margin-top: 12px;">
-                <label for="musicMode">Background music</label>
-                <select id="musicMode" name="musicMode">
-                  <option value="smart">Smart — music on scenic / quiet parts</option>
-                  <option value="full">Whole video — gentle music throughout</option>
-                  <option value="off">None</option>
-                </select>
-              </div>
-              <div class="field" style="margin-top: 12px;">
-                <label for="aiBackbone">AI model</label>
-                <select id="aiBackbone" name="aiBackbone">
-                  <option value="mobilenet">Standard — fast (MobileNetV2)</option>
-                  <option value="clip">Best quality — understands good shots (CLIP)</option>
-                </select>
-              </div>
-            </section>
-          </form>
-
-          <div class="actions">
-            <button id="run" class="primary" type="submit" form="job-form">Start Edit</button>
-            <button id="reset" class="secondary" type="button">Reset</button>
-          </div>
-        </aside>
-
-        <section class="workbench">
-          <div class="panel monitor" aria-live="polite">
-            <div class="tile">
-              <div class="tile-label">Status</div>
-              <div id="status" class="tile-value">Ready</div>
-              <div id="meta" class="tile-note">Waiting for a job.</div>
             </div>
-            <div class="tile">
-              <div class="tile-label">Selected</div>
-              <div id="duration-label" class="tile-value">0:00</div>
-              <div class="meter"><div id="duration-fill" class="fill"></div></div>
-            </div>
-            <div class="tile">
-              <div class="tile-label">Clips</div>
-              <div id="clips-label" class="tile-value">0</div>
-              <div class="meter"><div id="clips-fill" class="fill"></div></div>
-            </div>
-            <div class="tile">
-              <div class="tile-label">Mode</div>
-              <div id="mode-label" class="tile-value">Balanced</div>
-              <div id="frame-label" class="tile-note">Auto frame</div>
-            </div>
-            <div class="tile">
-              <div class="tile-label">Export</div>
-              <div id="export-label" class="tile-value">MP4</div>
-              <div id="export-note" class="tile-note">Not started</div>
-            </div>
-          </div>
+          </section>
 
-          <div class="panel">
-            <div class="panel-head">
-              <h2>Timeline</h2>
-              <span id="timeline-count" class="badge">0 clips</span>
+          <!-- 3 · Working -->
+          <section class="screen" data-for="working">
+            <div class="panel status-hero">
+              <div>
+                <div class="line" id="status-line">Starting</div>
+                <div class="eta" id="status-eta">estimating time</div>
+                <div class="progress-bar" style="margin-top:14px;"><i id="overall-fill"></i></div>
+              </div>
+              <div style="display:grid; gap:10px; justify-items:end;">
+                <div class="big" id="overall-percent">0%</div>
+                <div style="display:flex; gap:8px;">
+                  <button id="open-draft" class="btn" type="button" hidden title="Watch the quick 480p preview while the full render continues.">Open quick preview</button>
+                  <button id="stop" class="btn danger" type="button" title="Stop now. Finished clips are kept for next time.">Stop</button>
+                </div>
+              </div>
             </div>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Source</th>
-                    <th>Frame</th>
-                    <th>In</th>
-                    <th>Duration</th>
-                    <th>Score</th>
-                  </tr>
-                </thead>
-                <tbody id="timeline">
-                  <tr><td class="empty" colspan="6">No selected clips yet.</td></tr>
-                </tbody>
-              </table>
+            <div class="working-grid">
+              <div class="panel">
+                <div class="panel-head"><h2>Stages</h2><span id="progress-count" class="badge">0 stages</span></div>
+                <div id="progress-list" class="progress-list"><div class="empty">Starting</div></div>
+                <details class="details"><summary>Details</summary><pre id="logs" class="logs"></pre></details>
+              </div>
+              <div class="panel">
+                <div class="panel-head"><h2>This run</h2></div>
+                <div class="panel-body summary-card" id="run-summary"></div>
+              </div>
             </div>
-          </div>
+          </section>
 
-          <div class="panel">
-            <div class="panel-head">
-              <h2>Progress</h2>
-              <span id="progress-count" class="badge">0 stages</span>
-            </div>
-            <div id="progress-list" class="progress-list">
-              <div class="empty">No active progress yet.</div>
-            </div>
-          </div>
-
-          <div id="timeline-editor-panel" class="panel" style="display:none;">
-            <div class="panel-head">
-              <h2>Timeline Editor</h2>
-              <span id="timeline-editor-status" class="badge">Review clips</span>
-            </div>
-            <div class="timeline-review">
+          <!-- 4 · Review -->
+          <section class="screen" data-for="review">
+            <div class="panel" id="timeline-editor-panel">
               <div class="review-bar">
                 <div class="review-summary">
-                  <span class="te-preview-label">Draft timeline</span>
+                  <span class="label">Draft timeline</span>
                   <strong id="te-review-summary">0 clips &middot; 0:00</strong>
+                  <span class="hint">Click a clip to preview or trim. Arrow keys move, Delete drops or restores, Enter opens.</span>
                 </div>
                 <div class="review-actions">
-                  <button id="timeline-edit-continue" class="primary" type="button">Continue to Render</button>
-                  <button id="timeline-edit-skip" class="secondary" type="button">Skip Editing</button>
+                  <button id="timeline-edit-skip" class="btn" type="button">Skip review</button>
+                  <button id="timeline-edit-continue" class="btn primary" type="button">Render the video</button>
                 </div>
               </div>
               <div id="te-clip-grid" class="clip-grid"></div>
             </div>
-          </div>
+          </section>
 
-          <div id="trim-modal" class="trim-modal" hidden>
-            <div class="trim-dialog" role="dialog" aria-modal="true" aria-labelledby="trim-title">
-              <div class="trim-head">
-                <h3 id="trim-title" class="trim-title">Trim Clip</h3>
-                <button id="trim-close" class="te-preview-btn" type="button" title="Close">&#10005;</button>
-              </div>
-              <div class="trim-body">
-                <div class="trim-monitor">
-                  <div class="trim-video-wrap">
-                    <video id="trim-video" playsinline preload="auto"></video>
-                    <div id="trim-loading" class="trim-loading" hidden>
-                      <span class="trim-spinner"></span>
-                      <span id="trim-loading-text">Preparing preview&hellip;</span>
-                    </div>
-                  </div>
-                  <div class="trim-controls">
-                    <button id="trim-play" class="te-preview-btn" type="button" title="Play / Pause">&#9654;</button>
-                    <button id="trim-set-in" class="te-preview-btn" type="button" title="Set in">I</button>
-                    <button id="trim-set-out" class="te-preview-btn" type="button" title="Set out">O</button>
-                    <span id="trim-time" class="trim-time">0:00 / 0:00</span>
-                    <button id="trim-remove-btn" class="secondary" type="button">Remove</button>
-                  </div>
-                  <div class="trim-range-wrap">
-                    <div id="trim-rail" class="trim-rail">
-                      <div id="trim-range-fill" class="trim-fill"></div>
-                      <div id="trim-playhead" class="trim-playhead"></div>
-                      <input id="trim-in-range" class="trim-range" type="range" min="0" max="1" step="0.05" value="0">
-                      <input id="trim-out-range" class="trim-range" type="range" min="0" max="1" step="0.05" value="1">
-                    </div>
+          <!-- 5 · Done -->
+          <section class="screen" data-for="done">
+            <div class="done-grid">
+              <div style="display:grid; gap:18px;">
+                <div class="panel done-hero">
+                  <h2 id="done-title">Your video is ready</h2>
+                  <p class="sub" id="done-sub"></p>
+                  <div class="done-actions">
+                    <button id="open-video" class="btn primary" type="button">Open video</button>
+                    <button id="show-folder" class="btn" type="button">Show folder</button>
+                    <button id="make-reel" class="btn" type="button">Make a Reel from this footage</button>
+                    <button class="btn quiet" type="button" data-goto="brief">Change settings</button>
+                    <button class="btn quiet" type="button" data-goto="start">Start another</button>
                   </div>
                 </div>
-                <div class="trim-inspector">
-                  <div class="trim-field"><span>Source</span><strong id="trim-source-field">-</strong></div>
-                  <div class="trim-field"><span>In</span><strong id="trim-in-field">0:00</strong></div>
-                  <div class="trim-field"><span>Out</span><strong id="trim-out-field">0:00</strong></div>
-                  <div class="trim-field"><span>Duration</span><strong id="trim-duration-field">0:00</strong></div>
-                  <div class="trim-field"><span>Score</span><strong id="trim-score-field">0.00</strong></div>
-                  <div class="trim-field"><span>Status</span><strong id="trim-state-field">Active</strong></div>
+                <div class="panel">
+                  <div class="panel-head"><h2>Clips in the video</h2><span id="timeline-count" class="badge">0 clips</span></div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead><tr><th>#</th><th>Source</th><th>In</th><th>Length</th><th>Why</th><th>Score</th></tr></thead>
+                      <tbody id="timeline"><tr><td class="empty" colspan="6">No clips yet.</td></tr></tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
-              <div class="trim-foot">
-                <span class="trim-shortcuts" style="margin-right:auto; font-size:0.72rem; opacity:0.65;">Space play &middot; I/O set in/out &middot; &larr;/&rarr; step (Shift = fine) &middot; Del remove &middot; Enter done &middot; Esc close</span>
-                <button id="trim-cancel" class="secondary" type="button">Cancel</button>
-                <button id="trim-save" class="primary" type="button">Done</button>
+              <div class="panel">
+                <div class="panel-head"><h2>Ready to post</h2><span class="badge" id="tags-badge">offline</span></div>
+                <div class="panel-body copy-box">
+                  <div class="row"><div><span class="label">Title</span><div class="value" id="copy-title"></div></div><button class="btn" type="button" data-copy="copy-title">Copy</button></div>
+                  <div class="row"><div><span class="label">Description</span><div class="value small" id="copy-description"></div></div><button class="btn" type="button" data-copy="copy-description">Copy</button></div>
+                  <div class="row"><div><span class="label">Hashtags</span><div class="value small" id="copy-hashtags"></div></div><button class="btn" type="button" data-copy="copy-hashtags">Copy</button></div>
+                  <p class="hint" id="learning-note"></p>
+                </div>
               </div>
             </div>
-          </div>
+          </section>
 
-          <div class="panel">
-            <div class="panel-head">
-              <h2>Job Log</h2>
-              <span id="log-count" class="badge">0 lines</span>
+          <!-- Stopped / failed -->
+          <section class="screen" data-for="stopped">
+            <div class="panel done-hero">
+              <h2 id="stopped-title">Stopped</h2>
+              <p class="sub" id="stopped-sub"></p>
+              <div class="done-actions">
+                <button class="btn primary" type="button" data-goto="brief">Back to settings</button>
+                <button class="btn quiet" type="button" data-goto="start">Start over</button>
+              </div>
             </div>
-            <pre id="logs" class="logs"></pre>
-          </div>
-        </section>
+            <div class="panel">
+              <details class="details" open><summary>Details</summary><pre id="logs-stopped" class="logs"></pre></details>
+            </div>
+          </section>
+        </form>
       </main>
     </div>
 
-    <script>
-      const form = document.querySelector('#job-form');
-      const desktop = window.desktopAPI || null;
-      const runButton = document.querySelector('#run');
-      const resetButton = document.querySelector('#reset');
-      const health = document.querySelector('#health');
-      const statusValue = document.querySelector('#status');
-      const meta = document.querySelector('#meta');
-      const logs = document.querySelector('#logs');
-      const timeline = document.querySelector('#timeline');
-      const durationLabel = document.querySelector('#duration-label');
-      const durationFill = document.querySelector('#duration-fill');
-      const clipsLabel = document.querySelector('#clips-label');
-      const clipsFill = document.querySelector('#clips-fill');
-      const modeLabel = document.querySelector('#mode-label');
-      const frameLabel = document.querySelector('#frame-label');
-      const exportNote = document.querySelector('#export-note');
-      const timelineCount = document.querySelector('#timeline-count');
-      const logCount = document.querySelector('#log-count');
-      const progressList = document.querySelector('#progress-list');
-      const progressCount = document.querySelector('#progress-count');
-      const showAdvanced = document.querySelector('#showAdvanced');
-      const editGoal = document.querySelector('#editGoal');
-      const outputPreset = document.querySelector('#outputPreset');
-      const variantYoutube = document.querySelector('#variantYoutube');
-      const variantShorts = document.querySelector('#variantShorts');
-      const variantSquare = document.querySelector('#variantSquare');
-      const variantTeaser = document.querySelector('#variantTeaser');
-      const variantBroll = document.querySelector('#variantBroll');
-      const performanceModeField = document.querySelector('#performanceMode');
-      const recapEnabledField = document.querySelector('#recapEnabled');
-      const snapToSpeechField = document.querySelector('#snapToSpeech');
-      const transitionEnabledField = document.querySelector('#transitionEnabled');
-      const outputModeField = document.querySelector('#outputMode');
-
-      let pollTimer = null;
-
-      function jobPrimaryResult(result) {
-        if (Array.isArray(result?.variants) && result.variants.length) {
-          return result.variants[0];
-        }
-        return result;
-      }
-
-      function jobOutputSummary(result) {
-        if (Array.isArray(result?.variants) && result.variants.length) {
-          const outputs = result.variants
-            .map((variant) => variant.render?.outputPath || variant.output)
-            .filter(Boolean);
-          return {
-            label: outputs.length > 1 ? `${outputs.length} files exported` : (outputs[0] || 'Dry run complete'),
-            detail: outputs.length > 1 ? `Created ${outputs.length} export files.` : (outputs[0] || 'Dry run complete.')
-          };
-        }
-        return {
-          label: result?.render?.outputPath || 'Dry run complete',
-          detail: result?.render?.outputPath || 'Dry run complete.'
-        };
-      }
-
-      if (desktop) {
-        document.body.classList.add('desktop');
-      }
-
-      function fetchJson(url, options) {
-        return fetch(url, options).then(async (response) => {
-          const data = await response.json();
-          if (!response.ok) throw new Error(data.error || 'Request failed');
-          return data;
-        });
-      }
-
-      function formConfig() {
-        const data = new FormData(form);
-        const toMinutes = (key) => Number(data.get(key) || 0);
-        const toSeconds = (key) => toMinutes(key) * 60;
-        return {
-          input: data.get('input'),
-          output: data.get('output'),
-          durationMode: 'full',
-          segmentMinutes: Number(data.get('segmentMinutes')),
-          performanceMode: data.get('performanceMode'),
-          // AI analysis depth follows the performance mode (turbo=off,
-          // balanced=shortlist, quality=all) — the standalone toggle was removed
-          // since turning AI off only degrades results.
-          minScore: Number(data.get('minScore')),
-          outputMode: data.get('outputMode'),
-          outputQuality: data.get('outputQuality') || '1080p',
-          fitMode: data.get('fitMode'),
-          resolution: data.get('resolution'),
-          fps: Number(data.get('fps')),
-          teaserSeconds: toSeconds('teaserMinutes'),
-          brollSeconds: toSeconds('brollMinutes'),
-          music: data.get('music') || undefined,
-          gpuMode: data.get('gpuMode'),
-          snapToSpeech: data.get('snapToSpeech') === 'on',
-          recapEnabled: data.get('recapEnabled') === 'on',
-          recapSeconds: toSeconds('recapMinutes'),
-          transitionEnabled: data.get('transitionEnabled') === 'on',
-          transitionSeconds: toSeconds('transitionMinutes'),
-          transitionStyle: data.get('transitionStyle'),
-          overlayText: data.get('overlayText') || '',
-          overlayEverySeconds: toSeconds('overlayEveryMinutes'),
-          overlayDurationSeconds: toSeconds('overlayDurationMinutes'),
-          overlayStyle: data.get('overlayStyle') || 'minimal',
-          overlayFont: data.get('overlayFont') || 'auto',
-          overlayAccent: data.get('overlayAccent') || '#12b3a6',
-          overlayPosition: data.get('overlayPosition') || 'bottom',
-          overlayAnimation: data.get('overlayAnimation') || 'fade',
-          maxSimilarSegments: Number(data.get('maxSimilarSegments')),
-          recursive: data.get('recursive') === 'on',
-          dryRun: data.get('dryRun') === 'on',
-          skipAudioAnalysis: data.get('skipAudioAnalysis') === 'on',
-          keepTemp: data.get('keepTemp') === 'on',
-          rejectGarbage: data.get('rejectGarbage') === 'on',
-          orientationFix: data.get('orientationFix') === 'on',
-          colorGrade: data.get('colorGrade') === 'on',
-          windReduction: data.get('windReduction') === 'on',
-          smartZoom: data.get('smartZoom') === 'on',
-          representativeness: data.get('representativeness') === 'on',
-          audioExcitement: data.get('audioExcitement') === 'on',
-          smartReframe: data.get('smartReframe') === 'on',
-          captions: data.get('captions') === 'on',
-          captionsBurnIn: data.get('captionsBurnIn') === 'on',
-          captionsEmbed: data.get('captionsEmbed') === 'on',
-          aiBackbone: data.get('aiBackbone') || 'mobilenet',
-          diversityMode: data.get('diversityMode') === 'on' ? 'on' : 'off',
-          voiceEnhance: data.get('voiceEnhance') === 'on',
-          audioMastering: data.get('audioMastering') === 'on',
-          musicMode: data.get('musicMode') || 'smart',
-          timelineEdit: data.get('timelineEdit') === 'on',
-          journeyCoverageMode: data.get('journeyCoverageEnabled') === 'on' ? 'on' : 'off',
-          journeyCoverageClipSeconds: toSeconds('journeyCoverageClipMinutes'),
-          snapSpeechMaxSegments: Number(data.get('snapSpeechMaxSegments')),
-          variants: {
-            youtube: data.get('variantYoutube') === 'on',
-            shorts: data.get('variantShorts') === 'on',
-            square: data.get('variantSquare') === 'on',
-            teaser: data.get('variantTeaser') === 'on',
-            broll: data.get('variantBroll') === 'on'
-          },
-          ui: {
-            editGoal: data.get('editGoal') || 'balanced',
-            outputPreset: data.get('outputPreset') || 'full'
-          }
-        };
-      }
-
-      function setVariantPack(preset) {
-        const map = {
-          full: { youtube: true, shorts: false, square: false, teaser: false, broll: false },
-          full_plus_shorts: { youtube: true, shorts: true, square: true, teaser: false, broll: false },
-          social_pack: { youtube: true, shorts: true, square: true, teaser: true, broll: true },
-          teaser_only: { youtube: false, shorts: false, square: false, teaser: true, broll: false }
-        };
-        const chosen = map[preset] || map.full;
-        variantYoutube.checked = chosen.youtube;
-        variantShorts.checked = chosen.shorts;
-        variantSquare.checked = chosen.square;
-        variantTeaser.checked = chosen.teaser;
-        variantBroll.checked = chosen.broll;
-      }
-
-      function applyEditGoal(goal) {
-        const presets = {
-          balanced: {
-            performanceMode: 'balanced',
-            recapEnabled: true,
-            snapToSpeech: true,
-            transitionEnabled: true
-          },
-          cinematic: {
-            performanceMode: 'quality',
-            recapEnabled: true,
-            snapToSpeech: true,
-            transitionEnabled: true
-          },
-          social: {
-            performanceMode: 'balanced',
-            recapEnabled: true,
-            snapToSpeech: true,
-            transitionEnabled: true
-          },
-          fast: {
-            performanceMode: 'turbo',
-            recapEnabled: false,
-            snapToSpeech: false,
-            transitionEnabled: true
-          }
-        };
-        const next = presets[goal] || presets.balanced;
-        performanceModeField.value = next.performanceMode;
-        recapEnabledField.checked = next.recapEnabled;
-        snapToSpeechField.checked = next.snapToSpeech;
-        transitionEnabledField.checked = next.transitionEnabled;
-      }
-
-      function syncAdvancedVisibility() {
-        const expanded = showAdvanced.checked;
-        document.querySelectorAll('[data-advanced="true"]').forEach((node) => {
-          node.hidden = !expanded;
-        });
-      }
-
-      function syncModeLabels() {
-        const config = formConfig();
-        modeLabel.textContent = config.performanceMode[0].toUpperCase() + config.performanceMode.slice(1);
-        frameLabel.textContent = `${config.outputMode} frame`;
-      }
-
-      function setHealth(state, text) {
-        health.classList.remove('ok', 'bad');
-        if (state) health.classList.add(state);
-        health.querySelector('span:last-child').textContent = text;
-      }
-
-      async function checkHealth() {
-        try {
-          const data = desktop ? await desktop.health() : await fetchJson('/api/health');
-          if (data.ok) setHealth('ok', 'ffmpeg ready');
-          else setHealth('bad', data.error || 'ffmpeg missing');
-        } catch {
-          setHealth('bad', 'server offline');
-        }
-      }
-
-      function setBusy(isBusy) {
-        runButton.disabled = isBusy;
-        runButton.textContent = isBusy ? 'Running\u2026' : 'Start Edit';
-      }
-
-      function hintOutputs() {
-        const cfg = formConfig();
-        const variants = cfg.variants || {};
-        const count = Object.values(variants).filter(Boolean).length;
-        const note = document.querySelector('#export-note');
-        if (!note) return;
-        if (count > 1) {
-          note.textContent = 'Multiple variants will be exported';
-        } else {
-          note.textContent = 'Not started';
-        }
-      }
-
-      function updateLogs(job) {
-        const entries = job.logs || [];
-        logs.textContent = entries.map((entry) => {
-          const line = String(entry.message || '');
-          if (/^\[\d{2}:\d{2}:\d{2}\]\s/.test(line)) return line;
-          const at = entry.at ? new Date(entry.at) : null;
-          const hh = at ? String(at.getHours()).padStart(2, '0') : '00';
-          const mm = at ? String(at.getMinutes()).padStart(2, '0') : '00';
-          const ss = at ? String(at.getSeconds()).padStart(2, '0') : '00';
-          return `[${hh}:${mm}:${ss}] ${line}`;
-        }).join('\n');
-        logCount.textContent = `${entries.length} line${entries.length === 1 ? '' : 's'}`;
-        logs.scrollTop = logs.scrollHeight;
-      }
-
-      function progressAscii(percent) {
-        const width = 16;
-        const filled = Math.max(0, Math.min(width, Math.round((Number(percent) || 0) / 100 * width)));
-        return `[${'#'.repeat(filled)}${'-'.repeat(width - filled)}]`;
-      }
-
-      function updateProgress(job) {
-        const items = job?.progress || [];
-        progressCount.textContent = `${items.length} stage${items.length === 1 ? '' : 's'}`;
-        if (!items.length) {
-          progressList.innerHTML = '<div class="empty">No active progress yet.</div>';
-          return;
-        }
-        progressList.innerHTML = items.map((item) => {
-          const percent = Math.max(0, Math.min(100, Number(item.percent || 0)));
-          const current = Number(item.current || 0);
-          const total = Math.max(1, Number(item.total || 1));
-          const status = item.status === 'done' ? 'done' : item.status === 'error' ? 'error' : 'running';
-          const detail = item.detail || `${current}/${total}`;
-          return `
-            <div class="progress-row ${status}">
-              <div class="progress-name" title="${escapeHtml(item.label || 'Progress')}">${escapeHtml(item.label || 'Progress')}</div>
-              <div class="progress-track">
-                <div class="progress-meter"><div class="progress-fill" style="width: ${percent}%"></div></div>
-                <div class="progress-detail">${escapeHtml(progressAscii(percent))} ${escapeHtml(detail)} (${current}/${total})</div>
+    <div id="trim-modal" class="trim-modal" hidden>
+      <div class="trim-dialog" role="dialog" aria-modal="true" aria-labelledby="trim-title">
+        <div class="trim-head">
+          <h3 id="trim-title" class="trim-title">Trim clip</h3>
+          <button id="trim-close" class="icon-btn" type="button" title="Close">&#10005;</button>
+        </div>
+        <div class="trim-body">
+          <div class="trim-monitor">
+            <div class="trim-video-wrap">
+              <video id="trim-video" playsinline preload="auto"></video>
+              <div id="trim-loading" class="trim-loading" hidden>
+                <span class="trim-spinner"></span>
+                <span id="trim-loading-text">Preparing preview</span>
               </div>
-              <div class="progress-percent">${percent}%</div>
             </div>
-          `;
-        }).join('');
-      }
-
-      function updateTimeline(result) {
-        const primary = jobPrimaryResult(result);
-        const selected = primary?.selected || [];
-        const duration = Number(primary?.selectedDuration || result?.selectedDuration || 0);
-        clipsLabel.textContent = String(selected.length);
-        clipsFill.style.width = `${Math.min(100, selected.length * 8)}%`;
-        durationLabel.textContent = primary?.selectedDurationLabel || result?.selectedDurationLabel || '0:00';
-        durationFill.style.width = duration > 0 ? '100%' : '0%';
-        timelineCount.textContent = Array.isArray(result?.variants) && result.variants.length
-          ? `${selected.length} clip${selected.length === 1 ? '' : 's'} - ${primary?.name || 'Primary export'}`
-          : `${selected.length} clip${selected.length === 1 ? '' : 's'}`;
-        if (!selected.length) {
-          timeline.innerHTML = '<tr><td class="empty" colspan="6">No selected clips yet.</td></tr>';
-          return;
-        }
-        timeline.innerHTML = selected.map((segment, index) => `
-          <tr>
-            <td>${index + 1}</td>
-            <td>${escapeHtml(segment.sourceName)}</td>
-            <td><span class="badge">${escapeHtml(segment.orientation || 'unknown')}</span></td>
-            <td>${escapeHtml(segment.startLabel)}</td>
-            <td>${escapeHtml(segment.durationLabel)}</td>
-            <td class="score">${escapeHtml(segment.score)}</td>
-          </tr>
-        `).join('');
-      }
-
-      function escapeHtml(value) {
-        return String(value)
-          .replaceAll('&', '&amp;')
-          .replaceAll('<', '&lt;')
-          .replaceAll('>', '&gt;')
-          .replaceAll('"', '&quot;')
-          .replaceAll("'", '&#039;');
-      }
-
-      // ── Timeline Editor ──
-      const te = {
-        segments: [],
-        editingIndex: -1,
-        activeJobId: null,
-        draft: null,
-
-        show(segments, jobId) {
-          if (this.activeJobId === jobId && this.segments.length) return;
-          this.activeJobId = jobId;
-          // Review payloads deliberately omit analyzer-only values such as
-          // BigInt perceptual hashes. A shallow copy is sufficient because the
-          // editor changes only the trim fields below.
-          this.segments = segments.map((segment, index) => ({
-            ...segment,
-            editIndex: Number.isFinite(Number(segment.editIndex)) ? Number(segment.editIndex) : index,
-            editStart: Number.isFinite(Number(segment.editStart)) ? Number(segment.editStart) : Number(segment.start || 0),
-            editDuration: Number.isFinite(Number(segment.editDuration)) ? Number(segment.editDuration) : Number(segment.duration || 0),
-            editRemoved: Boolean(segment.editRemoved)
-          }));
-          document.querySelector('.workbench > .panel:nth-child(2)').style.display = 'none';
-          document.querySelector('.workbench > .panel:nth-child(3)').style.display = 'none';
-          const panel = document.querySelector('#timeline-editor-panel');
-          panel.style.display = 'grid';
-          panel.style.gridRow = '2 / 5';
-          panel.style.gridTemplateRows = 'auto minmax(0, 1fr)';
-          statusValue.textContent = 'Edit Timeline';
-          meta.textContent = 'Review clips before rendering.';
-          this.renderGrid();
-        },
-
-        showLoading(jobId) {
-          if (this.activeJobId === jobId && !this.segments.length) return;
-          this.activeJobId = jobId;
-          this.segments = [];
-          document.querySelector('.workbench > .panel:nth-child(2)').style.display = 'none';
-          document.querySelector('.workbench > .panel:nth-child(3)').style.display = 'none';
-          const panel = document.querySelector('#timeline-editor-panel');
-          panel.style.display = 'grid';
-          panel.style.gridRow = '2 / 5';
-          panel.style.gridTemplateRows = 'auto minmax(0, 1fr)';
-          document.querySelector('#te-review-summary').textContent = 'Preparing clips for review...';
-          document.querySelector('#te-clip-grid').innerHTML = Array.from({ length: 8 }, (_, i) =>
-            `<div class="te-skeleton" style="animation-delay:${i * 40}ms;"><div class="te-skeleton-top"></div><div class="te-skeleton-line"></div><div class="te-skeleton-line short"></div></div>`
-          ).join('');
-          document.querySelector('#timeline-edit-continue').disabled = true;
-          statusValue.textContent = 'Edit Timeline';
-          meta.textContent = 'Preparing clip cards for manual review.';
-        },
-
-        hide() {
-          this.closeTrim();
-          document.querySelector('.workbench > .panel:nth-child(2)').style.display = '';
-          document.querySelector('.workbench > .panel:nth-child(3)').style.display = '';
-          const panel = document.querySelector('#timeline-editor-panel');
-          panel.style.display = 'none';
-          panel.style.gridRow = '';
-          this.activeJobId = null;
-        },
-
-        renderGrid() {
-          const grid = document.querySelector('#te-clip-grid');
-          if (!grid) return;
-          const active = this.segments.filter(s => !s.editRemoved);
-          const totalDur = active.reduce((s, seg) => s + seg.editDuration, 0);
-          const summary = document.querySelector('#te-review-summary');
-          if (summary) summary.innerHTML = `${active.length} clip${active.length === 1 ? '' : 's'} &middot; ${this.fmt(totalDur)}`;
-          const continueButton = document.querySelector('#timeline-edit-continue');
-          if (continueButton) continueButton.disabled = active.length === 0;
-          if (!this.segments.length) {
-            grid.innerHTML = '<div class="te-empty">No timeline clips were available. Use Skip Editing to render the AI timeline or restart with a lower rejection setting.</div>';
-            return;
-          }
-          grid.innerHTML = this.segments.map((seg, i) => {
-            const removed = seg.editRemoved;
-            const score = Number(seg.score || 0);
-            const color = score >= 0.7 ? 'var(--good)' : score >= 0.4 ? '#ffb700' : 'var(--bad)';
-            const status = removed ? '<span style="color:var(--bad)">removed</span>' : (Number(seg.aiScore) >= 0.5 ? 'AI favorite' : (seg.musicNeeded ? 'music marked' : 'active'));
-            const aiLabel = Number.isFinite(Number(seg.aiScore)) ? `<span>AI ${Number(seg.aiScore).toFixed(2)}</span>` : '';
-            return `<button class="clip-card ${removed ? 'removed' : ''}${seg.musicNeeded ? ' music' : ''}" data-index="${i}" type="button" style="border-color:${removed ? 'var(--line)' : color}; animation-delay:${Math.min(i * 30, 450)}ms;">
-              <div class="clip-card-top">
-                <span>${removed ? '&#10005;' : '&#9654;'}</span>
+            <div class="trim-controls">
+              <button id="trim-play" class="icon-btn" type="button" title="Play / Pause">&#9654;</button>
+              <button id="trim-set-in" class="icon-btn" type="button" title="Set in point">I</button>
+              <button id="trim-set-out" class="icon-btn" type="button" title="Set out point">O</button>
+              <span id="trim-time" class="trim-time">0:00 / 0:00</span>
+              <button id="trim-remove-btn" class="btn" type="button">Drop clip</button>
+            </div>
+            <div class="trim-range-wrap">
+              <div id="trim-rail" class="trim-rail">
+                <div id="trim-range-fill" class="trim-fill"></div>
+                <div id="trim-playhead" class="trim-playhead"></div>
+                <input id="trim-in-range" class="trim-range" type="range" min="0" max="1" step="0.05" value="0">
+                <input id="trim-out-range" class="trim-range" type="range" min="0" max="1" step="0.05" value="1">
               </div>
-              <div class="clip-card-body">
-                <div class="clip-card-title" title="${this.esc(seg.sourceName || 'clip')}">${this.esc(seg.sourceName || 'clip')}</div>
-                <div class="clip-card-meta">
-                  <span>${this.fmt(seg.editStart)}-${this.fmt(seg.editStart + seg.editDuration)}</span>
-                  <span style="color:${color};">${score.toFixed(2)}</span>${aiLabel}
-                </div>
-                <div class="clip-card-state">${this.fmt(seg.editDuration)} &middot; ${status}</div>
-              </div>
-            </button>`;
-          }).join('');
+            </div>
+          </div>
+          <div class="trim-inspector">
+            <div class="trim-field"><span>Source</span><strong id="trim-source-field">-</strong></div>
+            <div class="trim-field"><span>In</span><strong id="trim-in-field">0:00</strong></div>
+            <div class="trim-field"><span>Out</span><strong id="trim-out-field">0:00</strong></div>
+            <div class="trim-field"><span>Length</span><strong id="trim-duration-field">0:00</strong></div>
+            <div class="trim-field"><span>Why it was picked</span><strong id="trim-reasons-field">-</strong></div>
+            <div class="trim-field"><span>Status</span><strong id="trim-state-field">In the video</strong></div>
+          </div>
+        </div>
+        <div class="trim-foot">
+          <span class="trim-shortcuts">Space play &middot; I/O set in/out &middot; &larr;/&rarr; step (Shift = fine) &middot; Del drop &middot; Enter done &middot; Esc close</span>
+          <button id="trim-cancel" class="btn" type="button">Cancel</button>
+          <button id="trim-save" class="btn primary" type="button">Done</button>
+        </div>
+      </div>
+    </div>
 
-          grid.querySelectorAll('.clip-card').forEach(card => {
-            card.addEventListener('click', () => this.openTrim(Number(card.dataset.index)));
-          });
-        },
+    <div id="drop-overlay" class="drop-overlay" hidden>Drop a folder of clips</div>
 
-        // The preview plays a lightweight H.264 proxy of just this clip's
-        // window, generated by the main process. Proxy time 0 corresponds to
-        // the clip's source start, so every source-time interaction maps
-        // through previewOffset.
-        previewOffset: 0,
-        previewToken: 0,
-
-        toMediaTime(sourceTime) {
-          return Math.max(0, Number(sourceTime || 0) - this.previewOffset);
-        },
-
-        currentSourceTime() {
-          const video = document.querySelector('#trim-video');
-          if (!video || !Number.isFinite(video.currentTime)) return this.draft ? this.draft.editStart : 0;
-          return video.currentTime + this.previewOffset;
-        },
-
-        setPreviewState(state, message) {
-          const overlay = document.querySelector('#trim-loading');
-          const text = document.querySelector('#trim-loading-text');
-          if (!overlay || !text) return;
-          if (state === 'ready') {
-            overlay.hidden = true;
-            return;
-          }
-          overlay.hidden = false;
-          overlay.classList.toggle('error', state === 'error');
-          text.textContent = state === 'error'
-            ? (message || 'Preview unavailable for this clip.')
-            : 'Preparing preview…';
-        },
-
-        async openTrim(index) {
-          const seg = this.segments[index];
-          if (!seg) return;
-          this.editingIndex = index;
-          this.draft = {
-            editStart: Number(seg.editStart || seg.start || 0),
-            editDuration: Number(seg.editDuration || seg.duration || 0),
-            editRemoved: Boolean(seg.editRemoved)
-          };
-          const modal = document.querySelector('#trim-modal');
-          const video = document.querySelector('#trim-video');
-          const title = document.querySelector('#trim-title');
-
-          title.textContent = seg.sourceName || 'Clip';
-          document.querySelector('#trim-source-field').textContent = seg.sourceName || 'Clip';
-          document.querySelector('#trim-score-field').textContent = Number(seg.score || 0).toFixed(3);
-          this.configureRanges();
-          this.updateModalFields();
-          modal.hidden = false;
-          video.pause();
-          video.removeAttribute('src');
-          video.load();
-          this.updatePlayButton(false);
-          this.setPreviewState('loading');
-          this.previewOffset = Number(seg.start || 0);
-
-          const token = ++this.previewToken;
-          try {
-            let mediaPath = seg.filePath;
-            if (desktop?.timelinePreview) {
-              const proxy = await desktop.timelinePreview({
-                filePath: seg.filePath,
-                start: Number(seg.start || 0),
-                duration: Number(seg.duration || 0)
-              });
-              if (token !== this.previewToken) return;
-              if (!proxy || proxy.error) throw new Error(proxy?.error || 'Preview unavailable.');
-              mediaPath = proxy.path;
-              this.previewOffset = Number(proxy.offset || 0);
-            } else {
-              this.previewOffset = 0;
-            }
-            if (token !== this.previewToken) return;
-            video.src = `local-media://media?path=${encodeURIComponent(mediaPath)}`;
-            video.load();
-          } catch (error) {
-            if (token === this.previewToken) this.setPreviewState('error', error.message);
-          }
-        },
-
-        closeTrim() {
-          this.previewToken += 1;
-          const modal = document.querySelector('#trim-modal');
-          const video = document.querySelector('#trim-video');
-          if (video) {
-            video.pause();
-            video.removeAttribute('src');
-            video.load();
-          }
-          if (modal) modal.hidden = true;
-          this.editingIndex = -1;
-          this.draft = null;
-          this.previewOffset = 0;
-          this.updatePlayButton(false);
-        },
-
-        configureRanges() {
-          const seg = this.segments[this.editingIndex];
-          if (!seg || !this.draft) return;
-          const sourceStart = Number(seg.start || 0);
-          const sourceDuration = Math.max(0.05, Number(seg.duration || 0));
-          const sourceEnd = sourceStart + sourceDuration;
-          const minDuration = this.minClipDuration(seg);
-          this.draft.editStart = this.clamp(this.draft.editStart, sourceStart, sourceEnd - minDuration);
-          this.draft.editDuration = this.clamp(this.draft.editDuration, minDuration, sourceEnd - this.draft.editStart);
-          const inRange = document.querySelector('#trim-in-range');
-          const outRange = document.querySelector('#trim-out-range');
-          for (const input of [inRange, outRange]) {
-            input.min = sourceStart.toFixed(3);
-            input.max = sourceEnd.toFixed(3);
-            input.step = '0.05';
-          }
-          inRange.value = this.draft.editStart.toFixed(3);
-          outRange.value = (this.draft.editStart + this.draft.editDuration).toFixed(3);
-        },
-
-        onVideoReady() {
-          if (!this.draft) return;
-          const video = document.querySelector('#trim-video');
-          if (video) video.pause();
-          this.setPreviewState('ready');
-          this.seekTo(this.draft.editStart);
-          this.updateModalFields();
-          this.updatePlayButton(false);
-        },
-
-        togglePlay() {
-          const video = document.querySelector('#trim-video');
-          if (!video || !this.draft) return;
-          const out = this.draft.editStart + this.draft.editDuration;
-          if (video.paused) {
-            const current = this.currentSourceTime();
-            if (!Number.isFinite(current) || current < this.draft.editStart || current >= out - 0.03) {
-              video.currentTime = this.toMediaTime(this.draft.editStart);
-            }
-            video.play().catch(() => {});
-          } else {
-            video.pause();
-          }
-          this.updatePlayButton(!video.paused);
-        },
-
-        onVideoTime() {
-          if (!this.draft) return;
-          const video = document.querySelector('#trim-video');
-          if (!video) return;
-          const out = this.draft.editStart + this.draft.editDuration;
-          if (this.currentSourceTime() >= out) {
-            video.pause();
-            video.currentTime = this.toMediaTime(out);
-          }
-          this.updateModalFields();
-          this.updatePlayButton(!video.paused);
-        },
-
-        updateDraftFromRanges(changed) {
-          const seg = this.segments[this.editingIndex];
-          if (!seg || !this.draft) return;
-          const sourceStart = Number(seg.start || 0);
-          const sourceDuration = Math.max(0.05, Number(seg.duration || 0));
-          const sourceEnd = sourceStart + sourceDuration;
-          const minDuration = this.minClipDuration(seg);
-          const inRange = document.querySelector('#trim-in-range');
-          const outRange = document.querySelector('#trim-out-range');
-          let inTime = Number(inRange.value);
-          let outTime = Number(outRange.value);
-          inTime = this.clamp(inTime, sourceStart, sourceEnd - minDuration);
-          outTime = this.clamp(outTime, sourceStart + minDuration, sourceEnd);
-          if (outTime - inTime < minDuration) {
-            if (changed === 'in') {
-              outTime = this.clamp(inTime + minDuration, sourceStart + minDuration, sourceEnd);
-            } else {
-              inTime = this.clamp(outTime - minDuration, sourceStart, sourceEnd - minDuration);
-            }
-          }
-          this.draft.editStart = Number(inTime.toFixed(3));
-          this.draft.editDuration = Number((outTime - inTime).toFixed(3));
-          inRange.value = this.draft.editStart.toFixed(3);
-          outRange.value = (this.draft.editStart + this.draft.editDuration).toFixed(3);
-          this.seekTo(changed === 'out' ? outTime : inTime);
-          this.updateModalFields();
-        },
-
-        setInAtPlayhead() {
-          const video = document.querySelector('#trim-video');
-          if (!video || !this.draft) return;
-          document.querySelector('#trim-in-range').value = this.currentSourceTime().toFixed(3);
-          this.updateDraftFromRanges('in');
-        },
-
-        setOutAtPlayhead() {
-          const video = document.querySelector('#trim-video');
-          if (!video || !this.draft) return;
-          document.querySelector('#trim-out-range').value = this.currentSourceTime().toFixed(3);
-          this.updateDraftFromRanges('out');
-        },
-
-        toggleRemoveDraft() {
-          if (!this.draft) return;
-          this.draft.editRemoved = !this.draft.editRemoved;
-          this.updateModalFields();
-        },
-
-        updateModalFields() {
-          const seg = this.segments[this.editingIndex];
-          if (!seg || !this.draft) return;
-          const sourceStart = Number(seg.start || 0);
-          const sourceDuration = Math.max(0.05, Number(seg.duration || 0));
-          const sourceEnd = sourceStart + sourceDuration;
-          const inTime = this.draft.editStart;
-          const outTime = inTime + this.draft.editDuration;
-          const video = document.querySelector('#trim-video');
-          const current = video && Number.isFinite(video.currentTime) && video.readyState > 0 ? this.currentSourceTime() : inTime;
-          const span = Math.max(0.05, sourceEnd - sourceStart);
-          const leftPct = this.clamp(((inTime - sourceStart) / span) * 100, 0, 100);
-          const widthPct = this.clamp(((outTime - inTime) / span) * 100, 0, 100);
-          const playPct = this.clamp(((current - sourceStart) / span) * 100, 0, 100);
-          document.querySelector('#trim-range-fill').style.left = `${leftPct}%`;
-          document.querySelector('#trim-range-fill').style.width = `${widthPct}%`;
-          document.querySelector('#trim-playhead').style.left = `${playPct}%`;
-          document.querySelector('#trim-time').textContent = `${this.fmtPrecise(current)} / ${this.fmtPrecise(sourceEnd)}`;
-          document.querySelector('#trim-in-field').textContent = this.fmtPrecise(inTime);
-          document.querySelector('#trim-out-field').textContent = this.fmtPrecise(outTime);
-          document.querySelector('#trim-duration-field').textContent = this.fmtPrecise(this.draft.editDuration);
-          document.querySelector('#trim-state-field').textContent = this.draft.editRemoved ? 'Removed from final video' : 'Active in final video';
-          const removeBtn = document.querySelector('#trim-remove-btn');
-          removeBtn.textContent = this.draft.editRemoved ? 'Restore Clip' : 'Remove Clip';
-          removeBtn.style.color = this.draft.editRemoved ? 'var(--good)' : 'var(--bad)';
-        },
-
-        saveTrim() {
-          const seg = this.segments[this.editingIndex];
-          if (!seg) return this.closeTrim();
-          this.configureRanges();
-          seg.editStart = this.draft.editStart;
-          seg.editDuration = this.draft.editDuration;
-          seg.editRemoved = this.draft.editRemoved;
-          this.closeTrim();
-          this.renderGrid();
-          this.sync();
-        },
-
-        seekTo(value) {
-          const video = document.querySelector('#trim-video');
-          const time = Number(value);
-          if (video && Number.isFinite(time)) video.currentTime = this.toMediaTime(time);
-        },
-
-        updatePlayButton(isPlaying) {
-          const button = document.querySelector('#trim-play');
-          if (button) button.innerHTML = isPlaying ? '&#10074;&#10074;' : '&#9654;';
-        },
-
-        sync() {
-          if (!desktop || !currentJobId) return;
-          desktop.timelineEditUpdate({ jobId: currentJobId, timeline: this.data() }).catch(() => {});
-        },
-
-        data() {
-          return this.segments.map((seg, i) => ({
-            editIndex: Number.isFinite(Number(seg.editIndex)) ? Number(seg.editIndex) : i,
-            editStart: seg.editStart,
-            editDuration: seg.editDuration,
-            editRemoved: seg.editRemoved
-          }));
-        },
-
-        renderData() {
-          return this.segments
-            .filter((seg) => !seg.editRemoved)
-            .map((seg) => ({
-              ...seg,
-              start: seg.editStart,
-              duration: seg.editDuration
-            }));
-        },
-
-        minClipDuration(seg) {
-          return Math.min(0.3, Math.max(0.05, Number(seg?.duration || 0.3)));
-        },
-
-        clamp(value, min, max) {
-          const n = Number(value);
-          if (!Number.isFinite(n)) return min;
-          return Math.max(min, Math.min(max, n));
-        },
-
-        esc(str) { return String(str).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'); },
-        fmtPrecise(s) {
-          const sec = Math.max(0, Number(s) || 0);
-          const mins = Math.floor(sec / 60);
-          const whole = Math.floor(sec % 60);
-          const tenths = Math.floor((sec % 1) * 10);
-          return `${mins}:${String(whole).padStart(2, '0')}.${tenths}`;
-        },
-        fmt(s) { const sec = Math.max(0, s || 0); return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`; }
-      };
-
-      document.querySelector('#trim-close').addEventListener('click', () => te.closeTrim());
-      document.querySelector('#trim-cancel').addEventListener('click', () => te.closeTrim());
-      document.querySelector('#trim-save').addEventListener('click', () => te.saveTrim());
-      document.querySelector('#trim-remove-btn').addEventListener('click', () => te.toggleRemoveDraft());
-      document.querySelector('#trim-play').addEventListener('click', () => te.togglePlay());
-      document.querySelector('#trim-set-in').addEventListener('click', () => te.setInAtPlayhead());
-      document.querySelector('#trim-set-out').addEventListener('click', () => te.setOutAtPlayhead());
-      document.querySelector('#trim-in-range').addEventListener('input', () => te.updateDraftFromRanges('in'));
-      document.querySelector('#trim-out-range').addEventListener('input', () => te.updateDraftFromRanges('out'));
-      document.querySelector('#trim-video').addEventListener('loadedmetadata', () => te.onVideoReady());
-      document.querySelector('#trim-video').addEventListener('error', () => {
-        const video = document.querySelector('#trim-video');
-        if (video?.getAttribute('src')) te.setPreviewState('error', 'This clip could not be previewed. Trim values can still be edited with the sliders.');
-      });
-      document.querySelector('#trim-video').addEventListener('timeupdate', () => te.onVideoTime());
-      document.querySelector('#trim-video').addEventListener('play', () => te.updatePlayButton(true));
-      document.querySelector('#trim-video').addEventListener('pause', () => te.updatePlayButton(false));
-      document.querySelector('#trim-modal').addEventListener('click', (e) => { if (e.target === e.currentTarget) te.closeTrim(); });
-
-      // Keyboard shortcuts while the trim editor is open. Range inputs keep
-      // their native arrow behavior; everything else gets editor commands.
-      document.addEventListener('keydown', (event) => {
-        const modal = document.querySelector('#trim-modal');
-        if (!modal || modal.hidden || !te.draft) return;
-        const activeTag = document.activeElement?.tagName || '';
-        const inRangeInput = document.activeElement?.classList?.contains('trim-range');
-        if (event.key === 'Escape') { event.preventDefault(); te.closeTrim(); return; }
-        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) && !inRangeInput) return;
-        const video = document.querySelector('#trim-video');
-        const step = event.shiftKey ? 0.05 : 0.5;
-        switch (event.key) {
-          case ' ':
-            event.preventDefault();
-            te.togglePlay();
-            break;
-          case 'i': case 'I':
-            event.preventDefault();
-            te.setInAtPlayhead();
-            break;
-          case 'o': case 'O':
-            event.preventDefault();
-            te.setOutAtPlayhead();
-            break;
-          case 'ArrowLeft':
-            if (inRangeInput) return;
-            event.preventDefault();
-            if (video) { te.seekTo(te.currentSourceTime() - step); te.updateModalFields(); }
-            break;
-          case 'ArrowRight':
-            if (inRangeInput) return;
-            event.preventDefault();
-            if (video) { te.seekTo(te.currentSourceTime() + step); te.updateModalFields(); }
-            break;
-          case 'Delete': case 'Backspace':
-            event.preventDefault();
-            te.toggleRemoveDraft();
-            break;
-          case 'Enter':
-            event.preventDefault();
-            te.saveTrim();
-            break;
-        }
-      });
-
-      let currentJobId = null;
-      let timelineEditSubmittedJobId = null;
-
-      async function pollJob(id) {
-        currentJobId = id;
-        const job = desktop ? await desktop.getJob(id) : await fetchJson(`/api/jobs/${id}`);
-        updateLogs(job);
-        updateProgress(job);
-
-        if (job.status === 'timeline-edit') {
-          setBusy(true);
-          statusValue.textContent = 'Edit Timeline';
-          meta.textContent = 'Click any clip to preview, trim, remove, or restore it.';
-          if (Array.isArray(job.pendingTimeline) && timelineEditSubmittedJobId !== id) {
-            te.show(job.pendingTimeline, id);
-          } else if (timelineEditSubmittedJobId !== id) {
-            te.showLoading(id);
-          }
-          return;
-        }
-
-        if (job.status === 'running') {
-          statusValue.textContent = 'Running';
-          meta.textContent = job.logs?.at(-1)?.message || 'Working.';
-          return;
-        }
-
-        clearInterval(pollTimer);
-        pollTimer = null;
-        setBusy(false);
-
-        statusValue.textContent = job.status === 'done' ? 'Done' : 'Error';
-        if (job.status === 'done') {
-          updateTimeline(job.result);
-          const outputSummary = jobOutputSummary(job.result);
-          exportNote.textContent = outputSummary.label;
-          meta.textContent = outputSummary.detail;
-          timelineEditSubmittedJobId = null;
-        } else {
-          exportNote.textContent = 'Failed';
-          meta.textContent = job.error || 'Job failed.';
-          timelineEditSubmittedJobId = null;
-        }
-      }
-
-      form.addEventListener('submit', async (event) => {
-        event.preventDefault();
-        applyEditGoal(editGoal.value);
-        setVariantPack(outputPreset.value);
-        syncModeLabels();
-        setBusy(true);
-        statusValue.textContent = 'Starting';
-        meta.textContent = 'Creating job.';
-        exportNote.textContent = 'Queued';
-        logs.textContent = '';
-        logCount.textContent = '0 lines';
-        updateTimeline(null);
-        updateProgress(null);
-        timelineEditSubmittedJobId = null;
-        try {
-          const job = desktop
-            ? await desktop.startJob(formConfig())
-            : await fetchJson('/api/jobs', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify(formConfig())
-              });
-          pollTimer = setInterval(() => pollJob(job.id), 500);
-          await pollJob(job.id);
-        } catch (error) {
-          setBusy(false);
-          statusValue.textContent = 'Error';
-          exportNote.textContent = 'Failed';
-          meta.textContent = error.message;
-        }
-      });
-
-      resetButton.addEventListener('click', () => {
-        form.reset();
-        showAdvanced.checked = false;
-        editGoal.value = 'balanced';
-        outputPreset.value = 'full';
-        syncAdvancedVisibility();
-        applyEditGoal(editGoal.value);
-        setVariantPack(outputPreset.value);
-        syncModeLabels();
-        statusValue.textContent = 'Ready';
-        meta.textContent = 'Waiting for a job.';
-        exportNote.textContent = 'Not started';
-        logs.textContent = '';
-        logCount.textContent = '0 lines';
-        updateTimeline(null);
-        updateProgress(null);
-        te.hide();
-        currentJobId = null;
-        timelineEditSubmittedJobId = null;
-        hintOutputs();
-      });
-
-      form.addEventListener('change', () => {
-        syncModeLabels();
-        hintOutputs();
-      });
-
-      showAdvanced.addEventListener('change', () => {
-        syncAdvancedVisibility();
-      });
-
-      editGoal.addEventListener('change', () => {
-        applyEditGoal(editGoal.value);
-        syncModeLabels();
-      });
-
-      outputPreset.addEventListener('change', () => {
-        setVariantPack(outputPreset.value);
-        hintOutputs();
-      });
-
-      form.addEventListener('click', async (event) => {
-        const button = event.target.closest('[data-picker]');
-        if (!button || !desktop) return;
-        const picker = button.dataset.picker;
-        if (picker === 'input') {
-          const folder = await desktop.chooseFolder();
-          if (folder) document.querySelector(`#${picker}`).value = folder;
-        } else if (picker === 'output') {
-          const output = await desktop.chooseOutput();
-          if (output) document.querySelector('#output').value = output;
-        } else if (picker === 'music') {
-          const file = await desktop.chooseFile({
-            filters: [
-              { name: 'Audio', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] },
-              { name: 'All files', extensions: ['*'] }
-            ]
-          });
-          if (file) document.querySelector('#music').value = file;
-        }
-      });
-
-      document.querySelector('#timeline-edit-continue').addEventListener('click', async () => {
-        if (!currentJobId) return;
-        timelineEditSubmittedJobId = currentJobId;
-        if (desktop) {
-          await desktop.timelineEditConfirm({ jobId: currentJobId, timeline: te.data() });
-        } else {
-          await fetchJson(`/api/jobs/${currentJobId}/timeline`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(te.renderData())
-          });
-        }
-        te.hide();
-        statusValue.textContent = 'Running';
-        meta.textContent = 'Rendering approved timeline.';
-      });
-
-      document.querySelector('#timeline-edit-skip').addEventListener('click', async () => {
-        if (!currentJobId) return;
-        timelineEditSubmittedJobId = currentJobId;
-        if (desktop) {
-          await desktop.timelineEditCancel({ jobId: currentJobId });
-        } else {
-          await fetchJson(`/api/jobs/${currentJobId}/timeline/skip`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({})
-          });
-        }
-        te.hide();
-        statusValue.textContent = 'Running';
-        meta.textContent = 'Rendering AI timeline.';
-      });
-
-      syncAdvancedVisibility();
-      applyEditGoal(editGoal.value);
-      setVariantPack(outputPreset.value);
-      syncModeLabels();
-      hintOutputs();
-      checkHealth();
-    </script>
+    <script type="module" src="app.js"></script>
   </body>
 </html>

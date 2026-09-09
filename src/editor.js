@@ -2,14 +2,114 @@ import path from 'node:path';
 import { checkTools, resolveFfmpegPath, resolveFfprobePath } from './ffmpeg.js';
 import { discoverVideos } from './metadata.js';
 import { renderTimeline } from './render.js';
-import { scoreCandidates, selectSegmentsFromCandidates } from './analyzer.js';
-import { runProcess } from './ffmpeg.js';
+import { normalizeCaptionLanguage } from './captions.js';
+import { scoreCandidates, selectSegmentsFromCandidates, describeSelection, explainRejections } from './analyzer.js';
+import { runProcess, setAbortSignal, isAborted, abortError } from './ffmpeg.js';
 import { detectVideoRotation } from './ai.js';
-import { extractFeatures, recordExamples, trainTasteModel } from './taste.js';
+import { extractFeatures, recordExamples, trainTasteModel, loadTasteModel, isTasteReady } from './taste.js';
+
+// Beat alignment for cuts to a supplied music track: each clip's end is nudged
+// (within maxShift) so the cumulative cut point lands on a beat, and the next
+// clip starts on that beat. Clip length never drops below minSeconds or grows
+// past what the source window allows.
+export function alignTimelineToBeats(timeline, beats, { maxShift = 0.35, minSeconds = 1.2 } = {}) {
+  if (!Array.isArray(beats) || beats.length < 4 || !timeline.length) return { timeline, aligned: 0 };
+  let cursor = 0;
+  let aligned = 0;
+  const out = timeline.map((segment) => {
+    const duration = Number(segment.duration) || 0;
+    const sourceLimit = Number.isFinite(segment.sourceDuration) ? segment.sourceDuration - segment.start : Infinity;
+    const wantedEnd = cursor + duration;
+    const beat = snapToBeat(wantedEnd, beats, maxShift);
+    let nextDuration = duration;
+    if (Number.isFinite(beat) && Math.abs(beat - wantedEnd) > 0.02) {
+      const candidate = beat - cursor;
+      if (candidate >= minSeconds && candidate <= sourceLimit) {
+        nextDuration = Math.round(candidate * 1000) / 1000;
+        aligned += 1;
+      }
+    }
+    cursor += nextDuration;
+    return nextDuration === duration ? segment : { ...segment, duration: nextDuration, beatAligned: true };
+  });
+  return { timeline: out, aligned };
+}
+
+async function alignReelToMusic(timeline, tools, config, onLog) {
+  if (config.clipStyle !== 'short' || config.beatSync === false) return timeline;
+  if (!config.music || config.music === '__auto_ambient__') return timeline;
+  try {
+    const { bpm, beats, confidence } = await detectBeats(config.music, tools, { duration: Math.min(180, ensureNumber(config.targetDuration, 60) + 30) });
+    if (!beats.length || confidence < 0.2) {
+      onLog('Beat sync: no steady beat found in the music; cuts keep their natural timing.');
+      return timeline;
+    }
+    const { timeline: aligned, aligned: count } = alignTimelineToBeats(timeline, beats);
+    if (count) onLog(`Beat sync: ${count} cut${count === 1 ? '' : 's'} moved onto the beat (${Math.round(bpm)} BPM).`);
+    return aligned;
+  } catch (error) {
+    onLog(`Beat sync skipped (${String(error.message || error).split('\n')[0]}).`);
+    return timeline;
+  }
+}
+
+// Chapters: consecutive clips that share a confident place tag form one
+// chapter, named after the tag. Only worth showing when there are at least two.
+export function buildChapters(timeline) {
+  const chapters = [];
+  let cursor = 0;
+  let current = null;
+  for (const segment of timeline) {
+    if (segment.isRecap) {
+      cursor += Number(segment.duration) || 0;
+      continue;
+    }
+    const tags = Array.isArray(segment.tags) ? segment.tags : [];
+    const place = tags.find((tag) => (tag.group === 'place' || tag.group === 'light') && Number(tag.score) >= 0.25) || tags[0];
+    const key = place ? String(place.id).toLowerCase() : null;
+    if (key && (!current || current.key !== key)) {
+      const title = key.replace(/[-_]/g, ' ');
+      current = { key, start: Math.round(cursor * 10) / 10, title: title[0].toUpperCase() + title.slice(1), clips: 0 };
+      chapters.push(current);
+    }
+    if (current) current.clips += 1;
+    cursor += Number(segment.duration) || 0;
+  }
+  // Merge tiny chapters into their neighbour (one 3-second clip is not a
+  // chapter), then merge same-named neighbours that folding brought together.
+  const merged = [];
+  for (const chapter of chapters) {
+    const previous = merged[merged.length - 1];
+    if (previous && chapter.clips < 2 && previous.clips >= 2) {
+      previous.clips += chapter.clips;
+      continue;
+    }
+    if (previous && previous.key === chapter.key) {
+      previous.clips += chapter.clips;
+      continue;
+    }
+    merged.push({ ...chapter });
+  }
+  return merged.length >= 2 ? merged.map(({ start, title }) => ({ start, title, label: `${formatSeconds(start)} ${title}` })) : [];
+}
+
+// What the taste model has learned so far, for the Done screen.
+function learningSummary() {
+  try {
+    const model = loadTasteModel();
+    return { count: Number(model?.count) || 0, active: isTasteReady(model) };
+  } catch {
+    return { count: 0, active: false };
+  }
+}
 import { sampleColorStats, computeColorCorrections } from './grade.js';
 import { computeReframeOffsetX } from './reframe.js';
 import { scoreReframeWindowsForPeople, isClipAvailable } from './clip.js';
 import { createRunLog } from './runlog.js';
+import { renderSlots, decodeSlots } from './hardware.js';
+import { isVadAvailable, detectSpeech, findPauseNear } from './vad.js';
+import { isFaceDetectorAvailable, analyzeFacesInClip } from './faces.js';
+import { detectBeats, snapToBeat } from './beats.js';
 import { clamp, ensureNumber, formatSeconds, mapLimit, orientationResolution, parseResolution, resolutionToString, tierForSourceLongEdge, toAbsolutePath } from './utils.js';
 
 export const DEFAULT_CONFIG = {
@@ -28,21 +128,69 @@ export const DEFAULT_CONFIG = {
   maxSegmentsPerVideo: 12,
   minGapBetweenSegments: 1.5,
   performanceMode: 'balanced',
-  analysisConcurrency: 3,
-  renderConcurrency: 2,
+  // 0 = sized from the machine (see hardware.js): parallel decodes from the
+  // core count and free memory, parallel encodes from cores and GPU encoder.
+  analysisConcurrency: 0,
+  renderConcurrency: 0,
   audioAnalysisMode: 'shortlist',
   diversityMode: 'on',
   similarityThreshold: 4,
   maxSimilarSegments: 1,
   fullTripMaxSimilarSegments: 4,
   rejectGarbage: true,
-  aiWeight: 0.2,
+  aiWeight: 0.35,
   aiMaxCandidates: 0,
   aiSimilarityThreshold: 0.9,
-  // AI backbone: 'mobilenet' (bundled, fast, generic) or 'clip' (bundled CLIP
-  // ViT-B/32 — understands shot quality/appeal, far better selection). Default
-  // stays mobilenet until CLIP is validated on real footage, then can flip.
-  aiBackbone: 'mobilenet',
+  // AI backbone: 'clip' (bundled CLIP ViT-B/32 — judges whether a shot is
+  // actually good, and whether people are in it) or 'mobilenet' (bundled,
+  // faster, recognises objects only). CLIP is the default because appeal is
+  // what selection is for; the analyzer falls back to MobileNet automatically
+  // if the CLIP files are missing.
+  aiBackbone: 'clip',
+  // Selection shape. 'journey' keeps every source video represented in
+  // shooting order (the trip video). 'best' picks the moments a viewer most
+  // wants within a strict budget, spread across the footage (highlights and
+  // reels). clipStyle 'short' cuts 2-4 s beats at each moment's peak; 'auto'
+  // lets clips run their natural length and grow across strong neighbours.
+  selectionStyle: 'journey',
+  clipStyle: 'auto',
+  orderStyle: 'chronological',
+  maxTotalSeconds: 0,
+  shortClipSeconds: 3.2,
+  maxClipSeconds: 0,
+  adaptiveWindows: true,
+  candidateOverlap: true,
+  clipGrowth: true,
+  // Family presets: people in frame count double when ranking moments.
+  peoplePriority: false,
+  // Reel (Shorts / Reels / TikTok) variant length. Never exceeds 60 s.
+  shortsSeconds: 45,
+  // 'auto' derives targetDuration from the amount of footage (~12%, 40 s-6 min).
+  targetMode: 'fixed',
+  // Render a small, fast preview of the cut (480p, no music/transitions) before
+  // the full render, so the result can be checked while the real encode runs.
+  draftPreview: false,
+  // Analysis engine: 'single-pass' decodes each source once (features.js);
+  // 'legacy' is the old one-ffmpeg-per-window path.
+  analysisEngine: 'single-pass',
+  // Optional offline models (on when their files are bundled, unless disabled):
+  // voice activity for sentence-safe cuts and the caption gate, face detection
+  // for reframing and people scoring, sound events for excitement.
+  useVad: true,
+  facesInScoring: true,
+  // Cut a reel to the beat when the user supplies a music track.
+  beatSync: true,
+  // Neural voice denoise (RNNoise). Off by default: it also removes music and
+  // ambience, which scenic footage usually wants to keep.
+  speechDenoise: false,
+  speechDenoiseStrength: 0.7,
+  // Start candidate windows on detected scene changes. Off by default because
+  // it decodes every frame of every source (roughly triples analysis time).
+  shotDetection: false,
+  // Background music comes from the generated ambient bed by default, so a
+  // default run never touches the network. 'internet' opts in to fetching a
+  // public-domain track from Internet Archive.
+  musicSource: 'generated',
   maxSimilarVideos: 3,
   videoSimilarityThreshold: 0.85,
   qualityEnhance: true,
@@ -92,6 +240,11 @@ export const DEFAULT_CONFIG = {
   // to leave the video file completely untouched and ship only the .srt sidecar,
   // which the viewer has to load deliberately.
   captionsEmbed: true,
+  // Spoken language for captions: 'auto' detects it (needs the multilingual
+  // model), or a code like 'en', 'hi'. captionsTranslate turns any language
+  // into English captions.
+  captionsLanguage: 'auto',
+  captionsTranslate: false,
   captionMaxChars: 42,
   captionFontSize: 18,
   minSharpnessScore: 0.22,
@@ -191,11 +344,26 @@ export function normalizeConfig(rawConfig = {}) {
   const allowedGpuModes = new Set(['auto', 'on', 'off']);
   if (!allowedGpuModes.has(config.gpuMode)) config.gpuMode = DEFAULT_CONFIG.gpuMode;
 
+  // 'best' as a duration mode is shorthand for a highlights cut: best-of
+  // selection in target-length mode.
+  if (String(config.durationMode).toLowerCase() === 'best') {
+    config.durationMode = 'target';
+    config.selectionStyle = 'best';
+  }
+  const autoLength = String(rawConfig.targetMinutes).toLowerCase() === 'auto'
+    || String(rawConfig.targetDuration).toLowerCase() === 'auto'
+    || String(rawConfig.targetMode).toLowerCase() === 'auto';
+  if (autoLength) {
+    config.targetMode = 'auto';
+    config.durationMode = 'target';
+    config.targetDuration = DEFAULT_CONFIG.targetDuration;
+  }
+
   const allowedDurationModes = new Set(['full', 'target']);
   if (rawConfig.durationMode === undefined && rawConfig.targetMinutes !== undefined) config.durationMode = 'target';
   if (!allowedDurationModes.has(config.durationMode)) config.durationMode = DEFAULT_CONFIG.durationMode;
 
-  if (rawConfig.targetMinutes !== undefined && rawConfig.targetDuration === undefined) {
+  if (!autoLength && rawConfig.targetMinutes !== undefined && rawConfig.targetDuration === undefined) {
     config.targetDuration = Number(rawConfig.targetMinutes) * 60;
   }
 
@@ -211,8 +379,6 @@ export function normalizeConfig(rawConfig = {}) {
       sampleFps: 0.5,
       maxCandidatesPerVideo: 14,
       fullTripMaxCandidatesPerVideo: 300,
-      analysisConcurrency: 5,
-      renderConcurrency: 4,
       audioAnalysisMode: 'off',
       aiAnalysisMode: 'off',
       snapSpeechMaxSegments: 10,
@@ -224,8 +390,6 @@ export function normalizeConfig(rawConfig = {}) {
       sampleFps: 0.5,
       maxCandidatesPerVideo: 24,
       fullTripMaxCandidatesPerVideo: 600,
-      analysisConcurrency: 4,
-      renderConcurrency: 3,
       audioAnalysisMode: 'shortlist',
       aiAnalysisMode: 'shortlist',
       snapSpeechMaxSegments: 20,
@@ -237,8 +401,6 @@ export function normalizeConfig(rawConfig = {}) {
       sampleFps: 1,
       maxCandidatesPerVideo: 56,
       fullTripMaxCandidatesPerVideo: 1200,
-      analysisConcurrency: 3,
-      renderConcurrency: 2,
       audioAnalysisMode: 'all',
       aiAnalysisMode: 'all',
       snapSpeechMaxSegments: 28,
@@ -272,6 +434,34 @@ export function normalizeConfig(rawConfig = {}) {
 
   const allowedBackbones = new Set(['mobilenet', 'clip']);
   if (!allowedBackbones.has(config.aiBackbone)) config.aiBackbone = DEFAULT_CONFIG.aiBackbone;
+  // CLIP embeddings are compressed: any two outdoor shots sit above 0.85
+  // cosine, and different clips of the same afternoon measure ~0.96. The
+  // MobileNet-era thresholds (0.85 / 0.9) would therefore call every video a
+  // duplicate, so CLIP gets its own, much stricter defaults unless overridden.
+  if (config.aiBackbone === 'clip') {
+    if (rawConfig.videoSimilarityThreshold === undefined) config.videoSimilarityThreshold = 0.955;
+    // Single-pass windows average several frames, so their embeddings sit
+    // closer together than three-frame samples did; demand a little more.
+    if (rawConfig.aiSimilarityThreshold === undefined) config.aiSimilarityThreshold = String(config.analysisEngine) === 'legacy' ? 0.94 : 0.96;
+  }
+
+  if (!new Set(['journey', 'best']).has(String(config.selectionStyle))) config.selectionStyle = DEFAULT_CONFIG.selectionStyle;
+  if (!new Set(['auto', 'short', 'long']).has(String(config.clipStyle))) config.clipStyle = DEFAULT_CONFIG.clipStyle;
+  if (!new Set(['chronological', 'hook']).has(String(config.orderStyle))) config.orderStyle = DEFAULT_CONFIG.orderStyle;
+  if (!new Set(['fixed', 'auto']).has(String(config.targetMode))) config.targetMode = DEFAULT_CONFIG.targetMode;
+  if (!new Set(['generated', 'internet']).has(String(config.musicSource))) config.musicSource = DEFAULT_CONFIG.musicSource;
+  config.adaptiveWindows = config.adaptiveWindows !== false && config.adaptiveWindows !== 'false';
+  config.candidateOverlap = config.candidateOverlap !== false && config.candidateOverlap !== 'false';
+  config.clipGrowth = config.clipGrowth !== false && config.clipGrowth !== 'false';
+  config.peoplePriority = config.peoplePriority === true || config.peoplePriority === 'true';
+  config.draftPreview = config.draftPreview === true || config.draftPreview === 'true';
+  if (!new Set(['single-pass', 'legacy']).has(String(config.analysisEngine))) config.analysisEngine = DEFAULT_CONFIG.analysisEngine;
+  config.useVad = config.useVad !== false && config.useVad !== 'false';
+  config.facesInScoring = config.facesInScoring !== false && config.facesInScoring !== 'false';
+  config.beatSync = config.beatSync !== false && config.beatSync !== 'false';
+  config.speechDenoise = config.speechDenoise === true || config.speechDenoise === 'true';
+  config.speechDenoiseStrength = Math.max(0, Math.min(1, ensureNumber(config.speechDenoiseStrength, 0.7)));
+  config.shotDetection = config.shotDetection === true || config.shotDetection === 'true';
 
   const allowedQualities = new Set(['1080p', '1440p', '4k', 'source']);
   if (!allowedQualities.has(String(config.outputQuality))) config.outputQuality = DEFAULT_CONFIG.outputQuality;
@@ -319,10 +509,16 @@ export function normalizeConfig(rawConfig = {}) {
     'transitionSeconds',
     'transitionBatchSize',
     'fps',
-    'crf'
+    'crf',
+    'shortClipSeconds',
+    'maxTotalSeconds',
+    'maxClipSeconds',
+    'shortsSeconds'
   ]) {
     config[key] = ensureNumber(config[key], DEFAULT_CONFIG[key]);
   }
+  config.shortClipSeconds = Math.max(1.5, Math.min(8, config.shortClipSeconds));
+  config.shortsSeconds = Math.max(15, Math.min(60, config.shortsSeconds));
 
   config.segmentSeconds = Math.max(0.5, config.segmentSeconds);
   config.minSegmentSeconds = Math.max(0.3, config.minSegmentSeconds);
@@ -333,8 +529,8 @@ export function normalizeConfig(rawConfig = {}) {
   config.sampleFps = Math.max(0.1, Math.min(10, config.sampleFps));
   config.maxCandidatesPerVideo = Math.max(1, config.maxCandidatesPerVideo);
   config.maxSegmentsPerVideo = Math.max(1, config.maxSegmentsPerVideo);
-  config.analysisConcurrency = Math.max(1, Math.min(16, config.analysisConcurrency));
-  config.renderConcurrency = Math.max(1, Math.min(16, config.renderConcurrency));
+  config.analysisConcurrency = Math.max(0, Math.min(16, config.analysisConcurrency));
+  config.renderConcurrency = Math.max(0, Math.min(16, config.renderConcurrency));
 
   config.recursive = config.recursive !== false && config.recursive !== 'false';
   config.keepTemp = config.keepTemp === true || config.keepTemp === 'true';
@@ -354,6 +550,8 @@ export function normalizeConfig(rawConfig = {}) {
   config.captions = config.captions === true || config.captions === 'true';
   config.captionsBurnIn = config.captionsBurnIn === true || config.captionsBurnIn === 'true';
   config.captionsEmbed = config.captionsEmbed !== false && config.captionsEmbed !== 'false';
+  config.captionsLanguage = normalizeCaptionLanguage(config.captionsLanguage);
+  config.captionsTranslate = config.captionsTranslate === true || config.captionsTranslate === 'true';
   // Music: musicMode is the master control. Fall back to the legacy autoMusic
   // boolean when musicMode is not supplied (true -> smart, false -> off).
   const allowedMusicModes = new Set(['off', 'smart', 'full']);
@@ -471,6 +669,23 @@ async function snapSegmentToSpeechEnd(segment, tools, config) {
   const noiseDb = ensureNumber(config.silenceNoiseDb, -30);
   const silenceMin = Math.max(0.15, ensureNumber(config.silenceMinDuration, 0.35));
 
+  // Preferred: a real voice-activity model. It knows the difference between a
+  // pause in speech and a quiet moment in music or wind, which silencedetect
+  // does not.
+  if (isVadAvailable() && config.useVad !== false) {
+    try {
+      const { ranges } = await detectSpeech(segment.filePath, tools, { start: segment.start, duration: windowDuration });
+      const end = segment.start + segment.duration;
+      const snapped = findPauseNear(ranges, end, maxExtend);
+      if (snapped === null) return { segment, noPause: true };
+      const extend = snapped - end;
+      if (extend > 0.15) return { segment: { ...segment, duration: segment.duration + extend }, snappedBy: extend };
+      return { segment };
+    } catch {
+      // Fall back to the classic silence detector below.
+    }
+  }
+
   try {
     const result = await runProcess(tools.ffmpegPath, [
       '-hide_banner',
@@ -534,15 +749,14 @@ async function snapTimelineToSpeechEnds(segments, tools, config, onLog) {
     onLog(`Speech snap optimization: ${snapCandidates.length}/${segments.length} segments.`);
   }
 
-  const result = [];
   let snappedCount = 0;
   let maxExtend = 0;
   let noPauseCount = 0;
-  for (const [index, segment] of segments.entries()) {
-    if (segment.isRecap || segment.isJourneyCoverage || !snapIndexSet.has(index)) {
-      result.push(segment);
-      continue;
-    }
+  // Each clip's check is independent, so they run in parallel (they used to run
+  // one after another: 20-120 sequential ffmpeg calls per export).
+  const concurrency = Math.max(2, Math.min(6, decodeSlots(config)));
+  const result = await mapLimit(segments, concurrency, async (segment, index) => {
+    if (segment.isRecap || segment.isJourneyCoverage || !snapIndexSet.has(index)) return segment;
     const outcome = await snapSegmentToSpeechEnd(segment, tools, config);
     if (outcome.snappedBy) {
       snappedCount += 1;
@@ -550,7 +764,29 @@ async function snapTimelineToSpeechEnds(segments, tools, config, onLog) {
     } else if (outcome.noPause) {
       noPauseCount += 1;
     }
-    result.push(outcome.segment);
+    return outcome.segment;
+  });
+
+  // A best-of cut has a budget. Finishing sentences may run a little over the
+  // target (8%), never over the hard cap (a reel must stay under 60 s): give
+  // back the longest extensions first.
+  if (config.selectionStyle === 'best' && snappedCount) {
+    const hardCap = ensureNumber(config.maxTotalSeconds, 0);
+    const target = ensureNumber(config.targetDuration, 0);
+    const allowed = hardCap > 0 ? Math.min(hardCap, target > 0 ? target * 1.08 : hardCap) : target * 1.08;
+    if (allowed > 0) {
+      let total = result.reduce((sum, segment) => sum + (Number(segment.duration) || 0), 0);
+      const extended = result
+        .map((segment, index) => ({ index, extra: (Number(segment.duration) || 0) - (Number(segments[index]?.duration) || 0) }))
+        .filter((item) => item.extra > 0.05)
+        .sort((a, b) => b.extra - a.extra);
+      for (const item of extended) {
+        if (total <= allowed) break;
+        const giveBack = Math.min(item.extra, total - allowed);
+        result[item.index] = { ...result[item.index], duration: result[item.index].duration - giveBack };
+        total -= giveBack;
+      }
+    }
   }
 
   // One summary line instead of a message per clip: drone/scenic footage often
@@ -562,6 +798,50 @@ async function snapTimelineToSpeechEnds(segments, tools, config, onLog) {
     onLog(`${noPauseCount} clip${noPauseCount === 1 ? '' : 's'} had no natural pause in range; original cuts kept.`);
   }
   return result;
+}
+
+// 'auto' length: about 12% of the footage, between 40 s and 6 min, so a
+// 20-minute folder becomes a ~2.5-minute highlights cut and a 3-minute folder
+// a 40-second one.
+function resolveAutoTarget(config, videos, onLog) {
+  if (config.targetMode !== 'auto') return config;
+  const total = videos.reduce((sum, video) => sum + (Number(video.duration) || 0), 0);
+  const target = Math.round(Math.max(40, Math.min(360, total * 0.12)));
+  onLog(`Auto length: about ${formatSeconds(target)} of highlights from ${formatSeconds(total)} of footage.`);
+  return { ...config, durationMode: 'target', targetDuration: target };
+}
+
+function throwIfAborted() {
+  if (isAborted()) throw abortError();
+}
+
+// A quick preview is the same cut at 480p with the fastest encoder settings and
+// none of the finishing passes, written beside the real output as *.preview.mp4.
+function draftPreviewConfig(config) {
+  const { width, height } = parseResolution(config.resolution);
+  const shortSide = 480;
+  const scale = shortSide / Math.max(1, Math.min(width, height));
+  const even = (value) => Math.max(2, Math.round((value * scale) / 2) * 2);
+  const base = String(config.output || '').replace(/\.mp4$/i, '');
+  return {
+    ...config,
+    output: `${base}.preview.mp4`,
+    resolution: `${even(width)}x${even(height)}`,
+    fps: Math.min(30, ensureNumber(config.fps, 30)),
+    crf: 30,
+    preset: 'ultrafast',
+    transitionEnabled: false,
+    autoMusic: false,
+    musicMode: 'off',
+    music: null,
+    captions: false,
+    overlayText: '',
+    qualityEnhance: false,
+    colorGrade: false,
+    smartZoom: false,
+    keepTemp: false,
+    isDraftPreview: true
+  };
 }
 
 function tuneLargeJourneyRuntime(config, videoCount, rawConfig, onLog) {
@@ -592,7 +872,7 @@ function tuneLargeJourneyRuntime(config, videoCount, rawConfig, onLog) {
     notes.push('audioAnalysisMode=shortlist');
   }
 
-  if (rawConfig.analysisConcurrency === undefined) {
+  if (rawConfig.analysisConcurrency === undefined && tuned.analysisConcurrency > 0) {
     const next = Math.min(6, Math.max(3, tuned.analysisConcurrency + 1));
     if (next !== tuned.analysisConcurrency) {
       tuned.analysisConcurrency = next;
@@ -600,7 +880,7 @@ function tuneLargeJourneyRuntime(config, videoCount, rawConfig, onLog) {
     }
   }
 
-  if (rawConfig.renderConcurrency === undefined) {
+  if (rawConfig.renderConcurrency === undefined && tuned.renderConcurrency > 0) {
     const next = Math.min(4, Math.max(2, tuned.renderConcurrency + 1));
     if (next !== tuned.renderConcurrency) {
       tuned.renderConcurrency = next;
@@ -653,7 +933,7 @@ async function applyOrientationFix(timeline, tools, config, onLog) {
   if (!sources.length) return timeline;
 
   onLog(`Checking orientation of ${sources.length} clip${sources.length === 1 ? '' : 's'} in the final cut.`);
-  const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 3))));
+  const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 0) || 3)));
   const rotations = new Map();
   let done = 0;
   const results = await mapLimit(sources, concurrency, async (segment) => {
@@ -730,7 +1010,7 @@ async function applyColorGrading(timeline, tools, config, onLog) {
   if (sources.length < 2) return timeline;
 
   onLog(`Colour matching ${sources.length} clips in the final cut for a consistent look.`);
-  const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 3))));
+  const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 0) || 3)));
   let done = 0;
   const stats = await mapLimit(sources, concurrency, async (segment) => {
     let result = null;
@@ -790,12 +1070,31 @@ async function applySmartReframe(timeline, tools, config, onLog) {
   // never cut off; fall back to the saliency window otherwise. Auto-on when CLIP
   // is available; set reframeFaceAware:false to force saliency-only.
   const faceAware = config.reframeFaceAware !== false && isClipAvailable();
-  const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 3))));
+  const concurrency = Math.max(1, Math.min(3, Math.floor(ensureNumber(config.analysisConcurrency, 0) || 3)));
   let reframed = 0;
   let personAnchored = 0;
+  // A real face detector beats the CLIP window probe: exact face positions,
+  // one ffmpeg call, and far cheaper. Used first when its model is bundled.
+  const facesOn = config.reframeFaceAware !== false && isFaceDetectorAvailable();
+  let faceAnchored = 0;
   const offsets = await mapLimit(timeline, concurrency, async (segment) => {
     const sa = (Number(segment.width) || 0) / (Number(segment.height) || 1);
     if (sa <= targetAspect + 0.02) return null; // Not wider than target; nothing to crop.
+    if (facesOn) {
+      try {
+        const faces = await analyzeFacesInClip(segment.filePath, tools, { start: segment.start, duration: segment.duration, frames: 3 });
+        if (faces?.faceCount > 0 && Number.isFinite(faces.centerX)) {
+          // Crop window offset 0..1 that centres the faces: the window is
+          // cropRatio of the source width wide.
+          const cropRatio = Math.min(1, targetAspect / sa);
+          const offset = cropRatio >= 1 ? 0.5 : (faces.centerX - cropRatio / 2) / (1 - cropRatio);
+          faceAnchored += 1;
+          return clamp(offset);
+        }
+      } catch {
+        // Fall through to the CLIP probe and saliency.
+      }
+    }
     if (faceAware) {
       try {
         const windows = await scoreReframeWindowsForPeople(segment, tools, targetAspect);
@@ -822,8 +1121,12 @@ async function applySmartReframe(timeline, tools, config, onLog) {
     return { ...segment, reframeOffsetX: offsetX };
   });
   if (reframed) {
-    const how = personAnchored
-      ? ` (${personAnchored} anchored on detected people, rest on visual detail)`
+    const anchors = [
+      faceAnchored ? `${faceAnchored} on detected faces` : null,
+      personAnchored ? `${personAnchored} on people the AI saw` : null
+    ].filter(Boolean);
+    const how = anchors.length
+      ? ` (${anchors.join(', ')}, rest on visual detail)`
       : '';
     onLog(`Smart reframe: focused ${reframed} landscape clip${reframed === 1 ? '' : 's'} on their key area for the ${width}x${height} frame, no letterbox bars${how}.`);
   }
@@ -888,7 +1191,7 @@ function resolveExportResolution(orientation, segments, config, onLog) {
   // that is comfortable at 1080p can exhaust memory at 2160p and take down an
   // overnight batch. Cap it rather than let a large job die late.
   if (targetLongEdge >= 3000) {
-    const current = Math.max(1, Math.floor(ensureNumber(config.renderConcurrency, 3)));
+    const current = Math.max(1, Math.floor(ensureNumber(config.renderConcurrency, 0) || renderSlots(config)));
     const capped = Math.min(current, 2);
     if (capped < current) {
       config.renderConcurrency = capped;
@@ -1096,9 +1399,12 @@ function buildRecapSegments(selected, config) {
   return recap.slice(0, 40);
 }
 
-function removeDuplicateTimelineFootage(timeline, onLog = () => {}) {
+// Two main clips must never show the same seconds of the same source twice.
+// The check compares real intervals, so it is correct for any timeline order
+// (a hook-first reel places a later moment before an earlier one).
+export function removeDuplicateTimelineFootage(timeline, onLog = () => {}) {
   const normalized = [];
-  const lastEndBySource = new Map();
+  const keptBySource = new Map();
   let removed = 0;
   let trimmed = 0;
 
@@ -1109,27 +1415,48 @@ function removeDuplicateTimelineFootage(timeline, onLog = () => {}) {
     }
 
     const sourceKey = segment.filePath || segment.sourceName || String(segment.sourceIndex ?? '');
-    const lastEnd = lastEndBySource.get(sourceKey);
+    const kept = keptBySource.get(sourceKey) || [];
+    let start = Number(segment.start || 0);
+    let end = start + Number(segment.duration || 0);
     let next = segment;
+    let changed = false;
+    let drop = false;
 
-    if (Number.isFinite(lastEnd) && segment.start < lastEnd - 0.05) {
-      const overlap = lastEnd - segment.start;
-      const newDuration = segment.duration - overlap;
-      if (newDuration < Math.max(0.45, Math.min(1, segment.duration * 0.25))) {
-        removed += 1;
-        continue;
+    for (const interval of kept) {
+      if (end <= interval.start + 0.05 || start >= interval.end - 0.05) continue; // no overlap
+      const overlapStart = Math.max(start, interval.start);
+      const overlapEnd = Math.min(end, interval.end);
+      const overlap = overlapEnd - overlapStart;
+      const minKeep = Math.max(0.45, Math.min(1, Number(segment.duration || 0) * 0.25));
+      // Keep whichever side of the overlap is longer, if it is worth keeping.
+      const before = overlapStart - start;
+      const after = end - overlapEnd;
+      if (Math.max(before, after) < minKeep) {
+        drop = true;
+        break;
       }
+      if (after >= before) start = overlapEnd;
+      else end = overlapStart;
+      changed = true;
+      if (overlap <= 0) break;
+    }
+
+    if (drop) {
+      removed += 1;
+      continue;
+    }
+    if (changed) {
       next = {
         ...segment,
-        start: lastEnd,
-        duration: newDuration,
+        start,
+        duration: end - start,
         id: `${segment.id || `${sourceKey}:${segment.start}`}:dedup`
       };
       trimmed += 1;
     }
 
-    const end = next.start + next.duration;
-    lastEndBySource.set(sourceKey, Math.max(lastEnd || 0, end));
+    kept.push({ start: next.start, end: next.start + next.duration });
+    keptBySource.set(sourceKey, kept);
     normalized.push(next);
   }
 
@@ -1142,6 +1469,9 @@ function removeDuplicateTimelineFootage(timeline, onLog = () => {}) {
 
 function removeConsecutiveSimilar(timeline, config, onLog = () => {}) {
   if (config.diversityMode === 'off' || timeline.length < 2) return timeline;
+  // The best-of picker already spreads picks across scenes and time and works
+  // to a strict budget; pruning afterwards only shortens the video.
+  if (config.selectionStyle === 'best') return timeline;
 
   // Journey coverage promises every source video keeps a moment in the cut.
   // This cleanup used to run afterwards and could delete a source's ONLY
@@ -1234,7 +1564,10 @@ function annotateTimelineMusicNeeds(timeline, config) {
 }
 
 function publicSegment(segment) {
+  const { bucket, reasons } = describeSelection(segment);
+  const numberOrNull = (value) => (Number.isFinite(Number(value)) ? Number(Number(value).toFixed(3)) : null);
   return {
+    id: segment.id,
     sourceName: segment.sourceName,
     filePath: segment.filePath,
     orientation: segment.orientation,
@@ -1242,12 +1575,19 @@ function publicSegment(segment) {
     duration: segment.duration,
     startLabel: formatSeconds(segment.start),
     durationLabel: formatSeconds(segment.duration),
-    score: Number(segment.score.toFixed(3)),
-    visualScore: Number(segment.visualScore.toFixed(3)),
-    audioScore: Number(segment.audioScore.toFixed(3)),
+    score: Number(ensureNumber(segment.score, 0).toFixed(3)),
+    visualScore: Number(ensureNumber(segment.visualScore, 0).toFixed(3)),
+    audioScore: Number(ensureNumber(segment.audioScore, 0).toFixed(3)),
+    aiScore: numberOrNull(segment.aiScore),
+    peopleScore: numberOrNull(segment.peopleScore),
+    tags: Array.isArray(segment.tags) ? segment.tags.filter((tag) => Number(tag.score) >= 0.15).map((tag) => tag.id) : [],
+    bucket,
+    reasons,
     musicNeeded: Boolean(segment.musicNeeded),
     isRecap: Boolean(segment.isRecap),
-    isJourneyCoverage: Boolean(segment.isJourneyCoverage)
+    isJourneyCoverage: Boolean(segment.isJourneyCoverage),
+    isHook: Boolean(segment.isHook),
+    isCloser: Boolean(segment.isCloser)
   };
 }
 
@@ -1270,7 +1610,7 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   });
   onLog(`Scanning ${config.input}`);
   const acceleratedConfig = applyAccelerationConfig(config, tools, onLog);
-  const videos = await discoverVideos(acceleratedConfig, tools);
+  const videos = await discoverVideos(acceleratedConfig, tools, onLog);
   if (!videos.length) {
     throw new Error('No supported video files were found in the input path.');
   }
@@ -1283,8 +1623,13 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
     status: 'done'
   });
 
-  const tunedConfig = tuneLargeJourneyRuntime(acceleratedConfig, videos.length, rawConfig, onLog);
+  const tunedConfig = tuneLargeJourneyRuntime(resolveAutoTarget(acceleratedConfig, videos, onLog), videos.length, rawConfig, onLog);
   onLog(`Found ${videos.length} video${videos.length === 1 ? '' : 's'} sorted by recorded time.`);
+  onLog(tunedConfig.selectionStyle === 'best'
+    ? `Selection: best moments within ${formatSeconds(tunedConfig.maxTotalSeconds > 0 ? Math.min(tunedConfig.targetDuration, tunedConfig.maxTotalSeconds) : tunedConfig.targetDuration)}${tunedConfig.clipStyle === 'short' ? ', short beats cut at their peak' : ', natural clip lengths'}${tunedConfig.orderStyle === 'hook' ? ', strongest moment first' : ', in shooting order'}.`
+    : isFullDurationMode(tunedConfig)
+      ? 'Selection: full journey, every usable moment in shooting order.'
+      : `Selection: journey highlights around ${formatSeconds(tunedConfig.targetDuration)}, every video represented.`);
 
   // Show where each shooting time came from. File birth/modified time is the
   // copy time for footage moved off a memory card, so if the timeline order
@@ -1318,6 +1663,7 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
     status: 'running'
   });
   const candidates = await scoreCandidates(videos, tools, tunedConfig, onLog);
+  throwIfAborted();
   emitProgress(onProgress, {
     id: 'analysis',
     label: 'Analysis',
@@ -1330,16 +1676,20 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   if (!selected.length) {
     throw new Error('No usable footage could be selected from the input videos.');
   }
-  logJourneyCoverage(selected, videos, candidates, onLog);
+  const bestOf = tunedConfig.selectionStyle === 'best';
+  if (!bestOf) logJourneyCoverage(selected, videos, candidates, onLog);
 
   const recapSegments = buildRecapSegments(selected, tunedConfig);
-  const coveredSelection = ensureAllVideosRepresented(selected, candidates, videos, tunedConfig, onLog);
+  // Best-of cuts are deliberately selective; padding every source video back
+  // in would undo the selection.
+  const coveredSelection = bestOf ? selected : ensureAllVideosRepresented(selected, candidates, videos, tunedConfig, onLog);
   let timeline = recapSegments.length ? [...recapSegments, ...coveredSelection] : coveredSelection;
   if (recapSegments.length) {
     onLog(`Prepended recap: ${recapSegments.length} clip${recapSegments.length === 1 ? '' : 's'} (${formatSeconds(recapSegments.reduce((sum, s) => sum + s.duration, 0))}).`);
   }
 
   timeline = await snapTimelineToSpeechEnds(timeline, tools, tunedConfig, onLog);
+  timeline = await alignReelToMusic(timeline, tools, tunedConfig, onLog);
   timeline = removeDuplicateTimelineFootage(timeline, onLog);
   timeline = removeConsecutiveSimilar(timeline, tunedConfig, onLog);
   timeline = annotateTimelineMusicNeeds(timeline, tunedConfig);
@@ -1362,6 +1712,13 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   }
 
   timeline = await applySmartReframe(timeline, tools, tunedConfig, onLog);
+  throwIfAborted();
+  const rejected = explainRejections(candidates, timeline, tunedConfig, 60);
+  for (const segment of timeline) {
+    const { bucket, reasons } = describeSelection(segment);
+    segment.bucket = bucket;
+    segment.reasons = reasons;
+  }
 
   if (callbacks.onTimelineReady && tunedConfig.timelineEdit) {
     onLog('Timeline ready for review.');
@@ -1374,7 +1731,8 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
       status: 'running'
     });
     const preReviewTimeline = timeline;
-    const edited = await callbacks.onTimelineReady(timeline);
+    const edited = await callbacks.onTimelineReady(timeline, { rejected });
+    throwIfAborted();
 
     // Learn from this review: clips you kept are positive examples, clips you
     // removed are negative. This is the genuine preference signal the taste
@@ -1432,8 +1790,20 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
         }
         return editedSegment;
       });
-      timeline = annotateTimelineMusicNeeds(editedWithMetadata, tunedConfig);
-      onLog(`Timeline updated: ${timeline.length} segment${timeline.length === 1 ? '' : 's'} after edits.`);
+      // A clip restored from the "skipped" list arrives out of order; the review
+      // screen has no reordering, so shooting order (recap first) is always the
+      // intended result.
+      const ordered = tunedConfig.orderStyle === 'hook'
+        ? editedWithMetadata
+        : [...editedWithMetadata].sort((a, b) => {
+          if (Boolean(a.isRecap) !== Boolean(b.isRecap)) return a.isRecap ? -1 : 1;
+          if ((a.createdAt ?? 0) !== (b.createdAt ?? 0)) return (a.createdAt ?? 0) - (b.createdAt ?? 0);
+          if ((a.sourceIndex ?? 0) !== (b.sourceIndex ?? 0)) return (a.sourceIndex ?? 0) - (b.sourceIndex ?? 0);
+          return (a.start ?? 0) - (b.start ?? 0);
+        });
+      timeline = annotateTimelineMusicNeeds(ordered, tunedConfig);
+      const restored = timeline.filter((segment) => !preReviewTimeline.some((original) => original.id === segment.id)).length;
+      onLog(`Timeline updated: ${timeline.length} segment${timeline.length === 1 ? '' : 's'} after edits${restored ? ` (${restored} restored from skipped clips)` : ''}.`);
     }
     emitProgress(onProgress, {
       id: 'timeline-edit',
@@ -1458,7 +1828,24 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   }
 
   let render = null;
+  let draft = null;
   if (!tunedConfig.dryRun) {
+    throwIfAborted();
+    if (tunedConfig.draftPreview) {
+      emitProgress(onProgress, { id: 'draft-preview', label: 'Quick preview', detail: 'rendering a small preview', current: 0, total: 1, status: 'running' });
+      try {
+        const preview = await renderTimeline(timeline, tools, draftPreviewConfig(tunedConfig), { onLog: () => {}, onProgress: null });
+        draft = preview.outputPath;
+        onLog(`Quick preview ready: ${draft}`);
+        emitProgress(onProgress, { id: 'draft-preview', label: 'Quick preview', detail: 'preview ready', current: 1, total: 1, status: 'done' });
+        if (callbacks.onDraftReady) callbacks.onDraftReady(draft);
+      } catch (error) {
+        if (error?.aborted || isAborted()) throw error;
+        onLog(`Quick preview failed (${String(error.message || error).split('\n')[0]}); continuing with the full render.`);
+        emitProgress(onProgress, { id: 'draft-preview', label: 'Quick preview', detail: 'skipped', current: 1, total: 1, status: 'done' });
+      }
+      throwIfAborted();
+    }
     render = await renderTimeline(timeline, tools, tunedConfig, { onLog, onProgress });
     onLog(`Finished ${render.outputPath}`);
   } else {
@@ -1470,8 +1857,12 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
     videos,
     candidateCount: candidates.length,
     selected: timeline.map(publicSegment),
+    rejected,
     selectedDuration: finalDuration,
     selectedDurationLabel: formatSeconds(finalDuration),
+    chapters: buildChapters(timeline),
+    learning: learningSummary(),
+    draft,
     render
   };
 }
@@ -1521,29 +1912,13 @@ function variantConfigs(baseConfig, outputs) {
     } : null,
     baseConfig.variants?.shorts ? {
       key: 'shorts',
-      name: 'Shorts Vertical',
-      config: {
-        ...baseConfig,
-        output: outputs.shorts,
-        outputMode: 'portrait',
-        durationMode: 'target',
-        targetDuration: Math.min(baseConfig.targetDuration, 60),
-        performanceMode: 'balanced',
-        overlayText: baseOverlay
-      }
+      name: 'Reel 9:16',
+      config: reelVariantConfig(baseConfig, outputs.shorts, 'portrait')
     } : null,
     baseConfig.variants?.square ? {
       key: 'square',
-      name: 'Square Promo',
-      config: {
-        ...baseConfig,
-        output: outputs.square,
-        outputMode: 'square',
-        durationMode: 'target',
-        targetDuration: Math.min(baseConfig.targetDuration, 60),
-        performanceMode: 'balanced',
-        overlayText: baseOverlay
-      }
+      name: 'Square 1:1',
+      config: reelVariantConfig(baseConfig, outputs.square, 'square')
     } : null,
     baseConfig.variants?.teaser ? {
       key: 'teaser',
@@ -1553,8 +1928,20 @@ function variantConfigs(baseConfig, outputs) {
         output: outputs.teaser,
         outputMode: baseConfig.outputMode,
         durationMode: 'target',
+        targetMode: 'fixed',
         targetDuration: Math.min(ensureNumber(baseConfig.teaserSeconds, 45), 90),
+        maxTotalSeconds: 90,
+        selectionStyle: 'best',
+        clipStyle: 'short',
+        shortClipSeconds: 2.2,
+        orderStyle: 'hook',
+        journeyCoverageMode: 'off',
+        extendTargetForJourneyCoverage: false,
+        recapEnabled: false,
         snapToSpeech: false,
+        transitionEnabled: true,
+        transitionSeconds: 0.2,
+        musicMode: baseConfig.musicMode === 'off' ? 'off' : 'full',
         music: baseConfig.music || baseConfig.teaserMusic || null,
         overlayText: baseOverlay
       }
@@ -1574,6 +1961,49 @@ function variantConfigs(baseConfig, outputs) {
       }
     } : null
   ].filter(Boolean);
+}
+
+// A reel is not the trip video in a tall frame. It is a strict-length best-of
+// cut: 2-4 s beats cut at each moment's peak (longer only to let a sentence
+// finish), the best moment first as the hook and the runner-up as the closer,
+// quick cuts, the subject kept in frame by person-aware reframe, gentle music
+// under the whole thing ducked beneath speech, a subtle push-in so static
+// shots still move, and captions burned in when captions are on (social feeds
+// autoplay muted).
+function reelVariantConfig(baseConfig, output, outputMode) {
+  const seconds = Math.max(15, Math.min(60, ensureNumber(baseConfig.shortsSeconds, 45)));
+  return {
+    ...baseConfig,
+    output,
+    outputMode,
+    durationMode: 'target',
+    targetMode: 'fixed',
+    targetDuration: seconds,
+    maxTotalSeconds: 60,
+    selectionStyle: 'best',
+    clipStyle: 'short',
+    orderStyle: 'hook',
+    shortClipSeconds: ensureNumber(baseConfig.shortClipSeconds, 3.2),
+    minSegmentSeconds: 1.2,
+    maxSegmentsPerVideo: 3,
+    maxSimilarSegments: 1,
+    minGapBetweenSegments: 4,
+    journeyCoverageMode: 'off',
+    extendTargetForJourneyCoverage: false,
+    recapEnabled: false,
+    snapToSpeech: true,
+    maxSpeechTailExtendSeconds: 3,
+    transitionEnabled: true,
+    transitionSeconds: 0.12,
+    transitionStyle: 'fade',
+    smartReframe: true,
+    fitMode: 'smart',
+    smartZoom: true,
+    musicMode: baseConfig.musicMode === 'off' ? 'off' : 'full',
+    captionsBurnIn: baseConfig.captions === true ? true : baseConfig.captionsBurnIn,
+    overlayText: baseConfig.overlayText || '',
+    performanceMode: baseConfig.performanceMode || 'balanced'
+  };
 }
 
 function buildSingleVariantConfig(baseConfig, variantKey) {
@@ -1608,6 +2038,8 @@ export function resolveRunMode(rawConfig = {}) {
 export async function runConfiguredEdit(rawConfig, callbacks = {}) {
   const timedCallbacks = withTimestampedCallbacks(callbacks);
   const resolved = resolveRunMode(rawConfig);
+  // A Stop request aborts every ffmpeg child and fails fast between stages.
+  setAbortSignal(callbacks.signal || null);
 
   // Mirror the entire run into a log file beside the source footage. Lines are
   // appended synchronously, so even a hard crash or power loss leaves a
@@ -1632,34 +2064,18 @@ export async function runConfiguredEdit(rawConfig, callbacks = {}) {
     runLog.finish('completed successfully');
     return result;
   } catch (error) {
+    if (error?.aborted || isAborted()) {
+      runLog.finish('stopped by user');
+      const stopped = new Error('Stopped by user.');
+      stopped.aborted = true;
+      throw stopped;
+    }
     runLog.error('RUN FAILED', error);
     runLog.finish('failed', error?.message || '');
     throw error;
+  } finally {
+    setAbortSignal(null);
   }
-}
-
-function pickTeaserSegments(scoredCandidates, config) {
-  const target = ensureNumber(config.targetDuration, 45);
-  const minSeg = Math.max(0.5, ensureNumber(config.minSegmentSeconds, 2));
-  const sorted = [...scoredCandidates]
-    .filter((c) => c.score >= Math.min(0.7, ensureNumber(config.minScore, 0.52)))
-    .sort((a, b) => {
-      const motionA = ensureNumber(a.metrics?.visual?.motionScore, 0);
-      const motionB = ensureNumber(b.metrics?.visual?.motionScore, 0);
-      const comboA = a.score * 0.7 + motionA * 0.3;
-      const comboB = b.score * 0.7 + motionB * 0.3;
-      return comboB - comboA;
-    });
-
-  const picked = [];
-  let total = 0;
-  for (const candidate of sorted) {
-    if (total >= target - 0.1) break;
-    const duration = Math.min(candidate.duration, Math.max(minSeg, target - total));
-    picked.push({ ...candidate, duration });
-    total += duration;
-  }
-  return picked;
 }
 
 function pickBrollSegments(scoredCandidates, config, onLog) {
@@ -1705,7 +2121,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
   });
   onLog(`Scanning ${baseConfig.input}`);
   baseConfig = applyAccelerationConfig(baseConfig, tools, onLog);
-  const videos = await discoverVideos(baseConfig, tools);
+  const videos = await discoverVideos(baseConfig, tools, onLog);
   if (!videos.length) throw new Error('No supported video files were found in the input path.');
   emitProgress(onProgress, {
     id: 'scan',
@@ -1716,7 +2132,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     status: 'done'
   });
 
-  baseConfig = tuneLargeJourneyRuntime(baseConfig, videos.length, rawConfig, onLog);
+  baseConfig = tuneLargeJourneyRuntime(resolveAutoTarget(baseConfig, videos, onLog), videos.length, rawConfig, onLog);
   const outputs = deriveVariantOutputs(baseConfig.output);
   const variants = variantConfigs(baseConfig, outputs);
   if (!variants.length) {
@@ -1732,7 +2148,17 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     total: 1,
     status: 'running'
   });
-  const scoredCandidates = await scoreCandidates(videos, tools, baseConfig, onLog);
+  // Score once with short-form windows if any reel/teaser variant is wanted:
+  // best-of picks trim to the peak inside a window, so the short windows serve
+  // the long variants too (they grow across strong neighbours), while 12 s
+  // windows cannot be turned into good 3 s beats.
+  const wantsShortForm = variants.some((variant) => variant.config.clipStyle === 'short');
+  const analysisConfig = wantsShortForm && baseConfig.clipStyle !== 'short'
+    ? { ...baseConfig, clipStyle: 'short', shortClipSeconds: Math.max(3.2, ensureNumber(baseConfig.shortClipSeconds, 3.2)), selectionStyle: 'best' }
+    : baseConfig;
+  if (analysisConfig !== baseConfig) onLog('Analysis uses short overlapping windows so the reel can cut on the best beats.');
+  const scoredCandidates = await scoreCandidates(videos, tools, analysisConfig, onLog);
+  throwIfAborted();
   emitProgress(onProgress, {
     id: 'analysis',
     label: 'Analysis',
@@ -1744,6 +2170,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
 
   const results = [];
   for (const [variantIndex, variant] of variants.entries()) {
+    throwIfAborted();
     onLog(`\n=== Export: ${variant.name} ===`);
     emitProgress(onProgress, {
       id: 'variants',
@@ -1756,19 +2183,30 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     const config = normalizeConfig(variant.config);
     let selected;
 
-    if (variant.key === 'teaser') {
-      selected = pickTeaserSegments(scoredCandidates, config);
-    } else if (variant.key === 'broll') {
+    if (variant.key === 'broll') {
       selected = pickBrollSegments(scoredCandidates, config, onLog);
     } else {
-      selected = selectSegmentsFromCandidates(scoredCandidates, config, onLog);
-      selected = ensureAllVideosRepresented(selected, scoredCandidates, videos, config, onLog);
-      logJourneyCoverage(selected, videos, scoredCandidates, onLog);
+      // Long variants analysed with short windows: let their picks grow to a
+      // natural length around the strongest beats.
+      const variantConfig = config.clipStyle === 'short' || analysisConfig === baseConfig
+        ? config
+        : { ...config, clipGrowth: true, maxClipSeconds: Math.max(ensureNumber(config.maxClipSeconds, 0), ensureNumber(config.segmentSeconds, 12)) };
+      onLog(config.selectionStyle === 'best'
+        ? `Selection: best moments within ${formatSeconds(config.maxTotalSeconds > 0 ? Math.min(config.targetDuration, config.maxTotalSeconds) : config.targetDuration)}${config.clipStyle === 'short' ? ', short beats cut at their peak' : ''}${config.orderStyle === 'hook' ? ', strongest moment first' : ''}.`
+        : isFullDurationMode(config)
+          ? 'Selection: full journey, every usable moment in shooting order.'
+          : `Selection: journey highlights around ${formatSeconds(config.targetDuration)}, every video represented.`);
+      selected = selectSegmentsFromCandidates(scoredCandidates, variantConfig, onLog);
+      if (config.selectionStyle !== 'best') {
+        selected = ensureAllVideosRepresented(selected, scoredCandidates, videos, config, onLog);
+        logJourneyCoverage(selected, videos, scoredCandidates, onLog);
+      }
     }
 
     const recapSegments = buildRecapSegments(selected, config);
     let timeline = recapSegments.length ? [...recapSegments, ...selected] : selected;
     timeline = await snapTimelineToSpeechEnds(timeline, tools, config, onLog);
+    timeline = await alignReelToMusic(timeline, tools, config, onLog);
     timeline = removeDuplicateTimelineFootage(timeline, onLog);
     timeline = removeConsecutiveSimilar(timeline, config, onLog);
     timeline = annotateTimelineMusicNeeds(timeline, config);
@@ -1791,6 +2229,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     }
 
     timeline = await applySmartReframe(timeline, tools, config, onLog);
+    throwIfAborted();
 
     let render = null;
     let renderError = null;
@@ -1799,6 +2238,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
         render = await renderTimeline(timeline, tools, config, { onLog, onProgress });
         onLog(`Finished ${render.outputPath}`);
       } catch (error) {
+        if (error?.aborted || isAborted()) throw error;
         // One broken variant must not cancel the remaining exports on a long
         // unattended run; record the failure and keep going.
         renderError = error.message;
@@ -1814,6 +2254,8 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
       selectedDuration,
       selectedDurationLabel: formatSeconds(selectedDuration),
       selected: timeline.map(publicSegment),
+      rejected: explainRejections(scoredCandidates, timeline, config, 40),
+      chapters: buildChapters(timeline),
       render,
       error: renderError
     });
@@ -1831,6 +2273,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     config: baseConfig,
     videos,
     candidateCount: scoredCandidates.length,
+    learning: learningSummary(),
     variants: results
   };
 }

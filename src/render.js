@@ -6,6 +6,11 @@ import { existsSync } from 'node:fs';
 import { probeJson, runProcess } from './ffmpeg.js';
 import { downloadPublicDomainAmbientMusic } from './music.js';
 import { areCaptionsAvailable, transcribeVideo, writeSrt, burnInCaptions, embedSoftSubtitles } from './captions.js';
+import { hasSpeechHint } from './analyzer.js';
+import { isVadAvailable, detectSpeech } from './vad.js';
+import { renderSlots, encodeThreads, machineProfile } from './hardware.js';
+import { voiceDenoiseFilter, isDenoiseAvailable } from './denoise.js';
+import { subtitlesFilter } from './captions.js';
 import { concatFilePath, ensureDirectory, ensureNumber, mapLimit, parseResolution, uniqueId } from './utils.js';
 
 // Crash-resume cache for rendered segments. Encoding is by far the most
@@ -161,22 +166,23 @@ function buildVideoEncodeArgs(config) {
   const fps = ensureNumber(config.fps, 30);
 
   if (encoder === 'h264_nvenc') {
-    const cq = clampInteger(crf + 4, 10, 40);
+    // Constant-quality VBR with adaptive quantisation lands within a couple of
+    // VMAF points of libx264 at the same crf; cq tracks crf closely.
+    const cq = clampInteger(crf + 2, 10, 40);
     return [
-      '-c:v',
-      'h264_nvenc',
-      '-preset',
-      'p5',
-      '-rc:v',
-      'vbr',
-      '-cq',
-      String(cq),
-      '-b:v',
-      '0',
-      '-pix_fmt',
-      'yuv420p',
-      '-g',
-      '30'
+      '-c:v', 'h264_nvenc',
+      '-preset', preset === 'medium' || preset === 'slow' ? 'p6' : 'p5',
+      '-tune', 'hq',
+      '-profile:v', 'high',
+      '-rc:v', 'vbr',
+      '-cq', String(cq),
+      '-b:v', '0',
+      '-bf', '3',
+      '-spatial-aq', '1',
+      '-temporal-aq', '1',
+      '-rc-lookahead', '20',
+      '-pix_fmt', 'yuv420p',
+      '-g', '30'
     ];
   }
 
@@ -218,6 +224,7 @@ function buildVideoEncodeArgs(config) {
     ];
   }
 
+  const threads = Math.floor(ensureNumber(config.encodeThreads, 0));
   return [
     '-c:v',
     'libx264',
@@ -225,6 +232,9 @@ function buildVideoEncodeArgs(config) {
     preset,
     '-crf',
     String(clampInteger(crf, 0, 51)),
+    // Explicit thread cap: several encodes run at once and each must not
+    // claim every core (28 threads x 4 processes oversubscribes badly).
+    ...(threads > 0 ? ['-threads', String(threads)] : []),
     '-pix_fmt',
     'yuv420p',
     '-g',
@@ -296,8 +306,15 @@ function voiceFilter(config) {
   // Wind/rumble reduction pushes the high-pass up to cut low-frequency wind
   // roar (very common on action-cam and drone audio) and denoises harder.
   const windOn = config.windReduction === true;
+  // Neural speech denoise (RNNoise) first when asked for: it needs 48 kHz and
+  // wants unprocessed audio. Off by default because it also removes music and
+  // ambience, which scenic footage usually wants to keep.
+  const denoise = config.speechDenoise === true && isDenoiseAvailable()
+    ? voiceDenoiseFilter({ strength: ensureNumber(config.speechDenoiseStrength, 0.7), alignDelay: true })
+    : null;
   const filters = [
     baseResample,
+    ...(denoise ? [denoise] : []),
     windOn ? 'highpass=f=120' : 'highpass=f=80',
     'lowpass=f=12000',
     `afftdn=nf=${windOn ? noiseFloor - 6 : noiseFloor}`,
@@ -435,55 +452,12 @@ function buildOverlayFilter(config, durationSeconds) {
   }
 
   options.push(`x=${x}`, `y=${y}`);
-  const draw = ['drawtext=', ...options].join(':');
-  return `[0:v]${draw}[v]`;
+  return ['drawtext=', ...options].join(':');
 }
 
-async function applyTextOverlay(inputPath, outputPath, tools, config, onLog, durationSeconds) {
-  const filter = buildOverlayFilter(config, durationSeconds);
-  if (!filter) return inputPath;
-
-  const tmpPath = outputPath.replace(/\.mp4$/i, '.overlay.tmp.mp4');
-  onLog('Applying text overlay.');
-
-  await runVideoEncode(tools, (activeConfig) => [
-    '-hide_banner',
-    '-y',
-    '-fflags',
-    '+genpts',
-    '-i',
-    inputPath,
-    '-filter_complex',
-    filter,
-    '-map',
-    '[v]',
-    '-map',
-    '0:a:0',
-    '-af',
-    'aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS',
-    ...buildVideoEncodeArgs(activeConfig),
-    '-vsync',
-    'cfr',
-    '-c:a',
-    'aac',
-    '-b:a',
-    '192k',
-    ...commonEncodeTail(activeConfig, { shortest: true }),
-    tmpPath
-  ], config, onLog, {
-    timeoutMs: 14_400_000,
-    onLog: (message) => {
-      if (isReportableFfmpegLine(message)) onLog(message);
-    }
-  });
-
-  await fs.copyFile(tmpPath, outputPath);
-  try {
-    await fs.unlink(tmpPath);
-  } catch {
-    // ignore cleanup failures
-  }
-  return outputPath;
+// Plain drawtext filter for the single finishing pass (null when no overlay).
+function buildOverlayDrawtext(config) {
+  return buildOverlayFilter(config) || null;
 }
 
 function segmentAudioFilter(config) {
@@ -702,7 +676,7 @@ async function renderSegment(segment, index, tempDir, tools, config, onLog) {
   if (renderedDuration < Math.min(0.25, durationSeconds * 0.7)) {
     throw new Error(`Timeline clip ${index + 1} produced an empty render. Check its in/out trim points.`);
   }
-  return outputPath;
+  return { outputPath, duration: renderedDuration };
 }
 
 async function concatSegments(segmentPaths, outputPath, tools, config, onLog) {
@@ -857,16 +831,39 @@ async function addAmbientAudio(videoPath, outputPath, duration, tools, config, o
   });
 }
 
+// Content length of a rendered clip: how long its video actually plays once
+// its timestamps are re-based to zero. This is NOT the container duration.
+// Encoders with B-frames (NVENC's -bf 3, x264) start the first frame at
+// 0.1 s, so the container reports 0.1 s more than the frames cover; xfade
+// offsets built from the container figure land past the end of the clip and
+// the whole transition chain collapses (a 42 s reel came out at 7 s).
+export function contentDurationFromProbe(probe) {
+  const streams = Array.isArray(probe?.streams) ? probe.streams : [];
+  const contentOf = (stream) => {
+    const duration = Number(stream?.duration);
+    if (!Number.isFinite(duration) || duration <= 0) return null;
+    const start = Number(stream?.start_time);
+    const content = duration - (Number.isFinite(start) && start > 0 ? start : 0);
+    return content > 0 ? content : null;
+  };
+  const video = streams.find((stream) => stream?.codec_type === 'video' && !/^(mjpeg|png)$/i.test(String(stream?.codec_name || '')));
+  if (video) {
+    const frames = Number(video.nb_frames);
+    const [num, den] = String(video.avg_frame_rate || video.r_frame_rate || '').split('/').map(Number);
+    if (Number.isFinite(frames) && frames > 0 && num > 0 && den > 0) return frames * den / num;
+    const content = contentOf(video);
+    if (content) return content;
+  }
+  const audio = streams.find((stream) => stream?.codec_type === 'audio');
+  const audioContent = audio ? contentOf(audio) : null;
+  if (audioContent) return audioContent;
+  const formatDuration = Number(probe?.format?.duration || 0);
+  return Number.isFinite(formatDuration) && formatDuration > 0 ? formatDuration : 0;
+}
+
 async function probeRenderedDuration(outputPath, tools) {
   const probe = await probeJson(tools.ffprobePath, outputPath, ['-show_format', '-show_streams']);
-  const streams = Array.isArray(probe.streams) ? probe.streams : [];
-  const streamDuration = streams
-    .map((stream) => Number(stream.duration))
-    .filter((value) => Number.isFinite(value) && value > 0)
-    .sort((a, b) => b - a)[0];
-  const formatDuration = Number(probe.format?.duration || 0);
-  const duration = Number.isFinite(formatDuration) && formatDuration > 0 ? formatDuration : streamDuration;
-  return Number.isFinite(duration) && duration > 0 ? duration : 0;
+  return contentDurationFromProbe(probe);
 }
 
 function mergeRanges(ranges, gapSeconds = 1.5) {
@@ -939,7 +936,12 @@ async function assembleTransitionBatch(segmentPaths, segmentDurations, outputPat
   }
 
   const filterParts = [];
-  const normalizedDurations = segmentDurations.map((value) => Math.max(0.2, Number(value || 0)));
+  // One frame of safety: xfade needs the outgoing clip to still have frames
+  // at offset + duration, and a clip whose measured length is a frame long
+  // ends the whole chain early. Starting each dissolve a frame sooner costs
+  // nothing visible.
+  const frameSeconds = 1 / Math.max(1, ensureNumber(config.fps, 30));
+  const normalizedDurations = segmentDurations.map((value) => Math.max(0.2, Number(value || 0) - frameSeconds));
   // Chaining xfade directly avoids gaps caused by splitting short manual trims
   // into body, tail, and head fragments before concatenating them again.
   filterParts.push('[0:v]setpts=PTS-STARTPTS,format=yuv420p[v0]');
@@ -1045,8 +1047,9 @@ async function assembleWithTransitions(segmentPaths, segmentDurations, outputPat
     const nextDurations = [];
     onLog(`Transition pass ${pass}: ${chunks.length} batch${chunks.length === 1 ? '' : 'es'} from ${currentPaths.length} clips.`);
 
-    for (let i = 0; i < chunks.length; i += 1) {
-      const chunk = chunks[i];
+    // Batches of one pass are independent, so they encode in parallel.
+    const batchConcurrency = Math.max(1, Math.min(renderSlots(config), chunks.length));
+    const batchResults = await mapLimit(chunks, batchConcurrency, async (chunk, i) => {
       const batchPaths = currentPaths.slice(chunk.start, chunk.end);
       const batchDurations = currentDurations.slice(chunk.start, chunk.end);
       const batchPath = path.join(tempDir, `transition-pass-${pass}-${String(i + 1).padStart(3, '0')}.mp4`);
@@ -1058,17 +1061,20 @@ async function assembleWithTransitions(segmentPaths, segmentDurations, outputPat
       }
 
       const probed = await probeRenderedDuration(batchPath, tools);
-      nextPaths.push(batchPath);
-      nextDurations.push(probed || durationAfterTransitions(batchDurations, ensureNumber(config.transitionSeconds, 0.45)));
       completed += 1;
       emitProgress(onProgress, {
         id: 'transitions',
         label: 'Transitions',
-        detail: `pass ${pass} batch ${i + 1}/${chunks.length}`,
+        detail: `pass ${pass} batch ${completed}/${chunks.length}`,
         current: Math.min(totalUnits, completed),
         total: totalUnits,
         status: 'running'
       });
+      return { batchPath, duration: probed || durationAfterTransitions(batchDurations, ensureNumber(config.transitionSeconds, 0.45)) };
+    });
+    for (const result of batchResults) {
+      nextPaths.push(result.batchPath);
+      nextDurations.push(result.duration);
     }
 
     currentPaths = nextPaths;
@@ -1087,7 +1093,7 @@ async function assembleWithTransitions(segmentPaths, segmentDurations, outputPat
   });
 }
 
-async function verifyRenderedOutput(outputPath, tools, onLog) {
+async function verifyRenderedOutput(outputPath, tools, onLog, expectedSeconds = 0) {
   const stat = await fs.stat(outputPath);
   if (!stat.isFile() || stat.size < 1024) {
     throw new Error(`Rendered output is missing or too small: ${outputPath}`);
@@ -1130,7 +1136,30 @@ async function verifyRenderedOutput(outputPath, tools, onLog) {
   }
 
   onLog(`Verified final output: ${(stat.size / (1024 * 1024)).toFixed(1)} MB, ${duration.toFixed(1)}s${hasAudio ? `, audio ok, A/V start delta ${audioVideoStartDelta.toFixed(3)}s` : ', no audio stream'}.`);
+  // A cut that comes out much shorter than planned means a join or transition
+  // chain ended early. Say so plainly instead of reporting success.
+  const expected = Number(expectedSeconds) || 0;
+  if (expected > 0 && Math.abs(duration - expected) > Math.max(1.5, expected * 0.1)) {
+    onLog(`Warning: the video is ${duration.toFixed(1)}s but the cut was planned at ${expected.toFixed(1)}s. Please check the result; if clips are missing, try again with transitions off.`);
+  }
   return { size: stat.size, duration, hasAudio, audioVideoStartDelta, audioVideoDurationDelta };
+}
+
+// Second caption gate, on the mixed cut itself: the loudness heuristic says
+// "maybe" for wind and engines, the voice-activity model says "no". Returns
+// null when the model is unavailable or fails, so the caller falls through
+// to Whisper as before.
+async function mixedVideoHasSpeech(videoPath, tools, config, onLog) {
+  if (config.useVad === false || !isVadAvailable()) return null;
+  try {
+    const result = await detectSpeech(videoPath, tools, { onLog: () => {}, timeoutMs: 120000 });
+    if (!result || !Number.isFinite(result.speechRatio)) return null;
+    const spoken = result.ranges.reduce((sum, range) => sum + Math.max(0, range.end - range.start), 0);
+    // Under a second of "speech" in the whole cut is a false positive.
+    return spoken >= 1.0 || result.speechRatio >= 0.03;
+  } catch {
+    return null;
+  }
 }
 
 export async function renderTimeline(selectedSegments, tools, config, callbacksOrLog = () => {}) {
@@ -1144,9 +1173,11 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
   const tempDir = path.join(tempRoot, uniqueId('render'));
   await ensureDirectory(tempDir);
 
-  const renderConcurrency = Math.max(1, Math.floor(ensureNumber(config.renderConcurrency, 2)));
+  const profile = machineProfile();
+  const renderConcurrency = renderSlots(config, profile);
+  config.encodeThreads = config.gpuActive ? 0 : encodeThreads(renderConcurrency, profile);
   onLog(`Video encoder: ${config.gpuLabel || normalizeVideoEncoder(config)}.`);
-  onLog(`Rendering with ${renderConcurrency} worker${renderConcurrency === 1 ? '' : 's'}.`);
+  onLog(`Rendering with ${renderConcurrency} parallel encode${renderConcurrency === 1 ? '' : 's'}${config.encodeThreads ? ` x ${config.encodeThreads} threads` : ''} on ${profile.cores} threads.`);
   emitProgress(onProgress, {
     id: 'render-segments',
     label: 'Rendering clips',
@@ -1174,7 +1205,7 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
           if (cachedDuration > Math.min(0.25, segment.duration * 0.7)) {
             await fs.copyFile(cachedPath, localPath);
             resumedCount += 1;
-            return { renderedPath: localPath, segment };
+            return { renderedPath: localPath, segment, duration: cachedDuration };
           }
         } catch {
           // Corrupt cache entry; fall through and re-render.
@@ -1182,10 +1213,13 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
       }
 
       let renderedPath = null;
+      let renderedDuration = 0;
       let lastError = null;
       for (let attempt = 0; attempt < 2 && !renderedPath; attempt += 1) {
         try {
-          renderedPath = await renderSegment(segment, index, tempDir, tools, config, onLog);
+          const rendered = await renderSegment(segment, index, tempDir, tools, config, onLog);
+          renderedPath = rendered.outputPath;
+          renderedDuration = rendered.duration;
         } catch (error) {
           lastError = error;
           if (attempt === 0 && !error.timedOut) {
@@ -1203,8 +1237,9 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
       } catch {
         // A full cache disk only disables resume, never the render.
       }
-      return { renderedPath, segment };
+      return { renderedPath, segment, duration: renderedDuration };
     } catch (error) {
+      if (error?.aborted) throw error;
       skippedCount += 1;
       onLog(`Skipped unreadable timeline clip ${index + 1} (${path.basename(segment.filePath)}): ${summarizeRenderError(error)}`);
       return null;
@@ -1231,10 +1266,8 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
   const renderedSegments = usableItems.map((item) => item.renderedPath);
 
   const sourceDuration = renderSegments.reduce((sum, segment) => sum + segment.duration, 0);
-  const renderedDurations = await mapLimit(renderedSegments, Math.min(renderConcurrency, 2), async (renderedPath, index) => {
-    const duration = await probeRenderedDuration(renderedPath, tools);
-    return duration > 0 ? duration : renderSegments[index].duration;
-  });
+  // Durations were probed once when each clip was rendered; no second pass.
+  const renderedDurations = usableItems.map((item, index) => (item.duration > 0 ? item.duration : renderSegments[index].duration));
   const requestedTransition = Math.max(0, ensureNumber(config.transitionSeconds, 0.45));
   let totalDuration = config.transitionEnabled && renderedSegments.length > 1
     ? durationAfterTransitions(renderedDurations, requestedTransition)
@@ -1296,11 +1329,18 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
     const mixedPath = path.join(tempDir, 'mixed.mp4');
     try {
       if (config.music === '__auto_ambient__') {
-        try {
-          const downloadedMusic = await downloadPublicDomainAmbientMusic(onLog);
-          await mixMusic(currentPath, downloadedMusic, mixedPath, totalDuration, tools, config, onLog);
-        } catch (error) {
-          onLog(`Online public-domain music unavailable; using local ambient fallback. ${error.message}`);
+        // Offline by default: the generated ambient bed never touches the
+        // network. Only an explicit musicSource:'internet' fetches a public-
+        // domain track, and it still falls back to the local bed if offline.
+        if (config.musicSource === 'internet') {
+          try {
+            const downloadedMusic = await downloadPublicDomainAmbientMusic(onLog);
+            await mixMusic(currentPath, downloadedMusic, mixedPath, totalDuration, tools, config, onLog);
+          } catch (error) {
+            onLog(`Online public-domain music unavailable; using local ambient fallback. ${error.message}`);
+            await addAmbientAudio(currentPath, mixedPath, totalDuration, tools, config, onLog);
+          }
+        } else {
           await addAmbientAudio(currentPath, mixedPath, totalDuration, tools, config, onLog);
         }
       } else {
@@ -1323,75 +1363,99 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
   emitProgress(onProgress, {
     id: 'finalize',
     label: 'Finalizing',
-    detail: 'writing output',
+    detail: 'preparing captions and overlays',
     current: 0,
     total: 3,
     status: 'running'
   });
   await ensureDirectory(path.dirname(outputPath));
-  await fs.copyFile(currentPath, outputPath);
-  emitProgress(onProgress, {
-    id: 'finalize',
-    label: 'Finalizing',
-    detail: 'applying overlays',
-    current: 1,
-    total: 3,
-    status: 'running'
-  });
 
-  try {
-    await applyTextOverlay(outputPath, outputPath, tools, config, onLog, totalDuration);
-  } catch (error) {
-    // The overlay encodes to a temp file first, so the pre-overlay output is
-    // still intact on disk; ship it rather than fail the whole night's work.
-    onLog(`Text overlay failed (${summarizeRenderError(error)}); exporting without the overlay.`);
-  }
-
-  // Automatic captions (opt-in). Runs on the finished video so the timings match
-  // the final cut exactly. Always writes a .srt sidecar; optionally burns the
-  // captions into the picture. Never fatal — a caption failure must not throw
-  // away a completed render.
+  // Captions are transcribed from the mixed video (same timings as the final
+  // cut) BEFORE the finishing pass, so burn-in and the text overlay can share
+  // one encode instead of re-encoding the whole video twice. Never fatal.
   let captionsInfo = null;
+  let srtPath = null;
   if (config.captions === true) {
     try {
+      // The audio pass already knows whether the chosen clips carry a voice.
+      // Skipping transcription when none of them does saves minutes and, more
+      // importantly, stops Whisper inventing sentences over wind and engines.
+      const speechKnown = renderSegments.filter((segment) => segment?.hasAudio && segment?.metrics?.audio);
+      const speechLikely = speechKnown.length ? speechKnown.some((segment) => hasSpeechHint(segment)) : null;
       if (!areCaptionsAvailable()) {
         onLog('Captions requested but the speech model is unavailable; exporting without captions.');
+      } else if (speechLikely === false) {
+        onLog('Captions: none of the chosen clips contains speech; exporting without captions.');
+      } else if (await mixedVideoHasSpeech(currentPath, tools, config, onLog) === false) {
+        onLog('Captions: the voice detector heard no speech in the cut; exporting without captions.');
       } else {
-        const segments = await transcribeVideo(outputPath, tools, config, onLog);
+        const segments = await transcribeVideo(currentPath, tools, config, onLog);
         if (segments.length) {
-          const srtPath = outputPath.replace(/\.mp4$/i, '.srt');
+          srtPath = outputPath.replace(/\.mp4$/i, '.srt');
           await writeSrt(segments, srtPath, config);
           onLog(`Captions: wrote ${path.basename(srtPath)} next to the video.`);
           captionsInfo = { srtPath, count: segments.length, burnedIn: false, softTrack: false };
-
-          if (config.captionsBurnIn === true) {
-            // Explicitly requested: captions are painted into the picture and
-            // can no longer be turned off.
-            const burnedPath = path.join(tempDir, 'captioned.mp4');
-            await burnInCaptions(outputPath, srtPath, burnedPath, tools, config, onLog,
-              () => [...buildVideoEncodeArgs(config), '-vsync', 'cfr']);
-            await fs.copyFile(burnedPath, outputPath);
-            captionsInfo.burnedIn = true;
-          } else if (config.captionsEmbed !== false) {
-            // Default: a switchable subtitle track, so captions only appear when
-            // the viewer turns them on.
-            try {
-              const softPath = path.join(tempDir, 'soft-captions.mp4');
-              await embedSoftSubtitles(outputPath, srtPath, softPath, tools, onLog);
-              await fs.copyFile(softPath, outputPath);
-              captionsInfo.softTrack = true;
-            } catch (error) {
-              // The .srt sidecar is already on disk, so the captions are not
-              // lost — the viewer can load it alongside the video.
-              onLog(`Captions: could not embed the subtitle track (${summarizeRenderError(error)}); the .srt file next to the video still works.`);
-            }
-          } else {
-            onLog('Captions: video left untouched; load the .srt beside it to see captions.');
-          }
         }
       }
     } catch (error) {
       onLog(`Captions failed (${summarizeRenderError(error)}); exporting without captions.`);
+    }
+  }
+
+  const overlay = buildOverlayDrawtext(config);
+  const burn = captionsInfo && config.captionsBurnIn === true ? subtitlesFilter(srtPath, config) : null;
+  const finishingFilters = [overlay, burn].filter(Boolean);
+  emitProgress(onProgress, {
+    id: 'finalize',
+    label: 'Finalizing',
+    detail: finishingFilters.length ? 'applying overlays' : 'writing output',
+    current: 1,
+    total: 3,
+    status: 'running'
+  });
+  if (finishingFilters.length) {
+    const finishedPath = path.join(tempDir, 'finished.mp4');
+    onLog(`Finishing pass: ${[overlay ? 'text overlay' : null, burn ? 'burned-in captions' : null].filter(Boolean).join(' + ')} in one encode.`);
+    try {
+      await runVideoEncode(tools, (activeConfig) => [
+        '-hide_banner', '-y', '-fflags', '+genpts',
+        '-i', currentPath,
+        '-vf', finishingFilters.join(','),
+        '-map', '0:v:0', '-map', '0:a:0?',
+        ...buildVideoEncodeArgs(activeConfig),
+        '-vsync', 'cfr',
+        '-c:a', 'copy',
+        ...commonEncodeTail(activeConfig),
+        finishedPath
+      ], config, onLog, {
+        timeoutMs: 14_400_000,
+        onLog: (message) => {
+          if (isReportableFfmpegLine(message)) onLog(message);
+        }
+      });
+      currentPath = finishedPath;
+      if (burn && captionsInfo) captionsInfo.burnedIn = true;
+    } catch (error) {
+      // The pre-finish video is intact; ship it rather than lose the render.
+      onLog(`Finishing pass failed (${summarizeRenderError(error)}); exporting without ${burn ? 'burned-in captions' : ''}${burn && overlay ? ' and ' : ''}${overlay ? 'the text overlay' : ''}.`);
+    }
+  }
+  await fs.copyFile(currentPath, outputPath);
+
+  if (captionsInfo && !captionsInfo.burnedIn) {
+    if (config.captionsEmbed !== false) {
+      // Default: a switchable subtitle track, so captions only appear when the
+      // viewer turns them on. Stream copy, no re-encode.
+      try {
+        const softPath = path.join(tempDir, 'soft-captions.mp4');
+        await embedSoftSubtitles(outputPath, srtPath, softPath, tools, onLog);
+        await fs.copyFile(softPath, outputPath);
+        captionsInfo.softTrack = true;
+      } catch (error) {
+        onLog(`Captions: could not embed the subtitle track (${summarizeRenderError(error)}); the .srt file next to the video still works.`);
+      }
+    } else {
+      onLog('Captions: video left untouched; load the .srt beside it to see captions.');
     }
   }
 
@@ -1403,7 +1467,7 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
     total: 3,
     status: 'running'
   });
-  const verification = await verifyRenderedOutput(outputPath, tools, onLog);
+  const verification = await verifyRenderedOutput(outputPath, tools, onLog, totalDuration);
   emitProgress(onProgress, {
     id: 'finalize',
     label: 'Finalizing',

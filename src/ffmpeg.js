@@ -45,6 +45,42 @@ export function resolveFfprobePath() {
     || 'ffprobe';
 }
 
+// Stop support. One edit runs at a time in the desktop app, so a single active
+// abort signal is enough: when it fires, every ffmpeg child is killed and any
+// further spawn is refused, which makes the whole pipeline fail fast with a
+// clearly marked error instead of grinding through the remaining work.
+let activeAbortSignal = null;
+const activeChildren = new Set();
+
+export function abortError() {
+  const error = new Error('Stopped by user.');
+  error.aborted = true;
+  return error;
+}
+
+export function isAborted() {
+  return Boolean(activeAbortSignal?.aborted);
+}
+
+export function killActiveProcesses() {
+  for (const child of activeChildren) {
+    try {
+      child.kill();
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+export function setAbortSignal(signal) {
+  activeAbortSignal = signal || null;
+  if (signal && !signal.aborted) {
+    signal.addEventListener('abort', killActiveProcesses, { once: true });
+  } else if (signal?.aborted) {
+    killActiveProcesses();
+  }
+}
+
 export function runProcess(command, args, options = {}) {
   const {
     collectStdout = true,
@@ -55,12 +91,15 @@ export function runProcess(command, args, options = {}) {
     timeoutMs = 0
   } = options;
 
+  if (isAborted()) return Promise.reject(abortError());
+
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
     });
+    activeChildren.add(child);
 
     const stdout = [];
     const stderr = [];
@@ -95,11 +134,17 @@ export function runProcess(command, args, options = {}) {
 
     child.on('error', (error) => {
       if (timer) clearTimeout(timer);
+      activeChildren.delete(child);
       reject(error);
     });
 
     child.on('close', (code) => {
       if (timer) clearTimeout(timer);
+      activeChildren.delete(child);
+      if (isAborted()) {
+        reject(abortError());
+        return;
+      }
       const stdoutBuffer = Buffer.concat(stdout);
       const stderrBuffer = Buffer.concat(stderr);
       const result = {
@@ -173,67 +218,65 @@ export async function checkTools({ ffmpegPath = resolveFfmpegPath(), ffprobePath
   return { ffmpegPath, ffprobePath, acceleration };
 }
 
-function normalizeEncoderList(text) {
-  return new Set(
-    String(text || '')
-      .split(/\r?\n/)
-      .map((line) => line.trim().split(/\s+/).at(-1))
-      .filter(Boolean)
-      .map((value) => value.toLowerCase())
-  );
-}
-
-function pickPreferredVideoEncoder(encoders) {
-  if (encoders.has('h264_nvenc')) {
-    return {
-      available: true,
-      encoder: 'h264_nvenc',
-      label: 'NVIDIA NVENC',
-      gpu: 'nvidia'
-    };
+// "ffmpeg -encoders" prints lines like " V....D h264_nvenc  NVIDIA NVENC H.264
+// encoder (codec h264)". The encoder name is the SECOND token; the last token
+// is "h264)", which is why GPU encoding silently never activated before.
+export function normalizeEncoderList(text) {
+  const names = new Set();
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    // Capability flags are a 6-character field such as "V....D" or "A....D".
+    const match = /^[VASvas.][F.][S.][X.][B.][D.]\s+(\S+)/.exec(line);
+    if (match) names.add(match[1].toLowerCase());
   }
-  if (encoders.has('h264_qsv')) {
-    return {
-      available: true,
-      encoder: 'h264_qsv',
-      label: 'Intel Quick Sync',
-      gpu: 'intel'
-    };
-  }
-  if (encoders.has('h264_amf')) {
-    return {
-      available: true,
-      encoder: 'h264_amf',
-      label: 'AMD AMF',
-      gpu: 'amd'
-    };
-  }
-  return {
-    available: false,
-    encoder: 'libx264',
-    label: 'CPU libx264',
-    gpu: 'cpu'
-  };
+  return names;
 }
 
 // Hardware support cannot change while the process is alive, so probe each
 // ffmpeg binary once and reuse the answer across health checks and jobs.
 const accelerationCache = new Map();
 
+const CPU_ENCODER = { available: false, encoder: 'libx264', label: 'CPU libx264', gpu: 'cpu' };
+const GPU_ENCODER_ORDER = [
+  { encoder: 'h264_nvenc', label: 'NVIDIA NVENC', gpu: 'nvidia' },
+  { encoder: 'h264_qsv', label: 'Intel Quick Sync', gpu: 'intel' },
+  { encoder: 'h264_amf', label: 'AMD AMF', gpu: 'amd' }
+];
+
+// The static ffmpeg build lists every GPU encoder on every machine, so being
+// listed proves nothing about the driver. A 0.3 s test encode does.
+async function encoderWorks(ffmpegPath, encoder) {
+  try {
+    await runProcess(ffmpegPath, [
+      '-hide_banner', '-v', 'error', '-nostdin',
+      '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30', '-t', '0.3',
+      '-c:v', encoder, '-pix_fmt', encoder === 'h264_qsv' ? 'nv12' : 'yuv420p',
+      '-f', 'null', '-'
+    ], { timeoutMs: 20_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function detectAcceleration(ffmpegPath) {
   if (accelerationCache.has(ffmpegPath)) return accelerationCache.get(ffmpegPath);
-  let result;
+  let result = CPU_ENCODER;
   try {
     const encodersResult = await runProcess(ffmpegPath, ['-hide_banner', '-encoders']);
     const encoders = normalizeEncoderList(encodersResult.stdoutText || encodersResult.stderrText);
-    result = pickPreferredVideoEncoder(encoders);
+    for (const candidate of GPU_ENCODER_ORDER) {
+      if (!encoders.has(candidate.encoder)) continue;
+      if (await encoderWorks(ffmpegPath, candidate.encoder)) {
+        result = { available: true, ...candidate };
+        break;
+      }
+    }
+    // Hardware decode is only worth it for 4K sources (measured: no gain at
+    // 1080p on this build); remember whether CUDA decoding is present at all.
+    result = { ...result, hwaccel: result.gpu === 'nvidia' ? 'cuda' : null };
   } catch {
-    result = {
-      available: false,
-      encoder: 'libx264',
-      label: 'CPU libx264',
-      gpu: 'cpu'
-    };
+    result = CPU_ENCODER;
   }
   accelerationCache.set(ffmpegPath, result);
   return result;

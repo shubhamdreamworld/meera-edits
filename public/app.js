@@ -1,0 +1,1029 @@
+// Meera Edits renderer. Five screens (Start, Brief, Working, Review, Done) over
+// one form; all mapping and wording logic lives in logic.js so it is testable.
+import {
+  GOALS, applyGoal, applyVariantPack, buildJobConfig,
+  overallPercent, friendlyStatus, etaText, screenForJob,
+  bucketFor, BUCKET_LABELS, outputsOf, primaryResult,
+  fileName, folderName, formatClock, formatPrecise, escapeHtml,
+  defaultOutputFor, suggestCaptionCopy
+} from './logic.js';
+
+const $ = (selector) => document.querySelector(selector);
+const $$ = (selector) => Array.from(document.querySelectorAll(selector));
+const desktop = window.desktopAPI || null;
+const form = $('#job-form');
+const main = $('#main');
+
+if (desktop) document.body.classList.add('desktop');
+
+// ── State ──────────────────────────────────────────────────────────────────
+const state = {
+  screen: 'start',
+  jobId: null,
+  pollTimer: null,
+  startedAt: 0,
+  stopRequested: false,
+  lastResult: null,
+  lastOutputs: [],
+  reviewSubmittedFor: null,
+  runConfig: null
+};
+
+// ── Transport (desktop bridge or the dev web server) ────────────────────────
+async function fetchJson(url, options) {
+  const response = await fetch(url, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+const api = {
+  health: () => (desktop ? desktop.health() : fetchJson('/api/health')),
+  startJob: (config) => (desktop ? desktop.startJob(config) : fetchJson('/api/jobs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(config) })),
+  getJob: (id) => (desktop ? desktop.getJob(id) : fetchJson(`/api/jobs/${id}`)),
+  cancelJob: (id) => (desktop ? desktop.cancelJob(id) : fetchJson(`/api/jobs/${id}/cancel`, { method: 'POST' })),
+  confirmTimeline: (id, timeline, renderData) => (desktop
+    ? desktop.timelineEditConfirm({ jobId: id, timeline })
+    : fetchJson(`/api/jobs/${id}/timeline`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(renderData) })),
+  skipTimeline: (id) => (desktop ? desktop.timelineEditCancel({ jobId: id }) : fetchJson(`/api/jobs/${id}/timeline/skip`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })),
+  updateTimeline: (id, timeline) => (desktop ? desktop.timelineEditUpdate({ jobId: id, timeline }) : Promise.resolve())
+};
+
+// ── Screens ────────────────────────────────────────────────────────────────
+const STEP_ORDER = ['start', 'brief', 'working', 'review', 'done'];
+function showScreen(name) {
+  state.screen = name;
+  main.dataset.screen = name;
+  const currentIndex = STEP_ORDER.indexOf(name === 'stopped' ? 'working' : name);
+  $$('.step').forEach((button) => {
+    const index = STEP_ORDER.indexOf(button.dataset.step);
+    button.classList.toggle('current', button.dataset.step === name);
+    button.classList.toggle('done', index < currentIndex);
+    // Start and Brief are always reachable; the job screens only while relevant.
+    const reachable = index <= 1 || (index === 2 && state.jobId && state.screen !== 'done') || (index === 3 && name === 'review') || (index === 4 && state.lastResult);
+    button.disabled = !reachable;
+  });
+  main.scrollTop = 0;
+}
+
+$$('.step').forEach((button) => button.addEventListener('click', () => {
+  if (button.disabled) return;
+  showScreen(button.dataset.step);
+}));
+document.addEventListener('click', (event) => {
+  const target = event.target.closest('[data-goto]');
+  if (!target) return;
+  event.preventDefault();
+  showScreen(target.dataset.goto);
+  if (target.dataset.goto === 'brief') updateContract();
+});
+
+// ── Form values ────────────────────────────────────────────────────────────
+function collectForm() {
+  const out = {};
+  for (const element of form.elements) {
+    if (!element.name) continue;
+    out[element.name] = element.type === 'checkbox' ? element.checked : element.value;
+  }
+  return out;
+}
+
+function applyForm(values) {
+  if (!values || typeof values !== 'object') return false;
+  let applied = false;
+  for (const element of form.elements) {
+    if (!element.name || !(element.name in values)) continue;
+    if (element.type === 'checkbox') element.checked = Boolean(values[element.name]);
+    else element.value = String(values[element.name] ?? '');
+    applied = true;
+  }
+  if (applied && typeof syncCaptionDetail === 'function') syncCaptionDetail();
+  return applied;
+}
+
+let persistTimer = null;
+async function loadSettings() {
+  try {
+    if (desktop?.getSettings) return (await desktop.getSettings()) || {};
+    const raw = localStorage.getItem('meera.settings');
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+async function saveSettings(patch) {
+  try {
+    if (desktop?.saveSettings) await desktop.saveSettings(patch);
+    else localStorage.setItem('meera.settings', JSON.stringify({ ...(await loadSettings()), ...patch }));
+  } catch {
+    // Remembering settings is a convenience, never a requirement.
+  }
+}
+function persistFormSoon() {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => saveSettings({ form: collectForm() }), 400);
+}
+
+// ── Brief: goal cards, hint, contract ──────────────────────────────────────
+function renderGoalCards() {
+  const current = $('#editGoal').value || 'highlights';
+  $('#goal-cards').innerHTML = Object.entries(GOALS).map(([key, goal]) => `
+    <button class="goal-card${key === current ? ' selected' : ''}" type="button" role="radio" aria-checked="${key === current}" data-goal="${key}">
+      <strong>${escapeHtml(goal.label)}</strong>
+      <span>${escapeHtml(goal.hint)}</span>
+    </button>`).join('');
+  $('#goal-hint').textContent = (GOALS[current] || GOALS.highlights).hint;
+  $$('#goal-cards .goal-card').forEach((card) => card.addEventListener('click', () => selectGoal(card.dataset.goal)));
+}
+
+function selectGoal(goal) {
+  applyForm(applyGoal(collectForm(), goal));
+  renderGoalCards();
+  updateContract();
+  persistFormSoon();
+}
+
+function updateContract() {
+  const values = collectForm();
+  const goal = GOALS[values.editGoal] || GOALS.highlights;
+  const length = values.targetLength === 'auto' ? 'auto length' : values.targetLength === 'full' ? 'full journey' : `about ${formatClock(Number(values.targetLength))} long`;
+  const outputs = Object.entries(applyVariantPack({}, values.outputPreset).variantYoutube !== undefined ? {
+    youtube: values.variantYoutube, shorts: values.variantShorts, square: values.variantSquare, teaser: values.variantTeaser, broll: values.variantBroll
+  } : {}).filter(([, on]) => on).length || 1;
+  const target = values.output ? fileName(values.output) : 'a file next to your footage';
+  const review = desktop && values.timelineEdit ? ', with a review before rendering' : '';
+  $('#contract').textContent = `${goal.label}, ${length}, ${outputs > 1 ? `${outputs} files` : 'one file'} saved as ${target}${review}.`;
+  $('#start-folder').textContent = values.input ? `Folder: ${values.input}` : '';
+  $('#start-continue').textContent = values.input ? `Continue with ${folderName(values.input)}` : 'Continue without a folder';
+}
+
+const CAPTION_LANGUAGE_NAMES = { en: 'English', hi: 'Hindi', mr: 'Marathi', gu: 'Gujarati', pa: 'Punjabi', bn: 'Bengali', ta: 'Tamil', te: 'Telugu', ur: 'Urdu', es: 'Spanish', fr: 'French', de: 'German', pt: 'Portuguese', ar: 'Arabic', zh: 'Chinese', ja: 'Japanese' };
+function captionLanguageName(code) {
+  return CAPTION_LANGUAGE_NAMES[code] || code;
+}
+// The language and translate options only matter once captions are on.
+function syncCaptionDetail() {
+  const detail = $('#captionsDetail');
+  if (detail) detail.hidden = !$('#captions')?.checked;
+}
+
+form.addEventListener('change', (event) => {
+  const name = event.target?.name;
+  if (name === 'captions' || name === 'outputPreset') syncCaptionDetail();
+  if (name === 'outputPreset') applyForm(applyVariantPack(collectForm(), event.target.value));
+  if (name === 'input') {
+    const output = $('#output');
+    if (!output.value) output.value = defaultOutputFor(event.target.value);
+  }
+  updateContract();
+  persistFormSoon();
+});
+
+// File pickers (desktop only).
+form.addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-picker]');
+  if (!button || !desktop) return;
+  const picker = button.dataset.picker;
+  if (picker === 'input') {
+    const folder = await desktop.chooseFolder();
+    if (folder) setFolder(folder);
+  } else if (picker === 'output') {
+    const output = await desktop.chooseOutput();
+    if (output) $('#output').value = output;
+  } else if (picker === 'music') {
+    const file = await desktop.chooseFile({ filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] }, { name: 'All files', extensions: ['*'] }] });
+    if (file) $('#music').value = file;
+  }
+  updateContract();
+  persistFormSoon();
+});
+
+function setFolder(folder) {
+  $('#input').value = folder;
+  const output = $('#output');
+  if (!output.value || fileName(output.value) === 'meera-edits.mp4') output.value = defaultOutputFor(folder);
+  updateContract();
+  persistFormSoon();
+  if (state.screen === 'start') showScreen('brief');
+}
+
+// ── Recents ────────────────────────────────────────────────────────────────
+function renderRecents(recents) {
+  const box = $('#recents');
+  const items = Array.isArray(recents) ? recents.slice(0, 5) : [];
+  if (!items.length) {
+    box.innerHTML = '<p class="muted">Your last videos will appear here.</p>';
+    return;
+  }
+  box.innerHTML = items.map((item, index) => {
+    const when = item.finishedAt ? new Date(item.finishedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '';
+    return `<div class="recent-item" data-recent="${index}" role="button" tabindex="0" title="Use this folder and output again">
+      <div style="min-width:0">
+        <div class="recent-name">${escapeHtml(folderName(item.input))}</div>
+        <div class="recent-sub">${escapeHtml(fileName(item.output))}${item.durationLabel ? ` · ${escapeHtml(item.durationLabel)}` : ''}${item.clips ? ` · ${item.clips} clips` : ''}</div>
+      </div>
+      <span class="recent-when">${escapeHtml(when)}</span>
+    </div>`;
+  }).join('');
+  box.querySelectorAll('[data-recent]').forEach((row) => {
+    const pick = () => {
+      const item = items[Number(row.dataset.recent)];
+      if (!item) return;
+      if (item.input) $('#input').value = item.input;
+      if (item.output) $('#output').value = item.output;
+      updateContract();
+      persistFormSoon();
+      showScreen('brief');
+    };
+    row.addEventListener('click', pick);
+    row.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pick(); } });
+  });
+}
+
+// ── Drag and drop anywhere ─────────────────────────────────────────────────
+const dropOverlay = $('#drop-overlay');
+const dropzone = $('#dropzone');
+let dragDepth = 0;
+const hasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes('Files');
+document.addEventListener('dragenter', (event) => {
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  dragDepth += 1;
+  dropOverlay.hidden = state.screen === 'start';
+  dropzone?.classList.add('active');
+});
+document.addEventListener('dragover', (event) => { if (hasFiles(event)) event.preventDefault(); });
+document.addEventListener('dragleave', (event) => {
+  if (!hasFiles(event)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) {
+    dropOverlay.hidden = true;
+    dropzone?.classList.remove('active');
+  }
+});
+document.addEventListener('drop', (event) => {
+  if (!event.dataTransfer?.files?.length) return;
+  event.preventDefault();
+  dragDepth = 0;
+  dropOverlay.hidden = true;
+  dropzone?.classList.remove('active');
+  const file = event.dataTransfer.files[0];
+  const entry = event.dataTransfer.items?.[0]?.webkitGetAsEntry?.();
+  const fullPath = desktop?.pathForFile ? desktop.pathForFile(file) : null;
+  if (!fullPath) {
+    $('#start-folder').textContent = 'Drag and drop needs the desktop app. Type the folder path on the next screen.';
+    return;
+  }
+  setFolder(entry?.isDirectory ? fullPath : fullPath.replace(/[\\/][^\\/]*$/, ''));
+});
+
+// ── Health ─────────────────────────────────────────────────────────────────
+async function checkHealth() {
+  const health = $('#health');
+  const set = (cls, text) => { health.classList.remove('ok', 'bad'); if (cls) health.classList.add(cls); health.querySelector('span:last-child').textContent = text; };
+  try {
+    const data = await api.health();
+    if (data.ok) set('ok', 'Ready');
+    else set('bad', 'Video engine missing');
+  } catch {
+    set('bad', 'Not connected');
+  }
+}
+
+// ── Start a job ────────────────────────────────────────────────────────────
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const values = collectForm();
+  if (!values.input) {
+    showScreen('brief');
+    $('#input').focus();
+    return;
+  }
+  if (!values.output) {
+    $('#output').value = defaultOutputFor(values.input);
+    values.output = $('#output').value;
+  }
+  const config = buildJobConfig(values, { desktop: Boolean(desktop) });
+  state.runConfig = config;
+  state.startedAt = Date.now();
+  state.stopRequested = false;
+  state.reviewSubmittedFor = null;
+  state.lastResult = null;
+  $('#logs').textContent = '';
+  $('#progress-list').innerHTML = '<div class="empty">Starting</div>';
+  $('#status-line').textContent = 'Starting';
+  $('#status-eta').textContent = 'estimating time';
+  $('#overall-fill').style.width = '1%';
+  $('#overall-percent').textContent = '0%';
+  $('#open-draft').hidden = true;
+  renderRunSummary(values);
+  showScreen('working');
+  try {
+    const job = await api.startJob(config);
+    state.jobId = job.id;
+    clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => pollJob(job.id), 500);
+    await pollJob(job.id);
+  } catch (error) {
+    showStopped('Could not start', error.message || 'The job could not be started.');
+  }
+});
+
+function renderRunSummary(values) {
+  const goal = GOALS[values.editGoal] || GOALS.highlights;
+  const rows = [
+    ['Video type', goal.label],
+    ['Length', values.targetLength === 'auto' ? 'Auto' : values.targetLength === 'full' ? 'Full journey' : formatClock(Number(values.targetLength))],
+    ['Folder', values.input],
+    ['Saves as', values.output],
+    ['Music', values.musicMode === 'off' ? 'None' : values.musicMode === 'full' ? 'Throughout' : 'Quiet parts only'],
+    ['Captions', values.captions ? (values.captionsTranslate ? 'English, translated from speech' : values.captionsLanguage && values.captionsLanguage !== 'auto' ? `When there is ${captionLanguageName(values.captionsLanguage)} speech` : 'When there is speech') : 'Off'],
+    ['Review first', desktop && values.timelineEdit ? 'Yes' : 'No']
+  ];
+  $('#run-summary').innerHTML = rows.map(([key, value]) => `<div class="kv"><span>${escapeHtml(key)}</span><strong>${escapeHtml(value)}</strong></div>`).join('');
+}
+
+$('#open-draft').addEventListener('click', () => {
+  const path = $('#open-draft').dataset.path;
+  if (desktop && path) desktop.openPath(path);
+});
+
+$('#stop').addEventListener('click', async () => {
+  if (!state.jobId) return;
+  state.stopRequested = true;
+  $('#stop').disabled = true;
+  $('#status-line').textContent = 'Stopping';
+  $('#status-eta').textContent = 'finishing the current step';
+  try {
+    await api.cancelJob(state.jobId);
+  } catch {
+    // The next poll reports the real state either way.
+  }
+});
+
+// ── Polling ────────────────────────────────────────────────────────────────
+function updateLogs(job) {
+  const entries = job.logs || [];
+  const text = entries.map((entry) => {
+    const line = String(entry.message || '');
+    if (/^\[\d{2}:\d{2}:\d{2}\]\s/.test(line)) return line;
+    const at = entry.at ? new Date(entry.at) : null;
+    const stamp = at ? `[${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}:${String(at.getSeconds()).padStart(2, '0')}] ` : '';
+    return `${stamp}${line}`;
+  }).join('\n');
+  const logs = $('#logs');
+  logs.textContent = text;
+  logs.scrollTop = logs.scrollHeight;
+  $('#logs-stopped').textContent = text;
+}
+
+function updateProgress(job) {
+  const items = job?.progress || [];
+  $('#progress-count').textContent = `${items.length} stage${items.length === 1 ? '' : 's'}`;
+  if (!items.length) {
+    $('#progress-list').innerHTML = '<div class="empty">Starting</div>';
+    return;
+  }
+  $('#progress-list').innerHTML = items.map((item) => {
+    const percent = Math.max(0, Math.min(100, Number(item.percent || 0)));
+    const status = item.status === 'done' ? 'done' : item.status === 'error' ? 'error' : 'running';
+    return `<div class="progress-row ${status}">
+      <div class="progress-name" title="${escapeHtml(item.label || '')}">${escapeHtml(item.label || 'Progress')}</div>
+      <div class="progress-track"><div class="progress-meter"><div class="progress-fill" style="width:${percent}%"></div></div><div class="progress-detail">${escapeHtml(item.detail || `${item.current || 0}/${item.total || 1}`)}</div></div>
+      <div class="progress-percent">${Math.round(percent)}%</div>
+    </div>`;
+  }).join('');
+  const overall = overallPercent(job);
+  $('#overall-fill').style.width = `${Math.max(1, overall * 100)}%`;
+  $('#overall-percent').textContent = `${Math.round(overall * 100)}%`;
+}
+
+async function pollJob(id) {
+  let job;
+  try {
+    job = await api.getJob(id);
+  } catch {
+    return;
+  }
+  if (!job || !job.status || id !== state.jobId) return;
+  updateLogs(job);
+  updateProgress(job);
+
+  const screen = screenForJob(job);
+  if (screen === 'review') {
+    if (state.reviewSubmittedFor !== id) {
+      if (Array.isArray(job.pendingTimeline)) te.show(job.pendingTimeline, id, job.pendingRejected || []);
+      else te.showLoading(id);
+      if (state.screen !== 'review') showScreen('review');
+    }
+    return;
+  }
+  if (screen === 'working') {
+    if (state.screen === 'review' && state.reviewSubmittedFor === id) showScreen('working');
+    $('#status-line').textContent = state.stopRequested ? 'Stopping' : friendlyStatus(job);
+    $('#status-eta').textContent = state.stopRequested ? 'finishing the current step' : etaText(job, { now: Date.now(), startedAt: state.startedAt });
+    const draftButton = $('#open-draft');
+    draftButton.hidden = !(desktop && job.draft);
+    draftButton.dataset.path = job.draft || '';
+    return;
+  }
+
+  clearInterval(state.pollTimer);
+  state.pollTimer = null;
+  $('#stop').disabled = false;
+  state.stopRequested = false;
+  te.hide();
+
+  if (screen === 'done') {
+    state.lastResult = job.result;
+    showDone(job.result);
+    refreshRecents();
+  } else if (job.status === 'cancelled') {
+    showStopped('Stopped', 'Finished clips are kept, so running again picks up where this left off.');
+  } else {
+    showStopped('Something went wrong', job.error || 'The job failed.');
+  }
+}
+
+function showStopped(title, message) {
+  $('#stopped-title').textContent = title;
+  $('#stopped-sub').textContent = message;
+  showScreen('stopped');
+}
+
+// ── Done ───────────────────────────────────────────────────────────────────
+function showDone(result) {
+  const outputs = outputsOf(result);
+  const primary = primaryResult(result);
+  state.lastOutputs = outputs;
+  $('#done-title').textContent = outputs.length ? 'Your video is ready' : 'Plan finished';
+  $('#done-sub').textContent = outputs.length
+    ? `${primary?.selected?.length || 0} clips · ${primary?.selectedDurationLabel || ''}${outputs.length > 1 ? ` · ${outputs.length} files` : ''} · ${outputs[0]}`
+    : 'Nothing was rendered because "Plan only" is on. Turn it off in Advanced settings to make the video.';
+  const canOpen = Boolean(desktop) && outputs.length > 0;
+  $('#open-video').hidden = !canOpen;
+  $('#show-folder').hidden = !canOpen;
+
+  const selected = primary?.selected || [];
+  $('#timeline-count').textContent = `${selected.length} clip${selected.length === 1 ? '' : 's'}`;
+  $('#timeline').innerHTML = selected.length
+    ? selected.map((segment, index) => `<tr>
+        <td>${index + 1}</td>
+        <td>${escapeHtml(segment.sourceName)}</td>
+        <td class="mono">${escapeHtml(segment.startLabel)}</td>
+        <td class="mono">${escapeHtml(segment.durationLabel)}</td>
+        <td>${escapeHtml((segment.reasons || []).slice(0, 3).join(', '))}</td>
+        <td class="score">${escapeHtml(BUCKET_LABELS[bucketFor(segment.score, segment.bucket)])}</td>
+      </tr>`).join('')
+    : '<tr><td class="empty" colspan="6">No clips.</td></tr>';
+
+  const copy = suggestCaptionCopy(result, { goal: state.runConfig?.ui?.editGoal || 'highlights' });
+  $('#copy-title').textContent = copy.title;
+  $('#copy-description').textContent = copy.description;
+  $('#copy-hashtags').textContent = copy.hashtags.join(' ');
+  $('#tags-badge').textContent = copy.tags.length ? copy.tags.join(' · ') : 'offline';
+  $('#learning-note').textContent = result?.learning?.count
+    ? `Learned from ${result.learning.count} of your choices. Fewer clips like the ones you dropped next time.`
+    : 'Review a few edits and Meera learns what you tend to keep.';
+  showScreen('done');
+}
+
+$('#open-video').addEventListener('click', () => { if (desktop && state.lastOutputs[0]) desktop.openPath(state.lastOutputs[0]); });
+$('#show-folder').addEventListener('click', () => { if (desktop && state.lastOutputs[0]) desktop.showInFolder(state.lastOutputs[0]); });
+$('#make-reel').addEventListener('click', () => {
+  selectGoal('reel');
+  form.requestSubmit();
+});
+document.addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-copy]');
+  if (!button) return;
+  const text = $(`#${button.dataset.copy}`)?.textContent || '';
+  try {
+    await navigator.clipboard.writeText(text);
+    const previous = button.textContent;
+    button.textContent = 'Copied';
+    setTimeout(() => { button.textContent = previous; }, 1200);
+  } catch {
+    // Clipboard may be unavailable in the web preview.
+  }
+});
+
+async function refreshRecents() {
+  const settings = await loadSettings();
+  renderRecents(settings.recents || []);
+}
+
+// ── Review editor ──────────────────────────────────────────────────────────
+const te = {
+  segments: [],
+  rejected: [],
+  skippedOpen: false,
+  focusIndex: 0,
+  thumbCache: new Map(),
+  editingIndex: -1,
+  activeJobId: null,
+  draft: null,
+  previewOffset: 0,
+  previewToken: 0,
+
+  show(segments, jobId, rejected = []) {
+    if (this.activeJobId === jobId && this.segments.length) return;
+    this.activeJobId = jobId;
+    this.rejected = Array.isArray(rejected) ? rejected.map((item) => ({ ...item })) : [];
+    this.skippedOpen = false;
+    this.focusIndex = 0;
+    this.segments = segments.map((segment, index) => ({
+      ...segment,
+      editIndex: Number.isFinite(Number(segment.editIndex)) ? Number(segment.editIndex) : index,
+      editStart: Number.isFinite(Number(segment.editStart)) ? Number(segment.editStart) : Number(segment.start || 0),
+      editDuration: Number.isFinite(Number(segment.editDuration)) ? Number(segment.editDuration) : Number(segment.duration || 0),
+      editRemoved: Boolean(segment.editRemoved)
+    }));
+    this.renderGrid();
+  },
+
+  showLoading(jobId) {
+    if (this.activeJobId === jobId && !this.segments.length) return;
+    this.activeJobId = jobId;
+    this.segments = [];
+    $('#te-review-summary').textContent = 'Preparing clips for review';
+    $('#te-clip-grid').innerHTML = Array.from({ length: 8 }, () => '<div class="te-skeleton"><div class="te-skeleton-top"></div><div class="te-skeleton-line"></div><div class="te-skeleton-line short"></div></div>').join('');
+    $('#timeline-edit-continue').disabled = true;
+  },
+
+  hide() {
+    this.closeTrim();
+    this.activeJobId = null;
+  },
+
+  renderGrid() {
+    const grid = $('#te-clip-grid');
+    const active = this.segments.filter((segment) => !segment.editRemoved);
+    const totalDuration = active.reduce((sum, segment) => sum + segment.editDuration, 0);
+    $('#te-review-summary').innerHTML = `${active.length} clip${active.length === 1 ? '' : 's'} &middot; ${formatClock(totalDuration)}`;
+    $('#timeline-edit-continue').disabled = active.length === 0;
+    if (!this.segments.length) {
+      grid.innerHTML = '<div class="te-empty">No clips were available for review. Skip review to render the automatic cut, or lower the quality bar in Advanced settings.</div>';
+      return;
+    }
+    grid.innerHTML = this.segments.map((segment, index) => {
+      const removed = segment.editRemoved;
+      const bucket = bucketFor(segment.score, segment.bucket);
+      const bucketLabel = BUCKET_LABELS[bucket];
+      const chips = (Array.isArray(segment.reasons) ? segment.reasons : []).slice(0, 3).map((reason) => `<span class="chip-reason">${escapeHtml(reason)}</span>`).join('');
+      const flags = [
+        segment.isHook ? '<span class="chip-flag">Opening hook</span>' : '',
+        segment.isCloser ? '<span class="chip-flag">Closer</span>' : '',
+        segment.isRecap ? '<span class="chip-flag">Recap</span>' : '',
+        segment.restored ? '<span class="chip-flag">Added back</span>' : '',
+        segment.musicNeeded ? '<span class="chip-flag">Music</span>' : ''
+      ].join('');
+      const stateText = removed ? 'Dropped &middot; click to restore' : `${formatClock(segment.editDuration)} &middot; ${bucketLabel}`;
+      return `<button class="clip-card bucket-${bucket}${removed ? ' removed' : ''}${segment.musicNeeded ? ' music' : ''}${index === this.focusIndex ? ' focused' : ''}" data-index="${index}" type="button">
+        <div class="clip-card-top"><img alt="" data-thumb="${index}"><span class="clip-order">${index + 1}</span><span class="clip-play">${removed ? '&#10005;' : '&#9654;'}</span></div>
+        <div class="clip-card-body">
+          <div class="clip-card-title" title="${escapeHtml(segment.sourceName || 'clip')}">${escapeHtml(segment.sourceName || 'clip')}</div>
+          <div class="clip-card-meta"><span>${formatClock(segment.editStart)}&ndash;${formatClock(segment.editStart + segment.editDuration)}</span><span class="clip-bucket">${bucketLabel}</span></div>
+          <div class="clip-chips">${chips}${flags}</div>
+          <div class="clip-card-state">${stateText}</div>
+        </div>
+      </button>`;
+    }).join('') + this.renderSkipped();
+
+    grid.querySelectorAll('.clip-card').forEach((card) => {
+      card.addEventListener('click', () => this.openTrim(Number(card.dataset.index)));
+      card.addEventListener('focus', () => { this.focusIndex = Number(card.dataset.index); });
+    });
+    grid.querySelector('[data-skipped-toggle]')?.addEventListener('click', () => {
+      this.skippedOpen = !this.skippedOpen;
+      this.renderGrid();
+    });
+    grid.querySelectorAll('[data-restore]').forEach((row) => {
+      const restore = (event) => { event.preventDefault(); event.stopPropagation(); this.restore(row.dataset.restore); };
+      row.addEventListener('click', restore);
+      row.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') restore(event); });
+    });
+    this.loadThumbs();
+  },
+
+  renderSkipped() {
+    const rejected = Array.isArray(this.rejected) ? this.rejected : [];
+    if (!rejected.length) return '';
+    const items = rejected.slice(0, 40).map((item) => `<div class="skipped-item" data-restore="${escapeHtml(item.id)}" role="button" tabindex="0" title="Add this clip back into the video">
+      <div class="skipped-thumb"><img alt="" data-thumb-rejected="${escapeHtml(item.id)}"></div>
+      <div class="skipped-body">
+        <div class="skipped-title">${escapeHtml(item.sourceName || 'clip')} <span class="mono">${formatClock(item.start)}</span></div>
+        <div class="skipped-reason">Skipped: ${escapeHtml(item.skipReason || 'not chosen')}${Array.isArray(item.reasons) && item.reasons.length ? ` &middot; ${escapeHtml(item.reasons.slice(0, 2).join(', '))}` : ''}</div>
+      </div>
+      <span class="skipped-add">+ Add back</span>
+    </div>`).join('');
+    return `<section class="skipped" aria-label="Skipped clips">
+      <button type="button" class="btn skipped-toggle" data-skipped-toggle>${this.skippedOpen ? '&#9662;' : '&#9656;'} Skipped clips (${rejected.length}) &middot; why each was left out</button>
+      ${this.skippedOpen ? `<div class="skipped-list">${items}</div>` : ''}
+    </section>`;
+  },
+
+  restore(id) {
+    const index = this.rejected.findIndex((item) => item.id === id);
+    if (index < 0) return;
+    const [item] = this.rejected.splice(index, 1);
+    this.segments.push({
+      ...item,
+      restoredId: item.id,
+      editIndex: this.segments.length,
+      editStart: Number(item.start || 0),
+      editDuration: Number(item.duration || 0),
+      editRemoved: false,
+      restored: true
+    });
+    this.focusIndex = this.segments.length - 1;
+    this.renderGrid();
+    this.sync();
+  },
+
+  toggleRemoved(index) {
+    const segment = this.segments[index];
+    if (!segment) return;
+    segment.editRemoved = !segment.editRemoved;
+    this.renderGrid();
+    this.sync();
+  },
+
+  setFocus(index) {
+    if (!this.segments.length) return;
+    this.focusIndex = Math.max(0, Math.min(this.segments.length - 1, index));
+    $$('#te-clip-grid .clip-card').forEach((card) => {
+      const focused = Number(card.dataset.index) === this.focusIndex;
+      card.classList.toggle('focused', focused);
+      if (focused) card.scrollIntoView({ block: 'nearest' });
+    });
+  },
+
+  async loadThumbs() {
+    if (!desktop?.timelineThumbnail) return;
+    const queue = [];
+    $$('#te-clip-grid img[data-thumb]').forEach((img) => {
+      const segment = this.segments[Number(img.dataset.thumb)];
+      if (segment?.filePath) queue.push([img, segment.filePath, Number(segment.start || 0), Number(segment.duration || 0)]);
+    });
+    $$('#te-clip-grid img[data-thumb-rejected]').forEach((img) => {
+      const item = this.rejected.find((entry) => entry.id === img.dataset.thumbRejected);
+      if (item?.filePath) queue.push([img, item.filePath, Number(item.start || 0), Number(item.duration || 0)]);
+    });
+    const worker = async () => {
+      const next = queue.shift();
+      if (!next) return;
+      const [img, filePath, start, duration] = next;
+      const key = `${filePath}|${start.toFixed(2)}`;
+      try {
+        let mediaPath = this.thumbCache.get(key);
+        if (!mediaPath) {
+          const response = await desktop.timelineThumbnail({ filePath, start, duration });
+          if (response?.path) {
+            mediaPath = response.path;
+            this.thumbCache.set(key, mediaPath);
+          }
+        }
+        if (mediaPath && img.isConnected) {
+          img.src = `local-media://media?path=${encodeURIComponent(mediaPath)}`;
+          img.classList.add('ready');
+        }
+      } catch {
+        // A missing picture is fine; the card still works.
+      }
+      await worker();
+    };
+    await Promise.all(Array.from({ length: 3 }, () => worker()));
+  },
+
+  // ── Trim dialog. Preview time 0 corresponds to the clip's source start
+  // when a proxy is used, so every source-time interaction maps through
+  // previewOffset.
+  toMediaTime(sourceTime) { return Math.max(0, Number(sourceTime || 0) - this.previewOffset); },
+  currentSourceTime() {
+    const video = $('#trim-video');
+    if (!video || !Number.isFinite(video.currentTime)) return this.draft ? this.draft.editStart : 0;
+    return video.currentTime + this.previewOffset;
+  },
+  setPreviewState(stateName, message) {
+    const overlay = $('#trim-loading');
+    const text = $('#trim-loading-text');
+    if (stateName === 'ready') { overlay.hidden = true; return; }
+    overlay.hidden = false;
+    overlay.classList.toggle('error', stateName === 'error');
+    text.textContent = stateName === 'error' ? (message || 'Preview unavailable for this clip.') : 'Preparing preview';
+  },
+
+  async openTrim(index) {
+    const segment = this.segments[index];
+    if (!segment) return;
+    this.editingIndex = index;
+    this.draft = {
+      editStart: Number(segment.editStart || segment.start || 0),
+      editDuration: Number(segment.editDuration || segment.duration || 0),
+      editRemoved: Boolean(segment.editRemoved)
+    };
+    const modal = $('#trim-modal');
+    const video = $('#trim-video');
+    $('#trim-title').textContent = segment.sourceName || 'Clip';
+    $('#trim-source-field').textContent = segment.sourceName || 'Clip';
+    $('#trim-reasons-field').textContent = (segment.reasons || []).join(', ') || BUCKET_LABELS[bucketFor(segment.score, segment.bucket)];
+    this.configureRanges();
+    this.updateModalFields();
+    modal.hidden = false;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    this.updatePlayButton(false);
+    this.setPreviewState('loading');
+    this.previewOffset = Number(segment.start || 0);
+
+    const token = ++this.previewToken;
+    try {
+      let mediaPath = segment.filePath;
+      if (desktop?.timelinePreview) {
+        const proxy = await desktop.timelinePreview({ filePath: segment.filePath, start: Number(segment.start || 0), duration: Number(segment.duration || 0) });
+        if (token !== this.previewToken) return;
+        if (!proxy || proxy.error) throw new Error(proxy?.error || 'Preview unavailable.');
+        mediaPath = proxy.path;
+        this.previewOffset = Number(proxy.offset || 0);
+      } else {
+        this.previewOffset = 0;
+      }
+      if (token !== this.previewToken) return;
+      video.src = `local-media://media?path=${encodeURIComponent(mediaPath)}`;
+      video.load();
+    } catch (error) {
+      if (token === this.previewToken) this.setPreviewState('error', error.message);
+    }
+  },
+
+  closeTrim() {
+    this.previewToken += 1;
+    const modal = $('#trim-modal');
+    const video = $('#trim-video');
+    if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
+    if (modal) modal.hidden = true;
+    this.editingIndex = -1;
+    this.draft = null;
+    this.previewOffset = 0;
+    this.updatePlayButton(false);
+  },
+
+  configureRanges() {
+    const segment = this.segments[this.editingIndex];
+    if (!segment || !this.draft) return;
+    const sourceStart = Number(segment.start || 0);
+    const sourceDuration = Math.max(0.05, Number(segment.duration || 0));
+    const sourceEnd = sourceStart + sourceDuration;
+    const minDuration = this.minClipDuration(segment);
+    this.draft.editStart = this.clamp(this.draft.editStart, sourceStart, sourceEnd - minDuration);
+    this.draft.editDuration = this.clamp(this.draft.editDuration, minDuration, sourceEnd - this.draft.editStart);
+    const inRange = $('#trim-in-range');
+    const outRange = $('#trim-out-range');
+    for (const input of [inRange, outRange]) {
+      input.min = sourceStart.toFixed(3);
+      input.max = sourceEnd.toFixed(3);
+      input.step = '0.05';
+    }
+    inRange.value = this.draft.editStart.toFixed(3);
+    outRange.value = (this.draft.editStart + this.draft.editDuration).toFixed(3);
+  },
+
+  onVideoReady() {
+    if (!this.draft) return;
+    const video = $('#trim-video');
+    if (video) video.pause();
+    this.setPreviewState('ready');
+    this.seekTo(this.draft.editStart);
+    this.updateModalFields();
+    this.updatePlayButton(false);
+  },
+
+  togglePlay() {
+    const video = $('#trim-video');
+    if (!video || !this.draft) return;
+    const out = this.draft.editStart + this.draft.editDuration;
+    if (video.paused) {
+      const current = this.currentSourceTime();
+      if (!Number.isFinite(current) || current < this.draft.editStart || current >= out - 0.03) {
+        video.currentTime = this.toMediaTime(this.draft.editStart);
+      }
+      video.play().catch(() => {});
+    } else {
+      video.pause();
+    }
+    this.updatePlayButton(!video.paused);
+  },
+
+  onVideoTime() {
+    if (!this.draft) return;
+    const video = $('#trim-video');
+    if (!video) return;
+    const out = this.draft.editStart + this.draft.editDuration;
+    if (this.currentSourceTime() >= out) {
+      video.pause();
+      video.currentTime = this.toMediaTime(out);
+    }
+    this.updateModalFields();
+    this.updatePlayButton(!video.paused);
+  },
+
+  updateDraftFromRanges(changed) {
+    const segment = this.segments[this.editingIndex];
+    if (!segment || !this.draft) return;
+    const sourceStart = Number(segment.start || 0);
+    const sourceDuration = Math.max(0.05, Number(segment.duration || 0));
+    const sourceEnd = sourceStart + sourceDuration;
+    const minDuration = this.minClipDuration(segment);
+    const inRange = $('#trim-in-range');
+    const outRange = $('#trim-out-range');
+    let inTime = this.clamp(Number(inRange.value), sourceStart, sourceEnd - minDuration);
+    let outTime = this.clamp(Number(outRange.value), sourceStart + minDuration, sourceEnd);
+    if (outTime - inTime < minDuration) {
+      if (changed === 'in') outTime = this.clamp(inTime + minDuration, sourceStart + minDuration, sourceEnd);
+      else inTime = this.clamp(outTime - minDuration, sourceStart, sourceEnd - minDuration);
+    }
+    this.draft.editStart = Number(inTime.toFixed(3));
+    this.draft.editDuration = Number((outTime - inTime).toFixed(3));
+    inRange.value = this.draft.editStart.toFixed(3);
+    outRange.value = (this.draft.editStart + this.draft.editDuration).toFixed(3);
+    this.seekTo(changed === 'out' ? outTime : inTime);
+    this.updateModalFields();
+  },
+
+  setInAtPlayhead() {
+    if (!this.draft) return;
+    $('#trim-in-range').value = this.currentSourceTime().toFixed(3);
+    this.updateDraftFromRanges('in');
+  },
+  setOutAtPlayhead() {
+    if (!this.draft) return;
+    $('#trim-out-range').value = this.currentSourceTime().toFixed(3);
+    this.updateDraftFromRanges('out');
+  },
+  toggleRemoveDraft() {
+    if (!this.draft) return;
+    this.draft.editRemoved = !this.draft.editRemoved;
+    this.updateModalFields();
+  },
+
+  updateModalFields() {
+    const segment = this.segments[this.editingIndex];
+    if (!segment || !this.draft) return;
+    const sourceStart = Number(segment.start || 0);
+    const sourceDuration = Math.max(0.05, Number(segment.duration || 0));
+    const sourceEnd = sourceStart + sourceDuration;
+    const inTime = this.draft.editStart;
+    const outTime = inTime + this.draft.editDuration;
+    const video = $('#trim-video');
+    const current = video && Number.isFinite(video.currentTime) && video.readyState > 0 ? this.currentSourceTime() : inTime;
+    const span = Math.max(0.05, sourceEnd - sourceStart);
+    const leftPct = this.clamp(((inTime - sourceStart) / span) * 100, 0, 100);
+    const widthPct = this.clamp(((outTime - inTime) / span) * 100, 0, 100);
+    const playPct = this.clamp(((current - sourceStart) / span) * 100, 0, 100);
+    $('#trim-range-fill').style.left = `${leftPct}%`;
+    $('#trim-range-fill').style.width = `${widthPct}%`;
+    $('#trim-playhead').style.left = `${playPct}%`;
+    $('#trim-time').textContent = `${formatPrecise(current)} / ${formatPrecise(sourceEnd)}`;
+    $('#trim-in-field').textContent = formatPrecise(inTime);
+    $('#trim-out-field').textContent = formatPrecise(outTime);
+    $('#trim-duration-field').textContent = formatPrecise(this.draft.editDuration);
+    $('#trim-state-field').textContent = this.draft.editRemoved ? 'Dropped from the video' : 'In the video';
+    const removeButton = $('#trim-remove-btn');
+    removeButton.textContent = this.draft.editRemoved ? 'Restore clip' : 'Drop clip';
+    removeButton.style.color = this.draft.editRemoved ? 'var(--good)' : 'var(--bad)';
+  },
+
+  saveTrim() {
+    const segment = this.segments[this.editingIndex];
+    if (!segment) return this.closeTrim();
+    this.configureRanges();
+    segment.editStart = this.draft.editStart;
+    segment.editDuration = this.draft.editDuration;
+    segment.editRemoved = this.draft.editRemoved;
+    this.closeTrim();
+    this.renderGrid();
+    this.sync();
+  },
+
+  seekTo(value) {
+    const video = $('#trim-video');
+    const time = Number(value);
+    if (video && Number.isFinite(time)) video.currentTime = this.toMediaTime(time);
+  },
+  updatePlayButton(isPlaying) {
+    const button = $('#trim-play');
+    if (button) button.innerHTML = isPlaying ? '&#10074;&#10074;' : '&#9654;';
+  },
+  sync() {
+    if (!state.jobId) return;
+    api.updateTimeline(state.jobId, this.data()).catch(() => {});
+  },
+  data() {
+    return this.segments.map((segment, index) => ({
+      editIndex: Number.isFinite(Number(segment.editIndex)) ? Number(segment.editIndex) : index,
+      id: segment.id,
+      restoredId: segment.restoredId || undefined,
+      editStart: segment.editStart,
+      editDuration: segment.editDuration,
+      editRemoved: segment.editRemoved
+    }));
+  },
+  renderData() {
+    return this.segments.filter((segment) => !segment.editRemoved).map((segment) => ({ ...segment, start: segment.editStart, duration: segment.editDuration }));
+  },
+  minClipDuration(segment) { return Math.min(0.3, Math.max(0.05, Number(segment?.duration || 0.3))); },
+  clamp(value, min, max) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return min;
+    return Math.max(min, Math.min(max, number));
+  }
+};
+
+$('#trim-close').addEventListener('click', () => te.closeTrim());
+$('#trim-cancel').addEventListener('click', () => te.closeTrim());
+$('#trim-save').addEventListener('click', () => te.saveTrim());
+$('#trim-remove-btn').addEventListener('click', () => te.toggleRemoveDraft());
+$('#trim-play').addEventListener('click', () => te.togglePlay());
+$('#trim-set-in').addEventListener('click', () => te.setInAtPlayhead());
+$('#trim-set-out').addEventListener('click', () => te.setOutAtPlayhead());
+$('#trim-in-range').addEventListener('input', () => te.updateDraftFromRanges('in'));
+$('#trim-out-range').addEventListener('input', () => te.updateDraftFromRanges('out'));
+$('#trim-video').addEventListener('loadedmetadata', () => te.onVideoReady());
+$('#trim-video').addEventListener('error', () => {
+  if ($('#trim-video')?.getAttribute('src')) te.setPreviewState('error', 'This clip could not be previewed. Trim values can still be edited with the sliders.');
+});
+$('#trim-video').addEventListener('timeupdate', () => te.onVideoTime());
+$('#trim-video').addEventListener('play', () => te.updatePlayButton(true));
+$('#trim-video').addEventListener('pause', () => te.updatePlayButton(false));
+$('#trim-modal').addEventListener('click', (event) => { if (event.target === event.currentTarget) te.closeTrim(); });
+
+$('#timeline-edit-continue').addEventListener('click', async () => {
+  if (!state.jobId) return;
+  state.reviewSubmittedFor = state.jobId;
+  try {
+    await api.confirmTimeline(state.jobId, te.data(), te.renderData());
+  } catch {
+    // The poll reports the real state.
+  }
+  te.hide();
+  showScreen('working');
+  $('#status-line').textContent = 'Rendering your cut';
+});
+$('#timeline-edit-skip').addEventListener('click', async () => {
+  if (!state.jobId) return;
+  state.reviewSubmittedFor = state.jobId;
+  try {
+    await api.skipTimeline(state.jobId);
+  } catch {
+    // The poll reports the real state.
+  }
+  te.hide();
+  showScreen('working');
+  $('#status-line').textContent = 'Rendering the automatic cut';
+});
+
+// Keyboard: grid triage when no dialog is open; editor commands when it is.
+document.addEventListener('keydown', (event) => {
+  const modal = $('#trim-modal');
+  const activeTag = document.activeElement?.tagName || '';
+  if ((!modal || modal.hidden) && state.screen === 'review' && te.segments.length && !['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) {
+    switch (event.key) {
+      case 'ArrowRight': event.preventDefault(); te.setFocus(te.focusIndex + 1); return;
+      case 'ArrowLeft': event.preventDefault(); te.setFocus(te.focusIndex - 1); return;
+      case 'Delete': case 'Backspace': event.preventDefault(); te.toggleRemoved(te.focusIndex); return;
+      case 'Enter': event.preventDefault(); te.openTrim(te.focusIndex); return;
+      default: break;
+    }
+  }
+  if (!modal || modal.hidden || !te.draft) return;
+  const inRangeInput = document.activeElement?.classList?.contains('trim-range');
+  if (event.key === 'Escape') { event.preventDefault(); te.closeTrim(); return; }
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) && !inRangeInput) return;
+  const step = event.shiftKey ? 0.05 : 0.5;
+  switch (event.key) {
+    case ' ': event.preventDefault(); te.togglePlay(); break;
+    case 'i': case 'I': event.preventDefault(); te.setInAtPlayhead(); break;
+    case 'o': case 'O': event.preventDefault(); te.setOutAtPlayhead(); break;
+    case 'ArrowLeft': if (inRangeInput) return; event.preventDefault(); te.seekTo(te.currentSourceTime() - step); te.updateModalFields(); break;
+    case 'ArrowRight': if (inRangeInput) return; event.preventDefault(); te.seekTo(te.currentSourceTime() + step); te.updateModalFields(); break;
+    case 'Delete': case 'Backspace': event.preventDefault(); te.toggleRemoveDraft(); break;
+    case 'Enter': event.preventDefault(); te.saveTrim(); break;
+    default: break;
+  }
+});
+
+// The main process nudges the page when the review timeline is ready.
+window.__meera = { poll: (id) => { if (id === state.jobId) pollJob(id); } };
+
+// ── Boot ───────────────────────────────────────────────────────────────────
+(async () => {
+  const settings = await loadSettings();
+  const restored = applyForm(settings.form);
+  if (!restored) applyForm(applyGoal(collectForm(), 'highlights'));
+  renderGoalCards();
+  renderRecents(settings.recents || []);
+  updateContract();
+  showScreen('start');
+  checkHealth();
+})();

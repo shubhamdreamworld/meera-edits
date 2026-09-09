@@ -1,0 +1,8 @@
+speech.wav
+  Six seconds (offset 3 s to 9 s) of tests/data/test.wav from the Silero VAD
+  repository, re-encoded unchanged as 16 kHz mono PCM s16le. English speech
+  followed by about two seconds of silence, used by test/unit/vad.test.js.
+
+  Source:  https://github.com/snakers4/silero-vad/blob/master/tests/data/test.wav
+  License: MIT, Copyright (c) 2020-present Silero Team
+           https://github.com/snakers4/silero-vad/blob/master/LICENSE

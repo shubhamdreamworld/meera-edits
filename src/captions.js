@@ -17,7 +17,15 @@ import { ensureNumber } from './utils.js';
 // model fetching is hard-disabled below so a run can never silently phone home.
 
 const SAMPLE_RATE = 16_000;
-let pipelinePromise = null;
+// Two Whisper models can be bundled. The English-only "tiny" is fast and
+// accurate for English. Everything else needs the multilingual "base" model
+// (optional download, npm run fetch:whisper-multilingual): without it, Whisper
+// tiny.en confidently invents English sentences over Hindi, Marathi, Spanish...
+// which the hallucination filter then has to throw away.
+const ENGLISH_MODEL_ID = 'onnx-community/whisper-tiny.en';
+const MULTILINGUAL_MODEL_ID = 'Xenova/whisper-base';
+
+const pipelines = new Map();
 
 function modelRoot() {
   const sourceDir = path.dirname(fileURLToPath(import.meta.url));
@@ -26,29 +34,94 @@ function modelRoot() {
   return existsSync(unpacked) ? unpacked : regular;
 }
 
-const MODEL_ID = 'onnx-community/whisper-tiny.en';
-
-export function areCaptionsAvailable() {
-  const base = path.join(modelRoot(), ...MODEL_ID.split('/'));
+function modelBundled(modelId) {
+  const base = path.join(modelRoot(), ...modelId.split('/'));
   return existsSync(path.join(base, 'onnx', 'encoder_model_quantized.onnx'))
     && existsSync(path.join(base, 'tokenizer.json'));
 }
 
-async function loadPipeline() {
-  if (!pipelinePromise) {
-    pipelinePromise = (async () => {
+export function areCaptionsAvailable() {
+  return modelBundled(ENGLISH_MODEL_ID) || modelBundled(MULTILINGUAL_MODEL_ID);
+}
+
+export function isMultilingualCaptionModelAvailable() {
+  return modelBundled(MULTILINGUAL_MODEL_ID);
+}
+
+// Languages offered in the UI. Whisper base handles many more; these are the
+// ones worth listing for this app's users (code -> display name).
+export const CAPTION_LANGUAGES = [
+  ['auto', 'Detect automatically'],
+  ['en', 'English'],
+  ['hi', 'Hindi'],
+  ['mr', 'Marathi'],
+  ['gu', 'Gujarati'],
+  ['pa', 'Punjabi'],
+  ['bn', 'Bengali'],
+  ['ta', 'Tamil'],
+  ['te', 'Telugu'],
+  ['ur', 'Urdu'],
+  ['es', 'Spanish'],
+  ['fr', 'French'],
+  ['de', 'German'],
+  ['pt', 'Portuguese'],
+  ['ar', 'Arabic'],
+  ['zh', 'Chinese'],
+  ['ja', 'Japanese']
+];
+
+export function normalizeCaptionLanguage(value) {
+  const code = String(value || 'auto').trim().toLowerCase();
+  return CAPTION_LANGUAGES.some(([known]) => known === code) ? code : 'auto';
+}
+
+// Which model and decoding options a caption request needs. English speech
+// without translation uses the small English model; anything else uses the
+// multilingual model when it is bundled, and otherwise falls back to English
+// with an explanatory log line (better than silently producing nonsense).
+export function chooseCaptionModel(config = {}, bundled = modelBundled) {
+  const language = normalizeCaptionLanguage(config.captionsLanguage);
+  const translate = config.captionsTranslate === true;
+  const needsMultilingual = language !== 'en' || translate;
+  if (needsMultilingual && bundled(MULTILINGUAL_MODEL_ID)) {
+    return {
+      modelId: MULTILINGUAL_MODEL_ID,
+      language: language === 'auto' ? null : language,
+      task: translate ? 'translate' : 'transcribe',
+      multilingual: true,
+      note: null
+    };
+  }
+  if (!bundled(ENGLISH_MODEL_ID) && bundled(MULTILINGUAL_MODEL_ID)) {
+    return { modelId: MULTILINGUAL_MODEL_ID, language: 'en', task: 'transcribe', multilingual: true, note: null };
+  }
+  return {
+    modelId: ENGLISH_MODEL_ID,
+    language: 'en',
+    task: 'transcribe',
+    multilingual: false,
+    note: needsMultilingual
+      ? 'Captions: the multilingual speech model is not installed, so only English speech will be recognised.'
+      : null
+  };
+}
+
+async function loadPipeline(modelId = ENGLISH_MODEL_ID) {
+  if (!pipelines.has(modelId)) {
+    const promise = (async () => {
       const { pipeline, env } = await import('@huggingface/transformers');
       // Offline hard lock: only ever read the bundled model directory.
       env.allowRemoteModels = false;
       env.allowLocalModels = true;
       env.localModelPath = modelRoot();
-      return pipeline('automatic-speech-recognition', MODEL_ID, { dtype: 'q8' });
+      return pipeline('automatic-speech-recognition', modelId, { dtype: 'q8' });
     })().catch((error) => {
-      pipelinePromise = null;
+      pipelines.delete(modelId);
       throw error;
     });
+    pipelines.set(modelId, promise);
   }
-  return pipelinePromise;
+  return pipelines.get(modelId);
 }
 
 // Decode any container/codec to the mono 16 kHz float samples Whisper expects,
@@ -116,6 +189,86 @@ export function buildSrt(segments, config = {}) {
   return blocks.join('\n');
 }
 
+// Whisper can tell which language is spoken from a single decoder step: after
+// <|startoftranscript|> the next-token logits over the language tokens are a
+// distribution over languages. Transformers.js does not do this itself (it
+// silently defaults to English), so it is done here on the loudest 30 s of the
+// cut. Costs well under a second.
+export function loudestWindow(audio, sampleRate = SAMPLE_RATE, seconds = 30) {
+  const windowSamples = Math.floor(seconds * sampleRate);
+  if (!audio || audio.length <= windowSamples) return audio;
+  const hop = Math.floor(sampleRate * 2);
+  let best = 0;
+  let bestEnergy = -1;
+  for (let start = 0; start + windowSamples <= audio.length; start += hop) {
+    let energy = 0;
+    for (let index = start; index < start + windowSamples; index += 8) energy += audio[index] * audio[index];
+    if (energy > bestEnergy) {
+      bestEnergy = energy;
+      best = start;
+    }
+  }
+  return audio.subarray(best, best + windowSamples);
+}
+
+export function languageFromLogits(logits, langToId) {
+  const entries = Object.entries(langToId || {});
+  if (!entries.length) return null;
+  let max = -Infinity;
+  const scored = entries.map(([token, id]) => {
+    const value = Number(logits[id]);
+    if (value > max) max = value;
+    return [token.replace(/^<\||\|>$/g, ''), value];
+  });
+  let sum = 0;
+  const probabilities = scored.map(([code, value]) => {
+    const weight = Math.exp(value - max);
+    sum += weight;
+    return [code, weight];
+  });
+  probabilities.sort((a, b) => b[1] - a[1]);
+  const [code, weight] = probabilities[0];
+  const runnerUp = probabilities[1] ? { code: probabilities[1][0], probability: sum > 0 ? probabilities[1][1] / sum : 0 } : null;
+  return { code, probability: sum > 0 ? weight / sum : 0, runnerUp };
+}
+
+// Hindi and Urdu are one spoken language (Hindustani) written in two scripts,
+// and Whisper flips between them on every clip. When both are in the running,
+// pick the script the user's region reads: Devanagari everywhere except a
+// Pakistani locale. Choosing the language explicitly in settings overrides
+// this, as it overrides detection altogether.
+export function resolveHindustani(detected, region = systemRegion()) {
+  if (!detected) return detected;
+  const pair = new Set(['hi', 'ur']);
+  if (!pair.has(detected.code) || !detected.runnerUp || !pair.has(detected.runnerUp.code)) return detected;
+  if (detected.runnerUp.probability < 0.05) return detected;
+  const preferred = String(region || '').toUpperCase() === 'PK' ? 'ur' : 'hi';
+  if (detected.code === preferred) return detected;
+  return { ...detected, code: preferred, probability: detected.probability + detected.runnerUp.probability, hindustani: true };
+}
+
+function systemRegion() {
+  try {
+    const locale = new Intl.Locale(Intl.DateTimeFormat().resolvedOptions().locale);
+    return locale.region || '';
+  } catch {
+    return '';
+  }
+}
+
+async function detectSpokenLanguage(transcriber, audio) {
+  const { Tensor } = await import('@huggingface/transformers');
+  const generationConfig = transcriber.model?.generation_config;
+  if (!generationConfig?.lang_to_id) return null;
+  const features = await transcriber.processor(loudestWindow(audio));
+  const start = BigInt(generationConfig.decoder_start_token_id);
+  const output = await transcriber.model({
+    input_features: features.input_features,
+    decoder_input_ids: new Tensor('int64', BigInt64Array.from([start]), [1, 1])
+  });
+  return languageFromLogits(output.logits.data, generationConfig.lang_to_id);
+}
+
 // Transcribe a rendered video into timestamped caption segments.
 export async function transcribeVideo(filePath, tools, config = {}, onLog = () => {}) {
   if (!areCaptionsAvailable()) throw new Error('Caption model is unavailable.');
@@ -128,15 +281,45 @@ export async function transcribeVideo(filePath, tools, config = {}, onLog = () =
   const durationSeconds = audio.length / SAMPLE_RATE;
   onLog(`Captions: transcribing ${durationSeconds.toFixed(0)}s of audio locally (nothing is uploaded).`);
 
-  const transcriber = await loadPipeline();
-  const output = await transcriber(audio, {
+  const choice = chooseCaptionModel(config);
+  if (choice.note) onLog(choice.note);
+  if (choice.multilingual) {
+    const languageName = CAPTION_LANGUAGES.find(([code]) => code === choice.language)?.[1] || choice.language;
+    onLog(choice.task === 'translate'
+      ? 'Captions: translating the speech into English.'
+      : choice.language
+        ? 'Captions: recognising ' + languageName + ' speech.'
+        : 'Captions: detecting the spoken language.');
+  }
+  const transcriber = await loadPipeline(choice.modelId);
+  const options = {
     return_timestamps: true,
     chunk_length_s: 30,
     stride_length_s: 5
-  });
+  };
+  if (choice.multilingual) {
+    options.task = choice.task;
+    let language = choice.language;
+    if (!language) {
+      try {
+        const detected = resolveHindustani(await detectSpokenLanguage(transcriber, audio));
+        if (detected) {
+          language = detected.code;
+          const name = CAPTION_LANGUAGES.find(([code]) => code === detected.code)?.[1] || detected.code;
+          onLog(detected.hindustani
+            ? `Captions: detected Hindi/Urdu speech (${Math.round(detected.probability * 100)}% sure); writing ${name}. Choose the language in settings to change the script.`
+            : `Captions: detected ${name} speech (${Math.round(detected.probability * 100)}% sure).`);
+        }
+      } catch (error) {
+        onLog(`Captions: language detection failed (${String(error?.message || error).split('\n')[0]}); assuming English.`);
+      }
+    }
+    options.language = language || 'en';
+  }
+  const output = await transcriber(audio, options);
 
   const chunks = Array.isArray(output?.chunks) ? output.chunks : [];
-  const segments = [];
+  const raw = [];
   for (const chunk of chunks) {
     const text = String(chunk?.text || '').trim();
     const start = Number(chunk?.timestamp?.[0]);
@@ -145,7 +328,12 @@ export async function transcribeVideo(filePath, tools, config = {}, onLog = () =
     const rawEnd = Number(chunk?.timestamp?.[1]);
     const end = Number.isFinite(rawEnd) ? rawEnd : durationSeconds;
     if (!text || !Number.isFinite(start) || !(end > start)) continue;
-    segments.push({ start, end, text });
+    raw.push({ start, end, text });
+  }
+
+  const { kept: segments, dropped } = filterLikelyHallucinations(raw, audio, SAMPLE_RATE);
+  if (dropped) {
+    onLog(`Captions: dropped ${dropped} caption${dropped === 1 ? '' : 's'} that looked like noise being mistaken for speech (repeated text or near-silent audio).`);
   }
 
   if (!segments.length) {
@@ -154,6 +342,123 @@ export async function transcribeVideo(filePath, tools, config = {}, onLog = () =
   }
   onLog(`Captions: ${segments.length} caption${segments.length === 1 ? '' : 's'} from local speech recognition.`);
   return segments;
+}
+
+// Whisper invents fluent sentences over wind, engines and music ("We're going
+// to eat some food." twelve times over a drone clip). Three cheap tells catch
+// almost all of it: the same line repeated over and over, stock phrases the
+// model learned from video outros, and captions sitting on near-silent audio.
+const HALLUCINATION_PHRASES = [
+  'thank you for watching',
+  'thanks for watching',
+  'please subscribe',
+  'like and subscribe',
+  'subtitles by',
+  'amara.org',
+  'see you in the next video',
+  'thank you'
+];
+
+// Collapse a word or short phrase repeated three or more times in a row to a
+// single occurrence ("वो वो वो वो", "or they are called the or they are called
+// the ..."). When the repeats made up most of the caption it was a decoding
+// loop, not speech: loop=true tells the caller to drop it.
+export function collapseRepeatedWords(text) {
+  const original = String(text || '').trim();
+  const words = original.split(/\s+/).filter(Boolean);
+  if (words.length < 3) return { text: original, changed: false, loop: false };
+  const lower = words.map((word) => word.toLowerCase().replace(/[.,!?;:،۔]+$/u, ''));
+  const out = [];
+  let removed = 0;
+  let index = 0;
+  while (index < words.length) {
+    let collapsed = false;
+    // Longest phrase first so "a b a b a b" is seen as one phrase, not two words.
+    for (let size = Math.min(8, Math.floor((words.length - index) / 2)); size >= 1; size -= 1) {
+      let repeats = 1;
+      while (index + (repeats + 1) * size <= words.length) {
+        let same = true;
+        for (let offset = 0; offset < size; offset += 1) {
+          if (lower[index + offset] !== lower[index + repeats * size + offset]) {
+            same = false;
+            break;
+          }
+        }
+        if (!same) break;
+        repeats += 1;
+      }
+      // Two in a row is normal speech ("very very"); three or more is a loop.
+      if (repeats >= 3) {
+        for (let offset = 0; offset < size; offset += 1) out.push(words[index + offset]);
+        removed += (repeats - 1) * size;
+        index += repeats * size;
+        collapsed = true;
+        break;
+      }
+    }
+    if (!collapsed) {
+      out.push(words[index]);
+      index += 1;
+    }
+  }
+  const changed = removed > 0;
+  const loop = changed && removed >= Math.max(4, Math.floor(words.length * 0.5));
+  return { text: out.join(' '), changed, loop };
+}
+
+export function filterLikelyHallucinations(segments, audio = null, sampleRate = SAMPLE_RATE) {
+  // Unicode-aware: Devanagari, Arabic or Chinese captions must not normalise to nothing.
+  const normalize = (text) => String(text || '').toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  const counts = new Map();
+  for (const segment of segments) {
+    const key = normalize(segment.text);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const total = segments.length;
+
+  const rmsDb = (start, end) => {
+    if (!audio || !audio.length || !(sampleRate > 0)) return null;
+    const from = Math.max(0, Math.floor(start * sampleRate));
+    const to = Math.min(audio.length, Math.ceil(end * sampleRate));
+    if (to - from < sampleRate * 0.1) return null;
+    let sum = 0;
+    for (let index = from; index < to; index += 1) sum += audio[index] * audio[index];
+    const rms = Math.sqrt(sum / (to - from));
+    return rms > 0 ? 20 * Math.log10(rms) : -120;
+  };
+
+  let dropped = 0;
+  const kept = segments.map((segment) => {
+    // Whisper sometimes gets stuck on one word ("वो वो वो वो..."). Collapse the
+    // stutter; a caption that was mostly stutter is dropped below.
+    const collapsed = collapseRepeatedWords(segment.text);
+    return collapsed.loop ? { ...segment, text: '' } : collapsed.changed ? { ...segment, text: collapsed.text } : segment;
+  }).filter((segment) => {
+    const key = normalize(segment.text);
+    if (!key) {
+      dropped += 1;
+      return false;
+    }
+    const repeats = counts.get(key) || 0;
+    // The same sentence three or more times making up a large share of the
+    // captions is a loop, not a conversation.
+    if (repeats >= 3 && repeats / Math.max(1, total) >= 0.4) {
+      dropped += 1;
+      return false;
+    }
+    if (HALLUCINATION_PHRASES.some((phrase) => key === phrase || (key.length <= phrase.length + 6 && key.includes(phrase)))) {
+      dropped += 1;
+      return false;
+    }
+    const level = rmsDb(segment.start, segment.end);
+    if (level !== null && level < -42) {
+      dropped += 1;
+      return false;
+    }
+    return true;
+  });
+
+  return { kept, dropped };
 }
 
 // ffmpeg's subtitles filter parses its argument as a filtergraph option, so a
@@ -209,10 +514,15 @@ export async function embedSoftSubtitles(videoPath, srtPath, outputPath, tools, 
   return outputPath;
 }
 
+// The subtitles video filter for a given .srt, usable inside any -vf chain.
+export function subtitlesFilter(srtPath, config = {}) {
+  return `subtitles='${escapeSubtitlePath(srtPath)}':force_style='${subtitleStyle(config)}'`;
+}
+
 // Burn captions into the picture so they survive re-uploads and autoplay.
 // Opt-in only (captionsBurnIn): this permanently alters the footage.
 export async function burnInCaptions(videoPath, srtPath, outputPath, tools, config, onLog, buildEncodeArgs) {
-  const filter = `subtitles='${escapeSubtitlePath(srtPath)}':force_style='${subtitleStyle(config)}'`;
+  const filter = subtitlesFilter(srtPath, config);
   onLog('Captions: burning captions into the video.');
   await runProcess(tools.ffmpegPath, [
     '-hide_banner', '-y',

@@ -23,6 +23,14 @@
 - License: Apache-2.0
 - Use: bundled offline speech recognition for the automatic caption feature. Runs entirely on the local machine; audio is never uploaded.
 
+## Whisper Base ONNX Model (offline multilingual captions)
+
+- Model: OpenAI Whisper `base` (multilingual), ONNX export `Xenova/whisper-base` (int8)
+- Source: https://huggingface.co/Xenova/whisper-base
+- Upstream: https://github.com/openai/whisper
+- License: Apache-2.0
+- Use: optional bundled model for captions in languages other than English (Hindi, Marathi, Gujarati, Punjabi, Bengali, Tamil, Telugu, Urdu, Spanish, French, ...) and for translating any speech into English captions. Fetched by `scripts/fetch-whisper-multilingual-model.cjs`. Runs entirely on the local machine; audio is never uploaded.
+
 ## Transformers.js
 
 - Package: `@huggingface/transformers`
@@ -40,3 +48,36 @@
 
 - Packages: `ffmpeg-static`, `ffprobe-static`
 - Use: local video analysis and rendering
+
+## Silero VAD (offline speech detection)
+
+- Model: Silero VAD v5, `silero_vad.onnx`
+- Source: https://github.com/snakers4/silero-vad
+- License: MIT — https://github.com/snakers4/silero-vad/blob/master/LICENSE
+- Use: finds pauses between sentences so cuts never land mid-sentence, and tells the caption step whether there is any speech at all. Test fixture `test/fixtures/vad/speech.wav` is an excerpt of the repository's own test audio (MIT).
+
+## YuNet face detector (OpenCV Zoo)
+
+- Model: `face_detection_yunet_2023mar.onnx`
+- Source: https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet
+- License: MIT (Copyright (c) 2020 Shiqi Yu)
+- Use: keeps faces in frame when reframing to vertical and counts people for the "people first" preset. Test fixture: a public-domain NASA photograph (see `test/fixtures/faces/README.md`).
+
+## Audio Spectrogram Transformer (AudioSet)
+
+- Model: `Xenova/ast-finetuned-audioset-10-10-0.4593` (ONNX export of `MIT/ast-finetuned-audioset-10-10-0.4593`)
+- Source: https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593
+- License: BSD-3-Clause
+- Use: recognises laughter, cheering, applause and other stand-out sounds to favour exciting moments. Runs locally through Transformers.js.
+
+## RNNoise models (speech denoise)
+
+- Files: `sh.rnnn`, `bd.rnnn` from https://github.com/GregorR/rnnoise-models (the README states the model files are not subject to copyright); consumed by ffmpeg's `arnndn` filter, which uses RNNoise (BSD-3-Clause, https://github.com/xiph/rnnoise/blob/master/COPYING)
+- Use: optional neural voice denoise before the classic voice filters.
+
+## TransNetV2 (shot boundary detection)
+
+- Model: `transnetv2.onnx` (ONNX export of https://github.com/soCzech/TransNetV2)
+- Source: https://huggingface.co/elya5/transnetv2
+- License: MIT
+- Use: optional "cut on scene changes" so candidate windows start where the footage actually changes.

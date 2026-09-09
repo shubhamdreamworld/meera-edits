@@ -1,7 +1,12 @@
 ﻿import path from 'node:path';
-import { runProcess } from './ffmpeg.js';
+import { runProcess, isAborted, abortError } from './ffmpeg.js';
 import { scoreLocalAiCandidate } from './ai.js';
 import { scoreClipCandidate, isClipAvailable } from './clip.js';
+import { extractSourceFeatures, windowVisual, windowAudio, windowAi } from './features.js';
+import { isFaceDetectorAvailable, analyzeFacesInClip } from './faces.js';
+import { isSoundModelAvailable, classifySounds, soundEventScores } from './sounds.js';
+import { isShotDetectorAvailable, detectShotBoundaries } from './shots.js';
+import { machineProfile, decodeSlots, decodeThreads, describeProfile, isFourK } from './hardware.js';
 import { openAnalysisCache, flushAnalysisCaches } from './cache.js';
 import { extractFeatures, loadTasteModel, tasteScore, isTasteReady } from './taste.js';
 
@@ -437,6 +442,10 @@ async function analyzeVisuals(candidate, tools, config) {
 
   const scored = scoreVisualMetrics(metrics);
   scored.details.hash = hash;
+  // Per-frame interest, kept so a picked window can later be trimmed to the
+  // stretch where the action actually is (see trimToPeak).
+  scored.details.sampleFps = sampleFps;
+  scored.details.frameScores = frameInterestScores(metrics);
   return scored;
 }
 
@@ -574,53 +583,291 @@ function combineScores(visualScore, audioScore) {
   return clamp(visualScore * 0.84 + audioScore * 0.16);
 }
 
-function calculateAttractiveScore(visualScore, audioScore, segment) {
-  const baseScore = combineScores(visualScore, audioScore);
-  
-  // Boost for motion (dynamic content looks more interesting)
-  const motionBoost = segment.motionScore && segment.motionScore > 0.6 ? 1.08 : 1;
-  
-  // Boost for contrast (more visually striking)
-  const contrastBoost = segment.contrastScore && segment.contrastScore > 0.65 ? 1.05 : 1;
-  
-  // Boost for audio presence (keeps viewer engaged)
-  const audioBoost = audioScore > 0.65 ? 1.06 : 1;
-  
-  return clamp(baseScore * motionBoost * contrastBoost * audioBoost);
+// ---------------------------------------------------------------------------
+// Appeal: how much a viewer would want to watch this moment.
+//
+// The technical score above answers "is this footage clean?" (sharp, exposed,
+// steady). That is necessary but not sufficient: a razor-sharp shot of a wall
+// beats laughing kids on technical merit alone. Appeal blends the technical
+// score with the signals that actually predict watchability — CLIP's judgement
+// of shot quality, whether people are in frame, whether something is happening
+// (motion), and whether there is sound worth hearing (speech, a stand-out
+// moment). Weights renormalise over whichever signals are available, so the
+// score stays comparable whether or not the AI pass ran on a candidate.
+// ---------------------------------------------------------------------------
+
+// The audio pass measured peak level; a loud-enough peak with a usable overall
+// level is the same voice heuristic the music placer uses to protect speech.
+export function hasSpeechHint(candidate) {
+  const audio = candidate?.metrics?.audio || null;
+  if (!audio) return false;
+  const maxVolume = Number(audio.maxVolume);
+  const audioScore = ensureNumber(candidate.audioScore, DEFAULT_AUDIO_SCORE);
+  return Number.isFinite(maxVolume) && maxVolume > -18 && audioScore >= 0.5;
+}
+
+export function computeAppealScore(candidate, config = {}) {
+  const visual = candidate?.metrics?.visual || {};
+  const technical = clamp(ensureNumber(candidate?.visualScore, 0.5));
+  const audio = clamp(ensureNumber(candidate?.audioScore, DEFAULT_AUDIO_SCORE));
+  const motion = clamp(ensureNumber(visual.motionScore, 0.5));
+  // Pool-relative ranks (see rankWithinPool) when available: CLIP's absolute
+  // quality reads low and flat on whole genres (drone footage sits at 0.2-0.5),
+  // but its ordering within one folder is what tells the best shot from the rest.
+  const aiRaw = Number.isFinite(Number(candidate?.aiRank)) ? Number(candidate.aiRank) : candidate?.aiScore;
+  const peopleRaw = Number.isFinite(Number(candidate?.peopleRank)) ? Number(candidate.peopleRank) : candidate?.peopleScore;
+  const ai = Number.isFinite(Number(aiRaw)) ? clamp(Number(aiRaw)) : null;
+  const people = Number.isFinite(Number(peopleRaw)) ? clamp(Number(peopleRaw)) : null;
+  const excitement = Number.isFinite(Number(candidate?.audioExcitement)) ? clamp(Number(candidate.audioExcitement)) : null;
+  const speech = hasSpeechHint(candidate);
+
+  // Something happening beats a static frame; frantic shake is already damped
+  // inside motionScore itself.
+  const liveliness = motion < 0.3 ? 0.3 : motion < 0.5 ? 0.65 : motion;
+
+  // CLIP judges appeal directly (CLIP-IQA prompts), so it earns a real share
+  // of the score. MobileNet only recognises objects, so it stays a small nudge.
+  const configuredAiWeight = clamp(ensureNumber(config.aiWeight, 0.35), 0, 0.6);
+  const aiWeight = ai === null ? 0 : candidate.aiModel === 'clip' ? configuredAiWeight : Math.min(0.2, configuredAiWeight);
+  // "People first" (family presets) doubles the weight of faces in frame.
+  const peopleWeight = people === null ? 0 : config.peoplePriority === true ? 0.24 : 0.12;
+  const audioWeight = 0.14;
+  const livelinessWeight = 0.12;
+  const technicalWeight = Math.max(0.2, 1 - aiWeight - peopleWeight - audioWeight - livelinessWeight);
+  const totalWeight = technicalWeight + aiWeight + peopleWeight + audioWeight + livelinessWeight;
+
+  let score = (
+    technical * technicalWeight
+    + (ai ?? 0) * aiWeight
+    + (people ?? 0) * peopleWeight
+    + audio * audioWeight
+    + liveliness * livelinessWeight
+  ) / totalWeight;
+
+  // Speech keeps viewers; a stand-out sound marks a highlight.
+  if (speech) score *= 1.05;
+  if (excitement !== null && excitement > 0.5) score *= 1 + 0.08 * excitement;
+  // Static, silent and nobody in frame is filler, however clean it is.
+  if (motion < 0.2 && audio < 0.45 && (people ?? 0) < 0.4) score *= 0.85;
+
+  return clamp(score);
+}
+
+// Plain-language account of a kept clip, for the review cards and the log.
+export function describeSelection(candidate) {
+  const visual = candidate?.metrics?.visual || {};
+  const reasons = [];
+  // Lead with what the clip shows, when the tagger is confident.
+  const topTag = Array.isArray(candidate?.tags) ? candidate.tags[0] : null;
+  if (topTag && Number(topTag.score) >= 0.3 && topTag.id !== 'screen') reasons.push(String(topTag.id).replace(/[-_]/g, ' '));
+  const sharpness = ensureNumber(visual.sharpnessScore, 0.5);
+  const stability = ensureNumber(visual.stabilityScore, 0.7);
+  const exposure = ensureNumber(visual.exposureScore, 0.6);
+  const motion = ensureNumber(visual.motionScore, 0.5);
+
+  if (Number(candidate?.faceCount) > 0) reasons.push(candidate.faceCount === 1 ? '1 face' : `${candidate.faceCount} faces`);
+  else if (Number.isFinite(Number(candidate?.peopleScore)) && Number(candidate.peopleScore) >= 0.75) reasons.push('people');
+  if (hasSpeechHint(candidate) || candidate?.speechDetected) reasons.push('has speech');
+  const sounds = candidate?.sounds || null;
+  if (sounds && sounds.laughter >= 0.5) reasons.push('laughter');
+  else if (sounds && sounds.applause >= 0.5) reasons.push('applause');
+  else if (sounds && sounds.cheering >= 0.5) reasons.push('cheering');
+  else if (Number.isFinite(Number(candidate?.audioExcitement)) && Number(candidate.audioExcitement) >= 0.5) reasons.push('exciting sound');
+  if (candidate?.aiModel === 'clip') {
+    const rank = Number.isFinite(Number(candidate.aiRank)) ? Number(candidate.aiRank) : null;
+    if (rank !== null) {
+      if (rank >= 0.75) reasons.push('among the best-looking shots');
+      else if (rank <= 0.15) reasons.push('weaker-looking shot');
+    } else if (Number.isFinite(Number(candidate.aiScore))) {
+      if (candidate.aiScore >= 0.65) reasons.push('good-looking shot');
+      else if (candidate.aiScore < 0.3) reasons.push('weaker-looking shot');
+    }
+  }
+  if (motion >= 0.6) reasons.push('lively');
+  else if (motion < 0.2) reasons.push('static');
+  if (sharpness >= 0.6) reasons.push('sharp');
+  if (stability >= 0.8) reasons.push('steady');
+  else if (stability < 0.45) reasons.push('shaky');
+  if (exposure >= 0.7) reasons.push('well lit');
+  else if (exposure < 0.35) reasons.push(ensureNumber(visual.brightness, 118) < 118 ? 'dark' : 'blown out');
+  if (candidate?.isHook) reasons.push('opening hook');
+  if (candidate?.isCloser) reasons.push('closing moment');
+  if (candidate?.isJourneyCoverage) reasons.push('keeps this video in the story');
+  if (candidate?.isRecap) reasons.push('recap');
+  if (Number(candidate?.clusterSize) > 1) reasons.push(`best of ${candidate.clusterSize} similar takes`);
+
+  const score = ensureNumber(candidate?.score, 0);
+  const bucket = score >= 0.66 ? 'strong' : score >= 0.48 ? 'good' : 'uncertain';
+  return { bucket, reasons: reasons.slice(0, 4) };
+}
+
+// Why each unselected candidate was left out, best first. Post-hoc but
+// faithful to the picker's rules, so the review screen can show "skipped:
+// looks like a kept clip" instead of nothing.
+export function explainRejections(scoredCandidates, selected, config = {}, limit = 40) {
+  const selectedIds = new Set(selected.map((segment) => segment.id));
+  const selectedClusters = new Set(selected.map((segment) => segment.similarityCluster).filter(Boolean));
+  const selectedBySource = new Map();
+  for (const segment of selected) {
+    selectedBySource.set(segment.filePath, (selectedBySource.get(segment.filePath) || 0) + 1);
+  }
+  const minScore = ensureNumber(config.minScore, 0.52);
+  const gap = ensureNumber(config.minGapBetweenSegments, 1.5);
+  const rejected = [];
+
+  for (const candidate of [...scoredCandidates].sort((a, b) => b.score - a.score)) {
+    if (selectedIds.has(candidate.id)) continue;
+    const visual = candidate.metrics?.visual || {};
+    let skipReason;
+    if (isGarbageCandidate(candidate, config)) {
+      const minSharpness = ensureNumber(config.minSharpnessScore, 0.22);
+      const minExposure = ensureNumber(config.minExposureScore, 0.25);
+      const minStability = ensureNumber(config.minStabilityScore, 0.30);
+      if (ensureNumber(visual.sharpnessScore, 1) < minSharpness) skipReason = 'too blurry';
+      else if (ensureNumber(visual.exposureScore, 1) < minExposure) skipReason = ensureNumber(visual.brightness, 118) < 118 ? 'too dark' : 'blown out';
+      else if (ensureNumber(visual.stabilityScore, 1) < minStability) skipReason = 'too shaky';
+      else skipReason = 'unusable footage';
+    } else if (selected.some((segment) => segment.filePath === candidate.filePath
+      && candidate.start - gap < segment.start + segment.duration
+      && candidate.start + candidate.duration + gap > segment.start)) {
+      skipReason = 'part of a kept moment';
+    } else if (candidate.score < minScore) {
+      skipReason = 'below the quality bar';
+    } else if (candidate.similarityCluster && selectedClusters.has(candidate.similarityCluster)) {
+      skipReason = 'looks like a kept clip';
+    } else if ((selectedBySource.get(candidate.filePath) || 0) >= 1) {
+      skipReason = 'this video already has its best moments';
+    } else {
+      skipReason = 'no room in the target length';
+    }
+
+    const { bucket, reasons } = describeSelection(candidate);
+    rejected.push({
+      id: candidate.id,
+      sourceIndex: candidate.sourceIndex,
+      filePath: candidate.filePath,
+      sourceName: candidate.sourceName,
+      width: candidate.width,
+      height: candidate.height,
+      orientation: candidate.orientation,
+      sourceDuration: candidate.sourceDuration,
+      createdAt: candidate.createdAt,
+      hasAudio: candidate.hasAudio,
+      start: candidate.start,
+      duration: candidate.duration,
+      score: Number(ensureNumber(candidate.score, 0).toFixed(3)),
+      visualScore: Number(ensureNumber(candidate.visualScore, 0).toFixed(3)),
+      audioScore: Number(ensureNumber(candidate.audioScore, DEFAULT_AUDIO_SCORE).toFixed(3)),
+      aiScore: Number.isFinite(Number(candidate.aiScore)) ? Number(Number(candidate.aiScore).toFixed(3)) : null,
+      peopleScore: Number.isFinite(Number(candidate.peopleScore)) ? Number(Number(candidate.peopleScore).toFixed(3)) : null,
+      similarityCluster: candidate.similarityCluster || null,
+      tags: Array.isArray(candidate.tags) ? candidate.tags.map((tag) => tag.id) : [],
+      bucket,
+      reasons,
+      skipReason
+    });
+    if (rejected.length >= limit) break;
+  }
+  return rejected;
+}
+
+// ---------------------------------------------------------------------------
+// Candidate windows adapt to the footage instead of a fixed 12-second grid.
+// A short clip is taken whole; a long clip is scanned in windows that grow
+// with its length (up to segmentSeconds); short-form output uses 2-4 second
+// windows everywhere so a reel can be cut at the beat of the moment.
+// ---------------------------------------------------------------------------
+export function adaptiveWindowSeconds(videoDuration, config = {}) {
+  const duration = Math.max(0, ensureNumber(videoDuration, 0));
+  const base = Math.max(0.5, ensureNumber(config.segmentSeconds, 12));
+  if (config.adaptiveWindows === false) return Math.min(base, duration || base);
+  if (String(config.clipStyle || 'auto') === 'short') {
+    const shortBase = Math.max(1.5, ensureNumber(config.shortClipSeconds, 3.2));
+    if (duration <= shortBase * 1.6) return duration;
+    return Math.min(shortBase * 1.35, duration);
+  }
+  if (duration <= 8) return duration;
+  if (duration <= 30) return Math.min(base, Math.max(3, duration / 3));
+  if (duration <= 180) return Math.min(base, Math.max(5, duration / 8));
+  return base;
+}
+
+// Cut a candidate down to its most interesting stretch, using the per-frame
+// scores the visual pass kept. Without them the trim is centred (biased a
+// touch early so an action is not clipped at its end).
+export function trimToPeak(candidate, targetSeconds) {
+  const duration = ensureNumber(candidate?.duration, 0);
+  const target = Math.max(0.3, Math.min(ensureNumber(targetSeconds, duration), duration));
+  if (target >= duration - 0.05) return { ...candidate };
+
+  const frames = candidate?.metrics?.visual?.frameScores;
+  const fps = ensureNumber(candidate?.metrics?.visual?.sampleFps, 0);
+  let offset;
+  if (Array.isArray(frames) && frames.length >= 2 && fps > 0) {
+    const frameSeconds = 1 / fps;
+    const span = Math.max(1, Math.min(frames.length, Math.round(target / frameSeconds)));
+    let best = -Infinity;
+    let bestIndex = 0;
+    for (let index = 0; index + span <= frames.length; index += 1) {
+      let sum = 0;
+      for (let j = index; j < index + span; j += 1) sum += ensureNumber(frames[j], 0);
+      if (sum > best) {
+        best = sum;
+        bestIndex = index;
+      }
+    }
+    offset = bestIndex * frameSeconds;
+  } else {
+    offset = (duration - target) * 0.45;
+  }
+  offset = Math.max(0, Math.min(duration - target, offset));
+  return { ...candidate, start: ensureNumber(candidate.start, 0) + offset, duration: target, peakTrimmed: true };
 }
 
 function createCandidates(video, sourceIndex, config) {
-  const segmentSeconds = ensureNumber(config.segmentSeconds, 6);
   const minSegmentSeconds = ensureNumber(config.minSegmentSeconds, 2);
+  const shortForm = String(config.clipStyle || 'auto') === 'short';
+  // A 1.5-second clip is a perfectly good beat in a reel, so short-form keeps
+  // tiny sources that the long-form minimum would drop.
+  const minUsable = shortForm ? Math.min(minSegmentSeconds, 1.2) : minSegmentSeconds;
   const trimHeadSeconds = ensureNumber(config.trimHeadSeconds, 0.75);
   const trimTailSeconds = ensureNumber(config.trimTailSeconds, 0.75);
   const baseMax = Math.max(1, Math.floor(ensureNumber(config.maxCandidatesPerVideo, 80)));
   const fullJourney = isFullDurationMode(config);
-  const durationFactor = fullJourney ? 1 : video.duration > 1800 ? 0.35 : video.duration > 900 ? 0.55 : 1;
+  // Long videos are where good moments hide, so sample them more densely, not
+  // less (the old factor cut a 30-minute clip down to ten probes).
+  const durationFactor = fullJourney ? 1 : video.duration > 1800 ? 1.5 : video.duration > 900 ? 1.25 : 1;
 
-  const segmentLength = Math.min(segmentSeconds, video.duration);
-  const canTrim = video.duration > segmentLength + trimHeadSeconds + trimTailSeconds + minSegmentSeconds;
+  const windowSeconds = adaptiveWindowSeconds(video.duration, config);
+  const segmentLength = Math.max(0.3, Math.min(windowSeconds, video.duration));
+  const canTrim = video.duration > segmentLength + trimHeadSeconds + trimTailSeconds + minUsable;
   const firstStart = canTrim ? trimHeadSeconds : 0;
   const lastEnd = canTrim ? video.duration - trimTailSeconds : video.duration;
   const usableDuration = Math.max(0, lastEnd - firstStart);
 
-  if (usableDuration < minSegmentSeconds) {
+  if (usableDuration < Math.min(minUsable, segmentLength)) {
     return [];
   }
 
-  const estimatedCount = Math.max(1, Math.ceil(usableDuration / segmentSeconds));
+  // Overlapping windows (half a window apart) let the picker localise a peak
+  // inside a long clip instead of committing to a fixed grid. Full-journey mode
+  // keeps nearly everything anyway, so it stays on the plain grid to hold
+  // analysis time down.
+  const overlap = !fullJourney && config.candidateOverlap !== false && usableDuration >= segmentLength * 2 ? 0.5 : 1;
+  const stepBase = Math.max(0.3, segmentLength * overlap);
+  const estimatedCount = Math.max(1, Math.ceil(Math.max(0, usableDuration - segmentLength) / stepBase) + 1);
   const fullJourneyCap = Math.max(baseMax, Math.floor(ensureNumber(config.fullTripMaxCandidatesPerVideo, baseMax)));
   const maxCandidates = fullJourney
     ? Math.min(estimatedCount, fullJourneyCap)
     : Math.max(10, Math.floor(baseMax * durationFactor));
   const stride = estimatedCount > maxCandidates
-    ? Math.max(segmentSeconds, (usableDuration - segmentLength) / Math.max(1, maxCandidates - 1))
-    : segmentSeconds;
+    ? Math.max(stepBase, (usableDuration - segmentLength) / Math.max(1, maxCandidates - 1))
+    : stepBase;
 
   const candidates = [];
   for (let start = firstStart; start < lastEnd - 0.1 && candidates.length < maxCandidates; start += stride) {
     const duration = Math.min(segmentLength, lastEnd - start);
-    if (duration >= minSegmentSeconds) {
+    if (duration >= minUsable) {
       candidates.push({
         id: `${sourceIndex}:${start.toFixed(2)}`,
         sourceIndex,
@@ -630,6 +877,7 @@ function createCandidates(video, sourceIndex, config) {
         height: video.height,
         orientation: video.orientation,
         sourceDuration: video.duration,
+        windowSeconds: segmentLength,
         start,
         duration,
         createdAt: video.createdAt,
@@ -701,10 +949,14 @@ function buildJourneyCoverage(scoredCandidates, config, allowBelowThreshold) {
 }
 
 function pickSegments(scoredCandidates, config, allowBelowThreshold = false) {
+  if (String(config.selectionStyle || 'journey') === 'best') {
+    return pickBestSegments(scoredCandidates, config, allowBelowThreshold);
+  }
   if (isFullDurationMode(config)) {
     return pickFullJourneySegments(scoredCandidates, config, allowBelowThreshold);
   }
 
+  const hardCap = ensureNumber(config.maxTotalSeconds, 0);
   let targetDuration = ensureNumber(config.targetDuration, 90);
   const minScore = ensureNumber(config.minScore, 0.52);
   const minSegmentSeconds = ensureNumber(config.minSegmentSeconds, 2);
@@ -726,6 +978,8 @@ function pickSegments(scoredCandidates, config, allowBelowThreshold = false) {
     const requiredDuration = coverage.length * journeyMinClipSeconds;
     if (requiredDuration > targetDuration) targetDuration = requiredDuration;
   }
+  // A hard cap (a 60-second Short, for instance) wins over coverage extension.
+  if (hardCap > 0) targetDuration = Math.min(targetDuration, hardCap);
 
   for (const candidate of coverage) {
     if (overlapsExisting(candidate, selected, config)) continue;
@@ -771,6 +1025,231 @@ function pickSegments(scoredCandidates, config, allowBelowThreshold = false) {
     if (a.sourceIndex !== b.sourceIndex) return a.sourceIndex - b.sourceIndex;
     return a.start - b.start;
   });
+}
+
+function chronologicalOrder(a, b) {
+  if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+  if (a.sourceIndex !== b.sourceIndex) return a.sourceIndex - b.sourceIndex;
+  return a.start - b.start;
+}
+
+// How many moments one source video may contribute to a best-of cut: one per
+// ~30 s of footage (40 s for short-form), so a long clip earns more picks than
+// a short one without ever dominating the edit.
+function adaptiveSourceCap(candidate, config) {
+  const shortForm = String(config.clipStyle || 'auto') === 'short';
+  const maxPerVideo = Math.max(1, Math.floor(ensureNumber(config.maxSegmentsPerVideo, 12)));
+  const sourceDuration = ensureNumber(candidate.sourceDuration, 0);
+  const per = shortForm ? 40 : 30;
+  const cap = 1 + Math.floor(sourceDuration / per);
+  return Math.max(1, Math.min(cap, shortForm ? Math.min(3, maxPerVideo) : maxPerVideo));
+}
+
+// Long-form best-of: let a strong moment grow across neighbouring strong
+// windows of the same source (they overlap by half a window), so a long clip
+// yields one complete moment instead of a 12-second fragment.
+function growClip(candidate, scoredCandidates, selected, config, remaining, budget = Infinity) {
+  if (config.clipGrowth === false) return { ...candidate };
+  const windowSeconds = ensureNumber(candidate.windowSeconds, candidate.duration);
+  const configuredMax = ensureNumber(config.maxClipSeconds, 0);
+  // No single moment may swallow more than about a third of a short cut, however
+  // strong its neighbours are; a 45 s highlights video needs several moments.
+  const budgetCap = Number.isFinite(budget) ? Math.max(windowSeconds, budget * 0.34) : Infinity;
+  const maxClip = Math.min(configuredMax > 0 ? configuredMax : windowSeconds * 2.5, budgetCap);
+  const threshold = candidate.score * 0.9;
+  const gap = ensureNumber(config.minGapBetweenSegments, 1.5);
+
+  let start = candidate.start;
+  let end = candidate.start + candidate.duration;
+  const neighbours = scoredCandidates.filter((other) => other.filePath === candidate.filePath
+    && other.id !== candidate.id
+    && other.score >= threshold
+    && !isGarbageCandidate(other, config));
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const other of neighbours) {
+      const otherStart = other.start;
+      const otherEnd = other.start + other.duration;
+      if (otherStart <= end + 0.05 && otherEnd > end && otherEnd - start <= maxClip && otherEnd - start <= remaining) {
+        end = otherEnd;
+        changed = true;
+      } else if (otherEnd >= start - 0.05 && otherStart < start && end - otherStart <= maxClip && end - otherStart <= remaining) {
+        start = otherStart;
+        changed = true;
+      }
+    }
+  }
+
+  // Never grow into a clip that is already in the cut.
+  for (const item of selected) {
+    if (item.filePath !== candidate.filePath) continue;
+    if (start < item.start + item.duration + gap && end > item.start - gap) return { ...candidate };
+  }
+
+  if (end - start > candidate.duration + 0.05) {
+    return { ...candidate, start, duration: end - start, grown: true };
+  }
+  return { ...candidate };
+}
+
+// Chronological by default. 'hook' opens with the single best moment and
+// closes with the second best — the shape short-form viewers expect — with
+// everything in between still in shooting order.
+function orderSegments(selected, config) {
+  const sorted = [...selected].sort(chronologicalOrder);
+  if (String(config.orderStyle || 'chronological') !== 'hook' || sorted.length < 3) return sorted;
+  const byScore = [...selected].sort((a, b) => b.score - a.score);
+  const hook = byScore[0];
+  const closer = byScore[1];
+  const middle = sorted.filter((segment) => segment !== hook && segment !== closer);
+  return [{ ...hook, isHook: true }, ...middle, { ...closer, isCloser: true }];
+}
+
+// Map a per-candidate value onto 0..1 by where it sits between the pool's 10th
+// and 90th percentiles. A flat pool (no real spread) maps to 0.5 everywhere so
+// it neither helps nor hurts; tiny pools keep the raw value.
+export function rankWithinPool(scoredCandidates, field, targetField) {
+  const values = scoredCandidates
+    .map((candidate) => Number(candidate[field]))
+    .filter((value) => Number.isFinite(value))
+    .sort((a, b) => a - b);
+  if (values.length < 6) return;
+  const at = (q) => values[Math.min(values.length - 1, Math.max(0, Math.round(q * (values.length - 1))))];
+  const low = at(0.1);
+  const high = at(0.9);
+  const spread = high - low;
+  for (const candidate of scoredCandidates) {
+    const value = Number(candidate[field]);
+    if (!Number.isFinite(value)) continue;
+    candidate[targetField] = spread < 0.04 ? 0.5 : clamp((value - low) / spread);
+  }
+}
+
+function annotateClusterSizes(scoredCandidates) {
+  const counts = new Map();
+  for (const candidate of scoredCandidates) {
+    if (!candidate.similarityCluster) continue;
+    counts.set(candidate.similarityCluster, (counts.get(candidate.similarityCluster) || 0) + 1);
+  }
+  for (const candidate of scoredCandidates) {
+    candidate.clusterSize = candidate.similarityCluster ? counts.get(candidate.similarityCluster) || 1 : 1;
+  }
+}
+
+// Best-of selection: choose the moments a viewer most wants to see, within a
+// strict time budget, spread across the footage. No journey-coverage padding,
+// no target extension. Short-form trims each pick to its peak (longer only to
+// let speech finish); long-form lets strong moments grow to a natural length.
+export function pickBestSegments(scoredCandidates, config, allowBelowThreshold = false) {
+  const shortForm = String(config.clipStyle || 'auto') === 'short';
+  const target = ensureNumber(config.targetDuration, 90);
+  const hardCap = ensureNumber(config.maxTotalSeconds, 0);
+  const budget = hardCap > 0 ? Math.min(target, hardCap) : target;
+  const minScore = ensureNumber(config.minScore, 0.52);
+  const baseMinSegment = ensureNumber(config.minSegmentSeconds, 2);
+  const minSegmentSeconds = shortForm ? Math.min(1.2, baseMinSegment) : baseMinSegment;
+  const clipTarget = shortForm ? Math.max(1.5, ensureNumber(config.shortClipSeconds, 3.2)) : null;
+  const maxSimilar = Math.max(1, Math.floor(ensureNumber(config.maxSimilarSegments, 1)));
+  const spreadSeconds = shortForm ? 6 : 15;
+
+  const usable = [...scoredCandidates]
+    .filter((candidate) => !isGarbageCandidate(candidate, config))
+    .sort((a, b) => b.score - a.score);
+  const sorted = usable.filter((candidate) => allowBelowThreshold || candidate.score >= minScore);
+
+  const selected = [];
+  const sourceCounts = new Map();
+  const clusterCounts = new Map();
+  let total = 0;
+
+  // Three passes, each a little more permissive. The strict pass spreads picks
+  // across scenes and sources; if the footage is mostly one or two scenes (a
+  // single afternoon on a boat) the later passes let the same scene recur
+  // rather than deliver a 10-second "reel" from a 45-second budget.
+  //
+  // In the strict pass a source may take at most its fair share of the slots
+  // (slots / eligible sources), so a highlights cut of a day is never four
+  // moments from one clip while three other clips go unseen.
+  const eligibleSources = new Set(sorted.map((candidate) => candidate.filePath)).size;
+  const typicalClip = shortForm
+    ? clipTarget
+    : Math.max(minSegmentSeconds, sorted.length ? sorted.reduce((sum, item) => sum + item.duration, 0) / sorted.length : minSegmentSeconds);
+  const slots = Math.max(1, Math.round(budget / Math.max(0.5, typicalClip)));
+  const fairShare = Math.max(1, Math.ceil(slots / Math.max(1, eligibleSources)));
+  const baseGap = ensureNumber(config.minGapBetweenSegments, 1.5);
+  const passes = [
+    { clusterCap: maxSimilar, sourceCapScale: 1, sourceCapLimit: fairShare, spread: spreadSeconds, gap: baseGap, minScoreScale: 1 },
+    { clusterCap: maxSimilar * 2 + 1, sourceCapScale: 2, sourceCapLimit: Infinity, spread: spreadSeconds * 0.6, gap: baseGap * 0.5, minScoreScale: 1 },
+    { clusterCap: Infinity, sourceCapScale: 4, sourceCapLimit: Infinity, spread: Math.max(2, spreadSeconds * 0.35), gap: Math.min(baseGap, 1), minScoreScale: 1 },
+    // Last resort when the footage is thin: accept moments a little under the
+    // quality bar rather than deliver a cut far shorter than asked for.
+    { clusterCap: Infinity, sourceCapScale: 6, sourceCapLimit: Infinity, spread: 1.5, gap: 0.5, minScoreScale: 0.8, onlyIfUnder: 0.85 }
+  ];
+
+  // Variety: a moment from a scene or source not yet in the cut gets a small
+  // lift, so a day's footage is not all one sequence when the scores are close.
+  // Applied greedily (re-ranked after every pick) in the strict pass only.
+  const varietyBonus = (candidate) => {
+    let bonus = 0;
+    if (!sourceCounts.has(candidate.filePath)) bonus += 0.05;
+    if (candidate.similarityCluster && !clusterCounts.has(candidate.similarityCluster)) bonus += 0.04;
+    return bonus;
+  };
+
+  for (const [passIndex, pass] of passes.entries()) {
+    if (total >= budget - Math.max(0.5, minSegmentSeconds)) break;
+    if (pass.onlyIfUnder && total >= budget * pass.onlyIfUnder) break;
+    const pool = pass.minScoreScale < 1
+      ? usable.filter((candidate) => allowBelowThreshold || candidate.score >= minScore * pass.minScoreScale)
+      : sorted;
+    const order = passIndex === 0
+      ? () => [...pool].sort((a, b) => (b.score + varietyBonus(b)) - (a.score + varietyBonus(a)))
+      : () => pool;
+    const gapConfig = { ...config, minGapBetweenSegments: pass.gap };
+    let queue = order();
+    while (queue.length) {
+      const candidate = queue.shift();
+      const remaining = budget - total;
+      if (remaining < Math.max(0.5, minSegmentSeconds)) break;
+      if (selected.some((item) => item.id === candidate.id)) continue;
+      if (overlapsExisting(candidate, selected, gapConfig)) continue;
+
+      const sourceCount = sourceCounts.get(candidate.filePath) || 0;
+      if (sourceCount >= Math.min(adaptiveSourceCap(candidate, config) * pass.sourceCapScale, pass.sourceCapLimit)) continue;
+
+      const clusterId = candidate.similarityCluster || null;
+      if (clusterId && (clusterCounts.get(clusterId) || 0) >= pass.clusterCap) continue;
+
+      // Spread picks along a source so two moments seconds apart do not both
+      // land, unless the later one is clearly better.
+      const tooClose = selected.some((item) => item.filePath === candidate.filePath
+        && Math.abs(item.start - candidate.start) < pass.spread
+        && candidate.score < item.score * 1.08);
+      if (tooClose) continue;
+
+      let clip;
+      if (shortForm) {
+        const wantsSpeech = hasSpeechHint(candidate);
+        const length = Math.min(candidate.duration, wantsSpeech ? clipTarget * 1.8 : clipTarget, remaining);
+        clip = trimToPeak(candidate, length);
+      } else {
+        clip = growClip(candidate, scoredCandidates, selected, gapConfig, remaining, budget);
+        if (clip.duration > remaining) clip = trimToPeak(clip, remaining);
+      }
+      if (clip.duration < minSegmentSeconds * 0.8) continue;
+
+      selected.push({ ...clip, id: candidate.id, isBestPick: true });
+      sourceCounts.set(candidate.filePath, sourceCount + 1);
+      if (clusterId) clusterCounts.set(clusterId, (clusterCounts.get(clusterId) || 0) + 1);
+      total += clip.duration;
+      // The variety lift depends on what is already chosen, so re-rank.
+      if (passIndex === 0) queue = order().filter((item) => !selected.some((picked) => picked.id === item.id));
+    }
+  }
+
+  return orderSegments(selected, config);
 }
 
 function pickFullJourneySegments(scoredCandidates, config, allowBelowThreshold = false) {
@@ -839,21 +1318,47 @@ function reviveVisual(cached) {
   return { ...cached, details: { ...cached.details, hash: typeof hash === 'string' ? BigInt(hash) : null } };
 }
 
-export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
-  const candidates = videos.flatMap((video, sourceIndex) => createCandidates(video, sourceIndex, config));
-  const concurrency = Math.max(1, Math.floor(ensureNumber(config.analysisConcurrency, 3)));
+// Per-frame interest used for peak trimming (see trimToPeak): sharpness,
+// motion and contrast of each sampled frame, mapped the same way as the
+// window-level scores.
+export function frameInterestScores(metrics) {
+  return metrics.slice(0, 90).map((item, index) => {
+    const sharp = clamp((ensureNumber(item.sharpness, 0) - 4) / 18);
+    const contrast = clamp((ensureNumber(item.contrast, 0) - 16) / 42);
+    const motion = index === 0 || !Number.isFinite(item.motion) ? null : item.motion;
+    const motionInterest = motion === null
+      ? 0.5
+      : motion < 1.2
+        ? 0.25
+        : motion < 5
+          ? clamp(motion / 5)
+          : motion <= 34
+            ? 1
+            : clamp(1 - (motion - 34) / 55, 0.25, 1);
+    return Math.round(clamp(sharp * 0.45 + motionInterest * 0.35 + contrast * 0.2) * 1000) / 1000;
+  });
+}
 
-  onLog(`Created ${candidates.length} candidate segment${candidates.length === 1 ? '' : 's'} from ${videos.length} video${videos.length === 1 ? '' : 's'}.`);
-  onLog(`Scoring with ${concurrency} worker${concurrency === 1 ? '' : 's'} in ${config.performanceMode || 'balanced'} mode.`);
-
+// Legacy per-window passes: one ffmpeg per candidate for visual, audio and AI.
+// Kept as the fallback when the single-pass extractor cannot handle a source
+// (unreadable keyframes, exotic container), for MobileNet, and for
+// analysisEngine:'legacy'.
+async function legacyScorePasses(videos, candidates, tools, config, onLog, concurrency) {
   const caches = new Map();
   for (const video of videos) {
     caches.set(video.filePath, await openAnalysisCache(video.filePath));
   }
-  const sampleFps = ensureNumber(config.sampleFps, 2);
+  // Short beats need at least two frames per second to locate a peak and to
+  // measure motion at all; decoding already dominates the cost, so extra
+  // output frames are nearly free.
+  const sampleFps = String(config.clipStyle || 'auto') === 'short'
+    ? Math.max(2, ensureNumber(config.sampleFps, 2))
+    : ensureNumber(config.sampleFps, 2);
+  const visualConfig = sampleFps === ensureNumber(config.sampleFps, 2) ? config : { ...config, sampleFps };
   let visualCacheHits = 0;
 
   const scoredCandidates = await mapLimit(candidates, concurrency, async (candidate, index) => {
+    if (isAborted()) throw abortError();
     const cache = caches.get(candidate.filePath);
     const visualKey = candidateCacheKey('v', candidate, String(sampleFps));
 
@@ -865,7 +1370,7 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
         visualCacheHits += 1;
       } else {
         onLog(`Visual pass ${index + 1}/${candidates.length}: ${path.basename(candidate.filePath)} at ${candidate.start.toFixed(1)}s`);
-        visual = await analyzeVisuals(candidate, tools, config);
+        visual = await analyzeVisuals(candidate, tools, visualConfig);
         cache?.set(visualKey, serializeVisual(visual));
       }
 
@@ -917,6 +1422,7 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
 
     onLog(`Audio pass on ${audioCandidates.length} candidate${audioCandidates.length === 1 ? '' : 's'}.`);
     const audioResults = await mapLimit(audioCandidates, concurrency, async (candidate, index) => {
+      if (isAborted()) throw abortError();
       const cache = caches.get(candidate.filePath);
       // Excitement adds fields to the audio result, so key it separately to
       // avoid returning a cached plain-audio entry that lacks them.
@@ -942,17 +1448,6 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
 
   await assignSimilarityClusters(scoredCandidates, tools, config, onLog);
 
-   for (const candidate of scoredCandidates) {
-     if (candidate.visualScore > 0 && candidate.audioScore > 0) {
-       const attractiveScore = calculateAttractiveScore(
-         candidate.visualScore,
-         candidate.audioScore,
-         candidate.metrics?.visual || {}
-       );
-       candidate.score = attractiveScore;
-     }
-   }
-
   const aiMode = config.aiAnalysisMode || 'off';
   if (aiMode !== 'off') {
     let aiCount = aiMode === 'all' ? scoredCandidates.length : baseShortlistSize;
@@ -961,40 +1456,37 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
     const ranked = [...scoredCandidates].sort((a, b) => b.score - a.score);
     const aiCandidates = ranked.slice(0, aiCount);
 
-    // Guarantee at least one AI-scored candidate per SOURCE VIDEO. Without
-    // this, a video whose best moment misses the shortlist gets no embedding,
-    // and the video-level dedup below silently falls back to a perceptual
-    // hash — which cannot tell "another take of the same rafting run" from a
-    // different scene, so repetitive footage was never grouped. The extra cost
-    // is small (one inference per otherwise-uncovered video).
-    if (config.diversityMode === 'on') {
-      const covered = new Set(aiCandidates.map((candidate) => candidate.filePath));
+    // Guarantee AI-scored candidates per SOURCE VIDEO so dedup and best-of
+    // selection see every video, not just the technical shortlist.
+    const perSourceAi = config.selectionStyle === 'best' ? 3 : config.diversityMode === 'on' ? 1 : 0;
+    if (perSourceAi > 0) {
+      const covered = new Map();
+      for (const candidate of aiCandidates) covered.set(candidate.filePath, (covered.get(candidate.filePath) || 0) + 1);
       let added = 0;
       for (const candidate of ranked) {
-        if (covered.has(candidate.filePath)) continue;
+        const count = covered.get(candidate.filePath) || 0;
+        if (count >= perSourceAi || aiCandidates.includes(candidate)) continue;
         aiCandidates.push(candidate);
-        covered.add(candidate.filePath);
+        covered.set(candidate.filePath, count + 1);
         added += 1;
       }
       if (added) {
-        onLog(`AI coverage: added ${added} clip${added === 1 ? '' : 's'} so every source video has a fingerprint for duplicate detection.`);
+        onLog(`AI coverage: added ${added} clip${added === 1 ? '' : 's'} so every source video is judged by the AI, not just the technical shortlist.`);
       }
     }
 
-    // Backbone selection. CLIP ViT-B/32 (opt-in) understands image *quality* and
-    // appeal — something MobileNetV2 cannot — and yields a stronger 512-d scene
-    // fingerprint. Falls back to MobileNetV2 if CLIP is requested but its bundled
-    // files are missing, so a run never fails over the model choice.
     const useClip = config.aiBackbone === 'clip' && isClipAvailable();
     if (config.aiBackbone === 'clip' && !useClip) {
       onLog('CLIP backbone requested but its model files are unavailable; using MobileNetV2.');
     }
     const scoreFn = useClip ? scoreClipCandidate : scoreLocalAiCandidate;
-    const aiKeyTag = useClip ? 'clip1' : 'ai4';
+    // clip2: results carry people and scene tags; older clip1 entries lack them.
+    const aiKeyTag = useClip ? 'clip2' : 'ai4';
 
     const aiIds = new Map(aiCandidates.map((candidate, index) => [candidate.id, index]));
     onLog(`Local AI pass (${useClip ? 'CLIP ViT-B/32' : 'MobileNetV2'}) on ${aiCandidates.length} candidate${aiCandidates.length === 1 ? '' : 's'}.`);
     const aiResults = await mapLimit(aiCandidates, Math.min(concurrency, 3), async (candidate, index) => {
+      if (isAborted()) throw abortError();
       const cache = caches.get(candidate.filePath);
       const aiKey = candidateCacheKey(aiKeyTag, candidate);
       const cached = cache?.get(aiKey);
@@ -1009,7 +1501,6 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
       }
     });
 
-    const aiWeight = clamp(ensureNumber(config.aiWeight, 0.2), 0, 0.6);
     for (const candidate of scoredCandidates) {
       const aiIndex = aiIds.get(candidate.id);
       if (aiIndex === undefined) continue;
@@ -1018,18 +1509,265 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
       if (Array.isArray(ai.embedding) && ai.embedding.length) candidate.aiEmbedding = ai.embedding;
       if (Number.isFinite(ai.score)) {
         candidate.aiScore = ai.score;
-        candidate.score = clamp(candidate.score * (1 - aiWeight) + ai.score * aiWeight);
+        candidate.aiModel = useClip ? 'clip' : 'mobilenet';
       }
+      if (Number.isFinite(Number(ai.people))) candidate.peopleScore = Number(ai.people);
+      if (Array.isArray(ai.tags) && ai.tags.length) candidate.tags = ai.tags;
     }
 
     refineClustersWithEmbeddings(scoredCandidates, config, onLog);
+  }
+
+  return scoredCandidates;
+}
+
+// Heavier models run only on the candidates that can still win: the top of the
+// appeal ranking plus each source's best window. Faces sharpen the people
+// signal (CLIP's "people" prompt fires on almost any outdoor shot); sound
+// events replace the loudness proxy for excitement.
+async function enrichShortlist(scoredCandidates, tools, config, onLog) {
+  const wantFaces = config.facesInScoring !== false && isFaceDetectorAvailable()
+    && (config.peoplePriority === true || String(config.clipStyle || 'auto') === 'short' || config.selectionStyle === 'best');
+  const wantSounds = config.audioExcitement === true && isSoundModelAvailable();
+  if (!wantFaces && !wantSounds) return;
+
+  const ranked = [...scoredCandidates].filter((candidate) => !isGarbageCandidate(candidate, config)).sort((a, b) => b.score - a.score);
+  const limit = config.performanceMode === 'quality' ? 40 : 24;
+  const shortlist = ranked.slice(0, limit);
+  const covered = new Set(shortlist.map((candidate) => candidate.filePath));
+  for (const candidate of ranked) {
+    if (covered.has(candidate.filePath)) continue;
+    shortlist.push(candidate);
+    covered.add(candidate.filePath);
+  }
+  if (!shortlist.length) return;
+
+  onLog(`Looking closer at ${shortlist.length} moments${wantFaces ? ' for faces' : ''}${wantFaces && wantSounds ? ' and' : ''}${wantSounds ? ' for stand-out sounds' : ''}.`);
+  let facesFound = 0;
+  let soundsFound = 0;
+  await mapLimit(shortlist, Math.max(2, Math.min(4, decodeSlots(config))), async (candidate) => {
+    if (isAborted()) throw abortError();
+    if (wantFaces) {
+      try {
+        const faces = await analyzeFacesInClip(candidate.filePath, tools, { start: candidate.start, duration: candidate.duration, frames: 3 });
+        if (faces && faces.available !== false) {
+          candidate.faceCount = faces.faceCount || 0;
+          candidate.faceArea = ensureNumber(faces.meanFaceArea, 0);
+          candidate.enriched = true;
+          if (candidate.faceCount > 0) {
+            facesFound += 1;
+            // A confirmed face is a stronger people signal than the prompt.
+            candidate.peopleScore = Math.max(ensureNumber(candidate.peopleScore, 0), clamp(0.7 + Math.min(0.3, candidate.faceArea * 6)));
+          } else if (Number.isFinite(candidate.peopleScore)) {
+            // No face seen: temper the prompt's enthusiasm, don't erase it
+            // (distant people in a drone shot are still people).
+            candidate.peopleScore = Math.min(candidate.peopleScore, 0.55);
+          }
+        }
+      } catch {
+        // Faces are a refinement; never fail the run for them.
+      }
+    }
+    if (wantSounds && candidate.hasAudio) {
+      try {
+        const labels = await classifySounds(candidate.filePath, tools, { start: candidate.start, duration: candidate.duration, topK: 8 });
+        const events = soundEventScores(labels);
+        candidate.sounds = events;
+        candidate.enriched = true;
+        if (Number.isFinite(events.excitement)) {
+          candidate.audioExcitement = Math.max(ensureNumber(candidate.audioExcitement, 0), events.excitement);
+          if (events.excitement >= 0.5) soundsFound += 1;
+        }
+        if (Number.isFinite(events.speech) && events.speech >= 0.5) candidate.speechDetected = true;
+      } catch {
+        // Sound events are a refinement; never fail the run for them.
+      }
+    }
+  });
+  rankWithinPool(scoredCandidates, 'peopleScore', 'peopleRank');
+  const notes = [wantFaces ? `${facesFound} with faces` : null, wantSounds ? `${soundsFound} with a stand-out sound` : null].filter(Boolean);
+  if (notes.length) onLog(`Closer look: ${notes.join(', ')}.`);
+}
+
+// Single-pass path: decode each source once (features.js), then score every
+// candidate window from the per-frame series. Every window is scored by the AI,
+// not just a shortlist, and overlapping windows cost nothing extra. Sources the
+// extractor cannot handle fall back to the legacy passes.
+async function scoreWithSourceFeatures(videos, candidates, tools, config, onLog, { slots, threads }) {
+  const wantAi = (config.aiAnalysisMode || 'off') !== 'off' && config.aiBackbone !== 'mobilenet' && isClipAvailable();
+  const featuresByFile = new Map();
+  let done = 0;
+  await mapLimit(videos, slots, async (video) => {
+    if (isAborted()) throw abortError();
+    try {
+      const features = await extractSourceFeatures(video, tools, config, { onLog, ai: wantAi, threads, hwaccel: config.decodeAccel || null });
+      featuresByFile.set(video.filePath, features);
+      done += 1;
+      const frames = features.frames?.times?.length || 0;
+      onLog(`Analysed ${done}/${videos.length}: ${video.name} (${frames} ${features.plan.mode === 'keyframes' ? 'keyframes' : 'frames'}${features.ai ? `, ${features.ai.times.length} judged by the AI` : ''}${features.fromCache ? ', from cache' : `, ${(features.extractedMs / 1000).toFixed(1)} s`}).`);
+    } catch (error) {
+      if (error?.aborted) throw error;
+      done += 1;
+      onLog(`Single-pass analysis could not read ${video.name} (${String(error.message || error).split('\n')[0].slice(0, 160)}); scoring its windows the slow way.`);
+    }
+  });
+
+  const scored = [];
+  const leftovers = [];
+  for (const candidate of candidates) {
+    const features = featuresByFile.get(candidate.filePath);
+    if (!features) {
+      leftovers.push(candidate);
+      continue;
+    }
+    const end = candidate.start + candidate.duration;
+    const visualWindow = windowVisual(features, candidate.start, end);
+    if (!visualWindow || !visualWindow.metrics.length) {
+      leftovers.push(candidate);
+      continue;
+    }
+    const visual = scoreVisualMetrics(visualWindow.metrics);
+    visual.details.hash = visualWindow.hash;
+    visual.details.sampleFps = visualWindow.sampleFps;
+    visual.details.frameScores = frameInterestScores(visualWindow.metrics);
+
+    const audio = windowAudio(features, candidate.start, end);
+    const audioScore = audio ? scoreAudio(audio) : DEFAULT_AUDIO_SCORE;
+    const scoredCandidate = {
+      ...candidate,
+      visualScore: visual.score,
+      audioScore,
+      score: combineScores(visual.score, audioScore),
+      metrics: {
+        visual: visual.details,
+        audio: audio ? { meanVolume: audio.meanVolume, maxVolume: audio.maxVolume, excitement: audio.excitement } : null
+      }
+    };
+    if (audio && Number.isFinite(audio.excitement)) scoredCandidate.audioExcitement = audio.excitement;
+
+    const ai = wantAi ? windowAi(features, candidate.start, end) : null;
+    if (ai) {
+      scoredCandidate.metrics.ai = { score: ai.quality, quality: ai.quality, people: ai.people, frames: ai.frames, model: ai.model };
+      scoredCandidate.aiEmbedding = ai.embedding;
+      if (Number.isFinite(ai.quality)) {
+        scoredCandidate.aiScore = ai.quality;
+        scoredCandidate.aiModel = 'clip';
+      }
+      if (Number.isFinite(ai.people)) scoredCandidate.peopleScore = ai.people;
+      if (Array.isArray(ai.tags) && ai.tags.length) scoredCandidate.tags = ai.tags;
+    }
+    scored.push(scoredCandidate);
+  }
+
+  if (leftovers.length) {
+    const leftoverFiles = new Set(leftovers.map((candidate) => candidate.filePath));
+    const legacy = await legacyScorePasses(videos.filter((video) => leftoverFiles.has(video.filePath)), leftovers, tools, config, onLog, Math.max(2, slots));
+    scored.push(...legacy);
+  }
+
+  const order = new Map(candidates.map((candidate, index) => [candidate.id, index]));
+  scored.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+  await assignSimilarityClusters(scored, tools, config, onLog);
+  refineClustersWithEmbeddings(scored, config, onLog);
+  return scored;
+}
+
+// Opt-in shot detection: candidate windows also start at every detected scene
+// change, so a moment is never split by a cut. Decodes every frame, hence
+// off by default.
+async function attachShotBoundaries(videos, tools, config, onLog) {
+  if (config.shotDetection !== true) return videos;
+  if (!isShotDetectorAvailable()) {
+    onLog('Scene-change detection requested but its model is not bundled; using the regular grid.');
+    return videos;
+  }
+  onLog('Finding scene changes in every video (this decodes every frame).');
+  return mapLimit(videos, Math.max(1, Math.min(3, decodeSlots(config))), async (video) => {
+    if (isAborted()) throw abortError();
+    try {
+      const { boundaries } = await detectShotBoundaries(video.filePath, tools, { onLog: () => {} });
+      return { ...video, shotBoundaries: boundaries.filter((time) => time > 0.5 && time < video.duration - 0.5) };
+    } catch (error) {
+      onLog(`Scene changes skipped for ${video.name} (${String(error.message || error).split('\n')[0].slice(0, 120)}).`);
+      return video;
+    }
+  });
+}
+
+export function alignCandidatesToShots(candidates, video, config) {
+  const boundaries = Array.isArray(video.shotBoundaries) ? video.shotBoundaries : [];
+  if (!boundaries.length || !candidates.length) return candidates;
+  const windowSeconds = candidates[0].windowSeconds || ensureNumber(config.segmentSeconds, 12);
+  const minUsable = Math.max(0.6, Math.min(ensureNumber(config.minSegmentSeconds, 2), windowSeconds));
+  const starts = new Set(candidates.map((candidate) => Math.round(candidate.start * 10) / 10));
+  const extra = [];
+  for (const boundary of boundaries) {
+    const start = Math.round(boundary * 100) / 100;
+    if ([...starts].some((existing) => Math.abs(existing - start) < 0.5)) continue;
+    const nextBoundary = boundaries.find((time) => time > boundary + minUsable);
+    const end = Math.min(video.duration - ensureNumber(config.trimTailSeconds, 0.75), start + windowSeconds, nextBoundary ?? Infinity);
+    if (end - start < minUsable) continue;
+    extra.push({ ...candidates[0], id: `${candidates[0].sourceIndex}:${start.toFixed(2)}`, start, duration: end - start, atShotBoundary: true });
+    starts.add(Math.round(start * 10) / 10);
+  }
+  return [...candidates, ...extra].sort((a, b) => a.start - b.start);
+}
+
+export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
+  const videosWithShots = await attachShotBoundaries(videos, tools, config, onLog);
+  const candidates = videosWithShots.flatMap((video, sourceIndex) => alignCandidatesToShots(createCandidates(video, sourceIndex, config), video, config));
+  const profile = machineProfile();
+  const fourK = isFourK(videos);
+  const slots = decodeSlots(config, profile, { fourK });
+  const threads = decodeThreads(slots, profile);
+  const explicitConcurrency = Math.floor(ensureNumber(config.analysisConcurrency, 0));
+  const concurrency = explicitConcurrency > 0 ? explicitConcurrency : slots;
+
+  onLog(`Created ${candidates.length} candidate segment${candidates.length === 1 ? '' : 's'} from ${videos.length} video${videos.length === 1 ? '' : 's'}.`);
+
+  const engine = String(config.analysisEngine || 'single-pass').toLowerCase();
+  const aiOn = (config.aiAnalysisMode || 'off') !== 'off';
+  const singlePass = engine !== 'legacy' && !(aiOn && config.aiBackbone === 'mobilenet');
+  let scoredCandidates;
+  if (singlePass) {
+    onLog(`Machine: ${describeProfile(profile, { decodeSlots: slots, decodeThreads: threads })}. One decode pass per video, ${config.performanceMode || 'balanced'} mode.`);
+    scoredCandidates = await scoreWithSourceFeatures(videos, candidates, tools, config, onLog, { slots, threads });
+  } else {
+    onLog(`Scoring with ${concurrency} worker${concurrency === 1 ? '' : 's'} in ${config.performanceMode || 'balanced'} mode (per-window passes).`);
+    scoredCandidates = await legacyScorePasses(videos, candidates, tools, config, onLog, concurrency);
+  }
+
+  // Final ranking signal: appeal, not just cleanliness (see computeAppealScore).
+  rankWithinPool(scoredCandidates, 'aiScore', 'aiRank');
+  rankWithinPool(scoredCandidates, 'peopleScore', 'peopleRank');
+  for (const candidate of scoredCandidates) {
+    candidate.technicalScore = candidate.visualScore;
+    candidate.score = computeAppealScore(candidate, config);
+  }
+
+  // Enrichment on the shortlist with the heavier offline models: real face
+  // counts (people-first cuts, reels) and sound events (exciting moments).
+  await enrichShortlist(scoredCandidates, tools, config, onLog);
+  for (const candidate of scoredCandidates) {
+    if (candidate.enriched) candidate.score = computeAppealScore(candidate, config);
+  }
+  annotateClusterSizes(scoredCandidates);
+  {
+    const withAi = scoredCandidates.filter((candidate) => Number.isFinite(Number(candidate.aiScore))).length;
+    const withPeople = scoredCandidates.filter((candidate) => Number(candidate.peopleScore) >= 0.55).length;
+    onLog(`Appeal ranking: ${scoredCandidates.length} moments scored${withAi ? `, ${withAi} judged by the AI` : ''}${withPeople ? `, ${withPeople} with people in frame` : ''}.`);
   }
 
   applyTasteModel(scoredCandidates, config, onLog);
   applyRepresentativeness(scoredCandidates, config, onLog);
   applyAudioExcitement(scoredCandidates, config, onLog);
 
-  const deduplicated = groupAndFilterDuplicateVideos(scoredCandidates, config, onLog);
+  // Best-of selection caps repeats per scene itself and must never lose a
+  // video that might hold the single best moment, so whole-video dedup only
+  // applies to journey cuts.
+  const deduplicated = config.selectionStyle === 'best'
+    ? scoredCandidates
+    : groupAndFilterDuplicateVideos(scoredCandidates, config, onLog);
 
   await flushAnalysisCaches();
   return deduplicated;

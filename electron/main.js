@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell, protocol } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, protocol, Notification, powerSaveBlocker } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,8 +35,97 @@ protocol.registerSchemesAsPrivileged([
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_NAME = 'Meera Edits';
 const jobs = new Map();
+// Per-job controls that must never travel over IPC (AbortController, power
+// blocker id), kept beside the serialisable job record.
+const jobControls = new Map();
 let pendingTimelineEdit = null;
 const allowedMediaPaths = new Set();
+
+// Settings and recent projects live in the per-user app data folder so the
+// form, the last folders and the last results are remembered between launches.
+function settingsPath() {
+  return path.join(app.getPath('userData'), 'settings.json');
+}
+
+function readSettings() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSettings(next) {
+  try {
+    fs.mkdirSync(path.dirname(settingsPath()), { recursive: true });
+    fs.writeFileSync(settingsPath(), JSON.stringify(next, null, 2), 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function rememberRecent(entry) {
+  const settings = readSettings();
+  const recents = Array.isArray(settings.recents) ? settings.recents : [];
+  const filtered = recents.filter((item) => item && item.output !== entry.output);
+  settings.recents = [entry, ...filtered].slice(0, 8);
+  writeSettings(settings);
+}
+
+// Overall progress for the taskbar. Stage weights are rough shares of wall
+// time; a stage not started yet still counts, so the bar cannot leap to 100%
+// after scanning. Multi-variant runs reuse stage ids and simply cycle.
+const STAGE_WEIGHTS = { scan: 3, analysis: 37, 'render-segments': 40, transitions: 10, 'audio-mix': 3, finalize: 7 };
+
+function overallProgress(job) {
+  let weightSum = 0;
+  let acc = 0;
+  const seen = new Set();
+  for (const item of job.progress || []) {
+    const weight = STAGE_WEIGHTS[item.id];
+    if (!weight) continue;
+    seen.add(item.id);
+    weightSum += weight;
+    acc += weight * (item.status === 'done' ? 100 : Math.max(0, Math.min(100, Number(item.percent) || 0)));
+  }
+  for (const [id, weight] of Object.entries(STAGE_WEIGHTS)) {
+    if (!seen.has(id)) weightSum += weight;
+  }
+  return weightSum ? acc / weightSum / 100 : 0;
+}
+
+function setTaskbarProgress(value, mode) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    try {
+      win.setProgressBar(value, mode ? { mode } : undefined);
+    } catch {
+      // Not every platform supports every mode.
+    }
+  }
+}
+
+function notify(title, body, onClick) {
+  try {
+    if (!Notification.isSupported()) return;
+    const notification = new Notification({ title, body });
+    if (onClick) notification.on('click', onClick);
+    notification.show();
+  } catch {
+    // Notifications are a convenience, never a requirement.
+  }
+}
+
+function focusMainWindow() {
+  const win = BrowserWindow.getAllWindows()[0];
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+}
 
 function publicPath(fileName) {
   return path.resolve(__dirname, '..', 'public', fileName);
@@ -93,7 +182,7 @@ function notifyRenderer(jobId) {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     win.webContents.executeJavaScript(
-      `if (typeof currentJobId !== 'undefined' && currentJobId === '${jobId}' && typeof pollJob === 'function') pollJob('${jobId}');`
+      `if (window.__meera && typeof window.__meera.poll === 'function') window.__meera.poll('${jobId}');`
     ).catch(() => {});
   }
 }
@@ -114,9 +203,9 @@ function updateJobProgress(job, event) {
   else job.progress.push(next);
 }
 
-function rememberTimelineMedia(timeline = []) {
+function rememberTimelineMedia(timeline = [], rejected = []) {
   allowedMediaPaths.clear();
-  for (const segment of timeline) {
+  for (const segment of [...timeline, ...rejected]) {
     if (!segment?.filePath) continue;
     allowedMediaPaths.add(path.resolve(segment.filePath));
   }
@@ -138,19 +227,70 @@ function timelineReviewPayload(timeline = []) {
     editRemoved: Boolean(segment.editRemoved),
     score: Number(segment.score || 0),
     aiScore: Number.isFinite(Number(segment.aiScore)) ? Number(segment.aiScore) : null,
+    peopleScore: Number.isFinite(Number(segment.peopleScore)) ? Number(segment.peopleScore) : null,
+    tags: Array.isArray(segment.tags) ? segment.tags.map((tag) => (typeof tag === 'string' ? tag : tag.id)).filter(Boolean) : [],
+    bucket: segment.bucket || null,
+    reasons: Array.isArray(segment.reasons) ? segment.reasons : [],
+    isHook: Boolean(segment.isHook),
+    isCloser: Boolean(segment.isCloser),
+    isRecap: Boolean(segment.isRecap),
+    restored: Boolean(segment.restored),
     orientation: segment.orientation || 'unknown',
     musicNeeded: Boolean(segment.musicNeeded)
   }));
 }
 
-function mergeTimelineEdits(baseTimeline = [], editTimeline = []) {
+// Clips the selector left out, with the reason, so the review screen can offer
+// them back. Already plain JSON (see explainRejections in the analyzer).
+function rejectedReviewPayload(rejected = [], timeline = []) {
+  const inTimeline = new Set(timeline.map((segment) => segment.id));
+  return rejected
+    .filter((item) => item && !inTimeline.has(item.id))
+    .map((item) => ({
+      id: item.id,
+      filePath: item.filePath,
+      sourceName: item.sourceName,
+      start: Number(item.start || 0),
+      duration: Number(item.duration || 0),
+      score: Number(item.score || 0),
+      aiScore: Number.isFinite(Number(item.aiScore)) ? Number(item.aiScore) : null,
+      orientation: item.orientation || 'unknown',
+      bucket: item.bucket || null,
+      reasons: Array.isArray(item.reasons) ? item.reasons : [],
+      skipReason: item.skipReason || ''
+    }));
+}
+
+function mergeTimelineEdits(baseTimeline = [], editTimeline = [], rejected = []) {
   const editsByIndex = new Map();
   for (const edit of editTimeline || []) {
     const index = Number(edit?.editIndex);
     if (Number.isInteger(index) && index >= 0) editsByIndex.set(index, edit);
   }
 
-  return baseTimeline.map((segment, index) => {
+  // Clips the user added back from the skipped list arrive as new entries that
+  // reference the rejected candidate by id. They join the timeline once; later
+  // updates reach them by editIndex like any other clip.
+  const restoredAdditions = [];
+  for (const edit of editTimeline || []) {
+    if (!edit?.restoredId) continue;
+    if (baseTimeline.some((segment) => segment.id === edit.restoredId)) continue;
+    if (restoredAdditions.some((segment) => segment.id === edit.restoredId)) continue;
+    const source = rejected.find((item) => item.id === edit.restoredId);
+    if (!source) continue;
+    const { skipReason, ...candidate } = source;
+    restoredAdditions.push({
+      ...candidate,
+      editStart: Number(candidate.start || 0),
+      editDuration: Number(candidate.duration || 0),
+      editRemoved: Boolean(edit.editRemoved),
+      restored: true
+    });
+  }
+
+  const merged = [...baseTimeline, ...restoredAdditions.map((segment, offset) => ({ ...segment, editIndex: baseTimeline.length + offset }))];
+
+  return merged.map((segment, index) => {
     const edit = editsByIndex.get(index);
     if (!edit) return segment;
 
@@ -171,11 +311,31 @@ function mergeTimelineEdits(baseTimeline = [], editTimeline = []) {
 
     return {
       ...segment,
+      editIndex: index,
       editStart,
       editDuration,
       editRemoved: Boolean(edit.editRemoved)
     };
   });
+}
+
+function primaryOutputs(result) {
+  if (Array.isArray(result?.variants) && result.variants.length) {
+    return result.variants.map((variant) => variant.render?.outputPath || variant.output).filter(Boolean);
+  }
+  return result?.render?.outputPath ? [result.render.outputPath] : [];
+}
+
+function finishJobControls(id) {
+  const controls = jobControls.get(id);
+  if (controls?.blockerId !== null && controls?.blockerId !== undefined) {
+    try {
+      if (powerSaveBlocker.isStarted(controls.blockerId)) powerSaveBlocker.stop(controls.blockerId);
+    } catch {
+      // Best effort.
+    }
+  }
+  jobControls.delete(id);
 }
 
 function startJob(config) {
@@ -193,11 +353,23 @@ function startJob(config) {
 
   jobs.set(id, job);
 
+  const abort = new AbortController();
+  let blockerId = null;
+  try {
+    // A render must not be interrupted by the machine going to sleep.
+    blockerId = powerSaveBlocker.start('prevent-app-suspension');
+  } catch {
+    blockerId = null;
+  }
+  jobControls.set(id, { abort, blockerId });
+
   job.logs.push({ at: new Date().toISOString(), message: 'Job created. Starting analysis.' });
+  setTaskbarProgress(0.01);
 
   const useTimelineEdit = config.timelineEdit === true;
 
   const callbacks = {
+    signal: abort.signal,
     onLog: (message) => {
       job.logs.push({
         at: new Date().toISOString(),
@@ -207,20 +379,42 @@ function startJob(config) {
     },
     onProgress: (event) => {
       updateJobProgress(job, event);
+      if (job.status === 'running') setTaskbarProgress(Math.max(0.01, overallProgress(job)));
     },
-    onTimelineReady: useTimelineEdit ? async (timeline) => {
+    onDraftReady: (draftPath) => {
+      job.draft = draftPath;
+      notify('Quick preview ready', 'The full-quality render continues in the background.', () => {
+        focusMainWindow();
+        shell.openPath(draftPath);
+      });
+      notifyRenderer(id);
+    },
+    onTimelineReady: useTimelineEdit ? async (timeline, extra = {}) => {
       job.status = 'timeline-edit';
-      pendingTimelineEdit = { jobId: id, timeline: timeline.map((s, i) => ({
-        ...s,
-        editIndex: i,
-        editStart: s.start,
-        editDuration: s.duration,
-        editRemoved: false
-      })) };
-      rememberTimelineMedia(pendingTimelineEdit.timeline);
+      pendingTimelineEdit = {
+        jobId: id,
+        timeline: timeline.map((s, i) => ({
+          ...s,
+          editIndex: i,
+          editStart: s.start,
+          editDuration: s.duration,
+          editRemoved: false
+        })),
+        rejected: Array.isArray(extra.rejected) ? extra.rejected : []
+      };
+      rememberTimelineMedia(pendingTimelineEdit.timeline, pendingTimelineEdit.rejected);
+      setTaskbarProgress(overallProgress(job), 'paused');
+      notify('Your clips are ready to review', `${timeline.length} moments picked. Keep, trim or swap them, then render.`, focusMainWindow);
       notifyRenderer(id);
       return new Promise((resolve) => {
         const checkInterval = setInterval(() => {
+          if (abort.signal.aborted) {
+            clearInterval(checkInterval);
+            pendingTimelineEdit = null;
+            allowedMediaPaths.clear();
+            resolve(null);
+            return;
+          }
           if (pendingTimelineEdit && pendingTimelineEdit.confirmed) {
             clearInterval(checkInterval);
             const edited = pendingTimelineEdit.timeline
@@ -232,6 +426,7 @@ function startJob(config) {
               }));
             pendingTimelineEdit = null;
             allowedMediaPaths.clear();
+            setTaskbarProgress(overallProgress(job));
             resolve(edited);
           }
         }, 200);
@@ -244,19 +439,44 @@ function startJob(config) {
       job.status = 'done';
       job.result = result;
       job.finishedAt = new Date().toISOString();
+      finishJobControls(id);
+      setTaskbarProgress(-1);
+      const outputs = primaryOutputs(result);
+      const primary = Array.isArray(result?.variants) && result.variants.length ? result.variants[0] : result;
+      if (outputs.length) {
+        rememberRecent({
+          input: config.input,
+          output: outputs[0],
+          outputs,
+          finishedAt: job.finishedAt,
+          clips: primary?.selected?.length || 0,
+          durationLabel: primary?.selectedDurationLabel || ''
+        });
+        notify('Your video is ready', outputs.length > 1 ? `${outputs.length} files exported.` : path.basename(outputs[0]), () => {
+          focusMainWindow();
+          shell.showItemInFolder(outputs[0]);
+        });
+      } else {
+        notify('Meera Edits finished', 'Dry run complete. Nothing was rendered.', focusMainWindow);
+      }
     }).catch((error) => {
-      job.status = 'error';
-      job.error = error.message;
+      const stopped = Boolean(error?.aborted) || abort.signal.aborted;
+      job.status = stopped ? 'cancelled' : 'error';
+      job.error = stopped ? 'Stopped.' : error.message;
+      job.logs.push({ at: new Date().toISOString(), message: stopped ? 'Stopped. Finished clips are kept in the resume cache, so running again picks up where this left off.' : `Failed: ${error.message}` });
       updateJobProgress(job, {
-        id: 'error',
-        label: 'Error',
-        detail: error.message,
+        id: stopped ? 'stopped' : 'error',
+        label: stopped ? 'Stopped' : 'Error',
+        detail: stopped ? 'stopped by you' : error.message,
         current: 1,
         total: 1,
         percent: 100,
-        status: 'error'
+        status: stopped ? 'done' : 'error'
       });
       job.finishedAt = new Date().toISOString();
+      finishJobControls(id);
+      setTaskbarProgress(-1);
+      if (!stopped) notify('Meera Edits could not finish', String(error.message || '').split('\n')[0], focusMainWindow);
     });
   }, 300);
 
@@ -282,22 +502,47 @@ ipcMain.handle('get-job', async (_event, id) => {
   if (job.status === 'timeline-edit' && pendingTimelineEdit && pendingTimelineEdit.jobId === id) {
     return {
       ...job,
-      pendingTimeline: timelineReviewPayload(pendingTimelineEdit.timeline)
+      pendingTimeline: timelineReviewPayload(pendingTimelineEdit.timeline),
+      pendingRejected: rejectedReviewPayload(pendingTimelineEdit.rejected, pendingTimelineEdit.timeline)
     };
   }
   return job;
 });
 
+ipcMain.handle('cancel-job', async (_event, id) => {
+  const job = jobs.get(id);
+  const controls = jobControls.get(id);
+  if (!job || !controls) return { ok: false, error: 'Job not found or already finished.' };
+  if (job.status !== 'running' && job.status !== 'timeline-edit') return { ok: false, error: 'Job is not running.' };
+  job.logs.push({ at: new Date().toISOString(), message: 'Stop requested. Finishing the current step and stopping.' });
+  controls.abort.abort();
+  return { ok: true };
+});
+
+ipcMain.handle('get-settings', async () => readSettings());
+
+ipcMain.handle('save-settings', async (_event, patch = {}) => {
+  const current = readSettings();
+  const next = { ...current, ...(patch && typeof patch === 'object' ? patch : {}) };
+  return { ok: writeSettings(next), settings: next };
+});
+
+ipcMain.handle('show-in-folder', async (_event, targetPath) => {
+  if (!targetPath) return false;
+  shell.showItemInFolder(path.resolve(String(targetPath)));
+  return true;
+});
+
 ipcMain.handle('timeline-edit-update', async (_event, { jobId, timeline }) => {
   if (pendingTimelineEdit && pendingTimelineEdit.jobId === jobId) {
-    pendingTimelineEdit.timeline = mergeTimelineEdits(pendingTimelineEdit.timeline, timeline);
+    pendingTimelineEdit.timeline = mergeTimelineEdits(pendingTimelineEdit.timeline, timeline, pendingTimelineEdit.rejected);
   }
   return { ok: true };
 });
 
 ipcMain.handle('timeline-edit-confirm', async (_event, { jobId, timeline }) => {
   if (pendingTimelineEdit && pendingTimelineEdit.jobId === jobId) {
-    pendingTimelineEdit.timeline = mergeTimelineEdits(pendingTimelineEdit.timeline, timeline);
+    pendingTimelineEdit.timeline = mergeTimelineEdits(pendingTimelineEdit.timeline, timeline, pendingTimelineEdit.rejected);
     pendingTimelineEdit.confirmed = true;
     const job = jobs.get(jobId);
     if (job) {
@@ -332,12 +577,60 @@ ipcMain.handle('timeline-edit-cancel', async (_event, { jobId }) => {
 // window. Proxies are cached by source signature and reused across sessions.
 const previewCacheDir = path.join(os.tmpdir(), 'meera-edits', 'preview-cache');
 
+function inReviewSession(resolvedPath) {
+  if (!pendingTimelineEdit) return false;
+  const matches = (segment) => segment?.filePath && path.resolve(segment.filePath) === resolvedPath;
+  return Boolean(pendingTimelineEdit.timeline?.some(matches) || pendingTimelineEdit.rejected?.some(matches));
+}
+
+// One small JPEG per review card, taken from the middle of the clip's window
+// and cached next to the preview proxies. The renderer can't read footage
+// directly, so this is how cards get a picture instead of a file name.
+ipcMain.handle('timeline-thumbnail', async (_event, payload = {}) => {
+  const resolved = path.resolve(String(payload.filePath || ''));
+  const start = Math.max(0, Number(payload.start) || 0);
+  const duration = Math.max(0.1, Number(payload.duration) || 0);
+  if (!inReviewSession(resolved)) return { error: 'This clip is not part of the current review session.' };
+
+  let signature = '0';
+  try {
+    const stat = await fs.promises.stat(resolved);
+    signature = `${Math.round(stat.mtimeMs)}:${stat.size}`;
+  } catch {
+    return { error: 'The source file could not be read.' };
+  }
+
+  const at = start + Math.min(duration / 2, 2.5);
+  const key = crypto.createHash('sha1').update(`thumb|${resolved}|${signature}|${at.toFixed(2)}`).digest('hex');
+  const thumbPath = path.join(previewCacheDir, `${key}.jpg`);
+  if (!fs.existsSync(thumbPath)) {
+    await fs.promises.mkdir(previewCacheDir, { recursive: true });
+    const buildPath = `${thumbPath}.tmp.jpg`;
+    try {
+      await runProcess(resolveFfmpegPath(), [
+        '-hide_banner', '-y', '-v', 'error',
+        '-ss', at.toFixed(3),
+        '-i', resolved,
+        '-frames:v', '1',
+        '-vf', 'scale=360:-2',
+        '-q:v', '5',
+        '-f', 'image2', buildPath
+      ], { timeoutMs: 60_000 });
+      await fs.promises.rename(buildPath, thumbPath);
+    } catch (error) {
+      await fs.promises.unlink(buildPath).catch(() => {});
+      return { error: `Thumbnail could not be generated: ${String(error.message || error).split('\n')[0]}` };
+    }
+  }
+  allowedMediaPaths.add(path.resolve(thumbPath));
+  return { path: thumbPath };
+});
+
 ipcMain.handle('timeline-preview', async (_event, payload = {}) => {
   const resolved = path.resolve(String(payload.filePath || ''));
   const start = Math.max(0, Number(payload.start) || 0);
   const duration = Math.min(600, Math.max(0.2, Number(payload.duration) || 0));
-  const inSession = pendingTimelineEdit?.timeline?.some((segment) => path.resolve(segment.filePath) === resolved);
-  if (!inSession) return { error: 'This clip is not part of the current review session.' };
+  if (!inReviewSession(resolved)) return { error: 'This clip is not part of the current review session.' };
 
   let signature = '0';
   try {
@@ -412,6 +705,9 @@ ipcMain.handle('open-path', async (_event, targetPath) => {
 });
 
 app.whenReady().then(() => {
+  // Windows routes toast notifications through the app user model id; without
+  // it they never show.
+  app.setAppUserModelId('com.meera.edits');
   if (app.isPackaged) {
     Menu.setApplicationMenu(null);
   }
@@ -438,7 +734,13 @@ app.whenReady().then(() => {
 
     const total = stat.size;
     const rangeHeader = request.headers.get('range');
-    const baseHeaders = { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes' };
+    const extension = path.extname(resolved).toLowerCase();
+    const contentType = extension === '.jpg' || extension === '.jpeg'
+      ? 'image/jpeg'
+      : extension === '.png'
+        ? 'image/png'
+        : 'video/mp4';
+    const baseHeaders = { 'Content-Type': contentType, 'Accept-Ranges': 'bytes' };
 
     if (rangeHeader) {
       const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);

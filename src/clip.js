@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runProcess } from './ffmpeg.js';
 import { clamp } from './utils.js';
+import { inferenceThreads } from './hardware.js';
 
 // Upgraded AI backbone: OpenAI CLIP ViT-B/32 (int8 ONNX, MIT-licensed).
 //
@@ -57,13 +58,56 @@ async function loadSession() {
       const model = assetPath('vision_model_int8.onnx');
       if (!existsSync(model)) throw new Error('CLIP vision model is unavailable.');
       const ort = await import('onnxruntime-node');
-      return { ort, session: await ort.InferenceSession.create(model, { executionProviders: ['cpu'] }) };
+      // CPU is the right provider for this int8 model: measured on an RTX A400,
+      // DirectML ran it 6-20x SLOWER (int8 falls back to dequantised kernels).
+      // Leave half the cores to the ffmpeg decoders that run alongside.
+      const session = await ort.InferenceSession.create(model, {
+        executionProviders: ['cpu'],
+        graphOptimizationLevel: 'all',
+        executionMode: 'sequential',
+        intraOpNumThreads: inferenceThreads(),
+        interOpNumThreads: 1
+      });
+      return { ort, session };
     })().catch((error) => {
       sessionPromise = null;
       throw error;
     });
   }
   return sessionPromise;
+}
+
+// Batched embedding of many 224x224 rgb24 frames: one session.run per batch of
+// 16 (dynamic batch dimension). Measured 6.6 ms/frame batched vs 10.6 ms at
+// batch 1 on the i7-14700. Returns per-frame embeddings, quality, people and
+// scene tags.
+export const EMBED_BATCH = 16;
+export async function embedClipFrames(frames, options = {}) {
+  const { ort, session } = await loadSession();
+  const prompts = loadPrompts();
+  const inputName = session.inputNames[0];
+  const outputName = session.outputNames[0];
+  const out = { embeddings: [], quality: [], people: [], tags: [] };
+  for (let offset = 0; offset < frames.length; offset += EMBED_BATCH) {
+    const batch = frames.slice(offset, offset + EMBED_BATCH);
+    const data = new Float32Array(batch.length * MODEL_BYTES);
+    for (let index = 0; index < batch.length; index += 1) data.set(toTensorData(batch[index]), index * MODEL_BYTES);
+    const tensor = new ort.Tensor('float32', data, [batch.length, 3, MODEL_HEIGHT, MODEL_WIDTH]);
+    const result = await session.run({ [inputName]: tensor });
+    const raw = result[outputName];
+    const dim = raw.dims[raw.dims.length - 1];
+    for (let index = 0; index < batch.length; index += 1) {
+      const emb = l2normalize(Array.from(raw.data.subarray(index * dim, (index + 1) * dim), Number));
+      out.embeddings.push(emb.map((v) => Math.round(v * 1e4) / 1e4));
+      const q = qualityScore(emb, prompts);
+      out.quality.push(Number.isFinite(q) ? Math.round(q * 1000) / 1000 : null);
+      const p = peopleScore(emb, prompts);
+      out.people.push(Number.isFinite(p) ? Math.round(p * 1000) / 1000 : null);
+      out.tags.push(sceneTagScores(emb, prompts, 3).map((tag) => ({ ...tag, score: Math.round(tag.score * 1000) / 1000 })));
+    }
+    if (options.onProgress) options.onProgress(Math.min(frames.length, offset + batch.length), frames.length);
+  }
+  return out;
 }
 
 // rgb24 HWC uint8 -> CLIP-normalized CHW float32.
@@ -122,6 +166,46 @@ function contentScore(embedding, prompts) {
   return clamp((mean - 0.15) / 0.15);
 }
 
+// Probability that people are in frame: softmax over the bundled people/no-
+// people prompt pair (the same pair person-aware reframing uses). Free, since
+// the embedding is already computed.
+function peopleScore(embedding, prompts) {
+  const pair = prompts.people;
+  if (!pair?.pos || !pair?.neg) return null;
+  const scale = Number(prompts.logitScale) || 100;
+  const lp = scale * cosine(embedding, pair.pos);
+  const ln = scale * cosine(embedding, pair.neg);
+  const m = Math.max(lp, ln);
+  const ep = Math.exp(lp - m);
+  const en = Math.exp(ln - m);
+  return clamp(ep / (ep + en));
+}
+
+// Scene tags: softmax over the bundled scene-label prompts (beach, mountains,
+// party, dog...). Returns the top few labels with probabilities; the labels
+// name clips in the review, split chapters and feed the suggested title.
+export function sceneTagScores(embedding, prompts, topK = 3) {
+  const scenes = Array.isArray(prompts.scenes) ? prompts.scenes : [];
+  if (!scenes.length) return [];
+  const scale = Number(prompts.logitScale) || 100;
+  const logits = scenes.map((scene) => scale * cosine(embedding, scene.emb));
+  const max = Math.max(...logits);
+  const exps = logits.map((value) => Math.exp(value - max));
+  const sum = exps.reduce((s, v) => s + v, 0) || 1;
+  return scenes
+    .map((scene, index) => ({ id: scene.id, group: scene.group, score: exps[index] / sum }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, topK);
+}
+
+export function hasSceneTags() {
+  try {
+    return Array.isArray(loadPrompts().scenes) && loadPrompts().scenes.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 // Same signature/return shape as scoreLocalAiCandidate in ai.js, so the analyzer
 // can swap backbones transparently. `score` is the CLIP quality score; the
 // 512-d image embedding replaces the MobileNet fingerprint for similarity.
@@ -146,17 +230,25 @@ export async function scoreClipCandidate(candidate, tools) {
   let embeddingSum = null;
   const qualityScores = [];
   const contentScores = [];
+  const peopleScores = [];
+  // One batched run for all sampled frames instead of one run per frame.
+  const batchData = new Float32Array(frameCount * MODEL_BYTES);
   for (let index = 0; index < frameCount; index += 1) {
-    const rgb = frame.stdout.subarray(index * MODEL_BYTES, (index + 1) * MODEL_BYTES);
-    const tensor = new ort.Tensor('float32', toTensorData(rgb), [1, 3, MODEL_HEIGHT, MODEL_WIDTH]);
-    const outputs = await session.run({ [inputName]: tensor });
-    const raw = outputs[outputName]?.data;
-    if (!raw || !raw.length) continue;
+    batchData.set(toTensorData(frame.stdout.subarray(index * MODEL_BYTES, (index + 1) * MODEL_BYTES)), index * MODEL_BYTES);
+  }
+  const batchOutputs = await session.run({ [inputName]: new ort.Tensor('float32', batchData, [frameCount, 3, MODEL_HEIGHT, MODEL_WIDTH]) });
+  const batchRaw = batchOutputs[outputName];
+  const embeddingDim = batchRaw?.dims?.[batchRaw.dims.length - 1] || 0;
+  for (let index = 0; index < frameCount; index += 1) {
+    if (!embeddingDim) continue;
+    const raw = batchRaw.data.subarray(index * embeddingDim, (index + 1) * embeddingDim);
     const emb = l2normalize(Array.from(raw, Number));
     const q = qualityScore(emb, prompts);
     const c = contentScore(emb, prompts);
+    const p = peopleScore(emb, prompts);
     if (Number.isFinite(q)) qualityScores.push(q);
     if (Number.isFinite(c)) contentScores.push(c);
+    if (Number.isFinite(p)) peopleScores.push(p);
     if (!embeddingSum) embeddingSum = new Float64Array(emb.length);
     for (let i = 0; i < emb.length; i += 1) embeddingSum[i] += emb[i];
   }
@@ -175,11 +267,19 @@ export async function scoreClipCandidate(candidate, tools) {
   // Quality is the primary, well-validated signal; content gives a small nudge
   // toward people/activity/scenery so those moments aren't overlooked.
   const score = clamp(quality * 0.85 + content * 0.15);
+  const people = peopleScores.length
+    ? peopleScores.reduce((s, v) => s + v, 0) / peopleScores.length
+    : null;
+  // Tags from the averaged embedding: stable across the three frames, and one
+  // softmax instead of three.
+  const tags = sceneTagScores(embedding, prompts, 3).map((tag) => ({ ...tag, score: Math.round(tag.score * 1000) / 1000 }));
 
   return {
     score,
     quality,
     content,
+    people,
+    tags,
     confidence: quality,
     margin: 0,
     frames: frameCount,

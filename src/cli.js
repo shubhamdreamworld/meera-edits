@@ -15,8 +15,8 @@ Options:
   -i, --input                 Input video file or folder
   -o, --output                Output MP4 path
   --config                    JSON job config
-  --duration-mode             full or target, default full
-  --target-minutes            Target video duration in minutes when duration-mode=target
+  --duration-mode             full, target, or best (best moments within the target), default full
+  --target-minutes            Target length in minutes, or "auto" (about 12% of the footage)
   --segment-minutes           Candidate clip length in minutes, default 0.2
   --target-duration           Final video duration in seconds
   --segment-seconds           Candidate clip length in seconds
@@ -59,12 +59,14 @@ Options:
   --captions                    true or false (offline auto-captions: switchable subtitle track + .srt)
   --captions-burn-in            true or false (default false; true paints captions permanently into the picture)
   --captions-embed              true or false (default true; false leaves the video untouched, .srt sidecar only)
+  --captions-language           auto (default), en, hi, mr, gu, pa, bn, ta, te, ur, es, fr, de, pt, ar, zh, ja
+  --captions-translate          true or false (default false; true writes English captions for any language)
   --transition-enabled        true or false
   --transition-seconds        transition duration seconds
   --transition-style          fade, fadeblack, fadewhite, wipeleft, smoothleft
   --resolution                Output size like 1920x1080, default 1920x1080
   --variants                  comma list of export variants: youtube (landscape full),
-                              shorts (portrait, max 60s), square (promo, max 60s),
+                              shorts (9:16 reel, best moments, max 60s), square (1:1 reel, max 60s),
                               teaser (45s highlight), broll (no-speech compilation),
                               or "all". Each renders from one shared analysis pass.
   --output-mode               auto, landscape, portrait, square, or manual
@@ -150,6 +152,8 @@ function withCliValues(config, values) {
     'captions': 'captions',
     'captions-burn-in': 'captionsBurnIn',
     'captions-embed': 'captionsEmbed',
+    'captions-language': 'captionsLanguage',
+    'captions-translate': 'captionsTranslate',
     'timeline-edit': 'timelineEdit',
     'gpu-mode': 'gpuMode'
   };
@@ -178,6 +182,11 @@ function withCliValues(config, values) {
   if (values['skip-audio-analysis']) next.skipAudioAnalysis = true;
   if (values['target-minutes'] !== undefined || values['target-duration'] !== undefined) {
     next.durationMode = values['duration-mode'] || 'target';
+  }
+  // "best" keeps the target but switches the picker to best-of selection.
+  if (String(values['duration-mode'] || '').toLowerCase() === 'best') {
+    next.durationMode = 'best';
+    if (next.targetMinutes === undefined && next.targetDuration === undefined) next.targetMinutes = 'auto';
   }
 
   return next;
@@ -233,6 +242,8 @@ async function main() {
       'captions': { type: 'string' },
       'captions-burn-in': { type: 'string' },
       'captions-embed': { type: 'string' },
+      'captions-language': { type: 'string' },
+      'captions-translate': { type: 'string' },
       'transition-enabled': { type: 'string' },
       'transition-seconds': { type: 'string' },
       'transition-style': { type: 'string' },

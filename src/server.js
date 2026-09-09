@@ -62,6 +62,8 @@ function startJob(config) {
   };
 
   jobs.set(id, job);
+  const abort = new AbortController();
+  job._abort = abort;
 
 function updateProgress(event) {
     const next = {
@@ -82,6 +84,7 @@ function updateProgress(event) {
   let timelineEditResolver = null;
 
   const callbacks = {
+    signal: abort.signal,
     onLog: (message) => {
       job.logs.push({
         at: new Date().toISOString(),
@@ -90,9 +93,10 @@ function updateProgress(event) {
       if (job.logs.length > 500) job.logs.shift();
     },
     onProgress: updateProgress,
-    onTimelineReady: (timeline) => {
+    onTimelineReady: (timeline, extra = {}) => {
       job.timelineReady = true;
       job.timeline = timeline;
+      job.rejected = Array.isArray(extra.rejected) ? extra.rejected : [];
       job.status = 'timeline-edit';
       job.waitingForTimelineEdit = true;
       
@@ -116,12 +120,13 @@ function updateProgress(event) {
     job.finishedAt = new Date().toISOString();
     job.waitingForTimelineEdit = false;
   }).catch((error) => {
-    job.status = 'error';
-    job.error = error.message;
+    const stopped = Boolean(error?.aborted) || abort.signal.aborted;
+    job.status = stopped ? 'cancelled' : 'error';
+    job.error = stopped ? 'Stopped.' : error.message;
     updateProgress({
-      id: 'error',
-      label: 'Error',
-      detail: error.message,
+      id: stopped ? 'stopped' : 'error',
+      label: stopped ? 'Stopped' : 'Error',
+      detail: stopped ? 'stopped by you' : error.message,
       current: 1,
       total: 1,
       percent: 100,
@@ -230,10 +235,32 @@ const server = http.createServer(async (request, response) => {
 
         if (job.status === 'timeline-edit' && job.timeline) {
           jobData.pendingTimeline = timelineReviewPayload(job.timeline);
+          jobData.pendingRejected = job.rejected || [];
         }
 
         sendJson(response, 200, jobData);
       }
+      return;
+    }
+
+    const jobCancelMatch = url.pathname.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
+    if (request.method === 'POST' && jobCancelMatch) {
+      const job = jobs.get(jobCancelMatch[1]);
+      if (!job) {
+        sendJson(response, 404, { error: 'Job not found' });
+        return;
+      }
+      if (job.status !== 'running' && job.status !== 'timeline-edit') {
+        sendJson(response, 400, { error: 'Job is not running' });
+        return;
+      }
+      job.logs.push({ at: new Date().toISOString(), message: 'Stop requested. Finishing the current step and stopping.' });
+      job._abort?.abort();
+      if (job._timelineEditResolver) {
+        job._timelineEditResolver(null);
+        delete job._timelineEditResolver;
+      }
+      sendJson(response, 200, { ok: true });
       return;
     }
 

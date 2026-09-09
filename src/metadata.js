@@ -128,7 +128,7 @@ function dimensionsWithRotation(videoStream) {
   };
 }
 
-export async function discoverVideos(config, tools) {
+export async function discoverVideos(config, tools, onLog = () => {}) {
   const inputPath = toAbsolutePath(config.input);
   // A missing or unreadable input path is the most common user mistake; report
   // it plainly instead of leaking a raw ENOENT from the directory walk.
@@ -143,9 +143,11 @@ export async function discoverVideos(config, tools) {
   // important for large folders, while keeping the worker count conservative
   // enough for slower disks and removable media.
   const probeConcurrency = Math.max(1, Math.min(8, Math.floor(Number(config.discoveryConcurrency || config.analysisConcurrency || 4))));
+  const skipped = [];
   const inspected = await mapLimit(files, probeConcurrency, async (filePath) => {
     let stat;
     let probe;
+    let lastError = null;
     // Cloud-sync clients and antivirus scanners briefly lock files; one retry
     // after a short pause keeps such clips in the edit instead of dropping them.
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -154,11 +156,21 @@ export async function discoverVideos(config, tools) {
           fs.stat(filePath),
           probeJson(tools.ffprobePath, filePath, ['-show_format', '-show_streams'])
         ]);
+        lastError = null;
         break;
-      } catch {
-        if (attempt === 1) return null;
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+      } catch (error) {
+        lastError = error;
+        if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 1500));
       }
+    }
+    if (lastError || !probe) {
+      // A silently dropped file is the worst outcome: the user just sees a
+      // shorter video. Say which file and, for the common Windows case, why.
+      const reason = filePath.length > 250
+        ? 'path is longer than Windows allows for the video tools; move the folder closer to the drive root'
+        : String(lastError?.message || 'could not be read').split('\n')[0].slice(0, 120);
+      skipped.push(`${path.basename(filePath)} (${reason})`);
+      return null;
     }
 
     const videoStream = firstVideoStream(probe);
@@ -168,7 +180,10 @@ export async function discoverVideos(config, tools) {
     const fallbackTime = stat.birthtimeMs || stat.mtimeMs;
     const duration = Number(probe.format?.duration || videoStream?.duration || 0);
 
-    if (!videoStream || !Number.isFinite(duration) || duration <= 0) return null;
+    if (!videoStream || !Number.isFinite(duration) || duration <= 0) {
+      skipped.push(`${fileName} (no usable video stream)`);
+      return null;
+    }
 
     const dimensions = dimensionsWithRotation(videoStream);
 
@@ -197,6 +212,9 @@ export async function discoverVideos(config, tools) {
   });
 
   const videos = inspected.filter(Boolean);
+  if (skipped.length) {
+    onLog(`Skipped ${skipped.length} file${skipped.length === 1 ? '' : 's'} that could not be read: ${skipped.slice(0, 5).join('; ')}${skipped.length > 5 ? `; and ${skipped.length - 5} more` : ''}.`);
+  }
 
   return videos.sort((a, b) => {
     if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;

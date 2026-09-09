@@ -10,7 +10,9 @@ import crypto from 'node:crypto';
 // invalidates its cache automatically. Cache failures must never break an edit;
 // every filesystem touch is wrapped and degrades to a miss.
 
-const CACHE_VERSION = 2;
+// v3: visual entries carry per-frame scores (frameScores/sampleFps) used for
+// peak trimming; older entries lack them and must be recomputed.
+const CACHE_VERSION = 3;
 const stores = new Map();
 
 function cacheDir() {

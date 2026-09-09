@@ -1,6 +1,6 @@
 {
   "name": "meera-edits",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Meera Edits is an offline desktop video editor that sorts footage by recorded time, filters weak clips, and exports polished variants with ffmpeg.",
   "author": {
     "name": "Shubham Dreamworld"
@@ -14,13 +14,20 @@
     "edit": "node src/cli.js",
     "pack": "electron-builder --dir",
     "fetch:clip": "node scripts/fetch-clip-model.cjs",
-    "dist": "node scripts/fetch-clip-model.cjs && node scripts/fetch-whisper-model.cjs && node scripts/build-protected.cjs",
+    "dist": "node scripts/fetch-clip-model.cjs && node scripts/fetch-whisper-model.cjs && node scripts/fetch-whisper-multilingual-model.cjs && node scripts/fetch-vad-model.cjs && node scripts/fetch-faces-model.cjs && node scripts/fetch-sounds-model.cjs && node scripts/fetch-denoise-model.cjs && node scripts/fetch-shots-model.cjs && node scripts/build-protected.cjs",
     "dist:plain": "electron-builder --win nsis",
-    "check": "node --check src/ai.js && node --check src/cache.js && node --check src/runlog.js && node --check src/taste.js && node --check src/grade.js && node --check src/clip.js && node --check src/captions.js && node --check src/reframe.js && node --check src/music.js && node --check src/cli.js && node --check src/server.js && node --check src/editor.js && node --check src/analyzer.js && node --check src/ffmpeg.js && node --check src/metadata.js && node --check src/render.js && node --check src/utils.js && node --check electron/main.js && node --check electron/preload.cjs",
+    "check": "node --check src/ai.js && node --check src/cache.js && node --check src/runlog.js && node --check src/taste.js && node --check src/grade.js && node --check src/clip.js && node --check src/captions.js && node --check src/reframe.js && node --check src/music.js && node --check src/cli.js && node --check src/server.js && node --check src/editor.js && node --check src/analyzer.js && node --check src/features.js && node --check src/hardware.js && node --check src/ffmpeg.js && node --check src/metadata.js && node --check src/render.js && node --check src/utils.js && node --check src/vad.js && node --check src/faces.js && node --check src/sounds.js && node --check src/beats.js && node --check src/denoise.js && node --check src/shots.js && node --check electron/main.js && node --check electron/preload.cjs && node --check public/app.js && node --check public/logic.js",
     "check:all": "npm run check && npm test",
     "test": "vitest run",
     "test:watch": "vitest",
-    "fetch:whisper": "node scripts/fetch-whisper-model.cjs"
+    "fetch:whisper": "node scripts/fetch-whisper-model.cjs",
+    "fetch:whisper-multilingual": "node scripts/fetch-whisper-multilingual-model.cjs",
+    "fetch:vad": "node scripts/fetch-vad-model.cjs",
+    "fetch:faces": "node scripts/fetch-faces-model.cjs",
+    "fetch:sounds": "node scripts/fetch-sounds-model.cjs",
+    "fetch:denoise": "node scripts/fetch-denoise-model.cjs",
+    "fetch:shots": "node scripts/fetch-shots-model.cjs",
+    "fetch:all": "node scripts/fetch-clip-model.cjs && node scripts/fetch-whisper-model.cjs && node scripts/fetch-whisper-multilingual-model.cjs && node scripts/fetch-vad-model.cjs && node scripts/fetch-faces-model.cjs && node scripts/fetch-sounds-model.cjs && node scripts/fetch-denoise-model.cjs && node scripts/fetch-shots-model.cjs"
   },
   "bin": {
     "meera-edits": "./src/cli.js"

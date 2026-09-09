@@ -32,3 +32,11 @@ models/builtin/clip/vision_model_int8.onnx
 # Large Whisper caption model (~42MB) — fetched by scripts/fetch-whisper-model.cjs
 models/builtin/whisper/**/*.onnx
 models/builtin/whisper/**/tokenizer.json
+
+# Phase 3 offline models — fetched by scripts/fetch-*-model.cjs (npm run fetch:all)
+models/builtin/vad/silero_vad.onnx
+models/builtin/faces/face_detection_yunet_2023mar.onnx
+models/builtin/sounds/**/*.onnx
+models/builtin/denoise/*.rnnn
+models/builtin/shots/transnetv2.onnx
+models/builtin/clip/prompts.backup.json

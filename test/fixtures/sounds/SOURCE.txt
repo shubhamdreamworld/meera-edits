@@ -1,0 +1,12 @@
+jfk-ask-not-6s.wav
+
+First six seconds of John F. Kennedy's 1961 inaugural address ("And so, my
+fellow Americans, ask not what your country can do for you..."), re-encoded to
+16 kHz mono 16-bit PCM with ffmpeg for the sound-recognition tests.
+
+Source file: jfk.wav from the whisper.cpp sample set, mirrored at
+https://huggingface.co/datasets/Xenova/transformers.js-docs/resolve/main/jfk.wav
+(original recording: whisper.cpp repository, samples/jfk.wav)
+
+License: public domain. The recording is a work of the United States federal
+government (17 U.S.C. section 105) and carries no copyright.

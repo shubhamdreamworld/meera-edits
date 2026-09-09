@@ -16,6 +16,40 @@ It does these things:
 10. Keeps long full-journey timelines stable with soft-fade assembly and fast concat when heavy transition graphs would be risky.
 11. Renders the selected footage into one chronological video with `ffmpeg`.
 
+## Choosing the Best Moments (0.4)
+
+Selection ranks **appeal**, not just cleanliness. Every candidate moment gets an
+appeal score that blends the technical quality (sharp, exposed, steady) with
+CLIP's judgement of whether the shot is good, whether people are in frame,
+whether something is happening, and whether there is speech or a stand-out
+sound. CLIP scores are ranked within the folder, so the best shots of *your*
+footage stand out even when the whole genre (drone footage, say) reads low in
+absolute terms. Two selection shapes exist:
+
+- **Best moments** (`selectionStyle: 'best'`, or `--duration-mode best`): picks
+  the moments a viewer most wants within a strict length, spread across scenes
+  and sources. Never pads with a snippet from every clip, never runs over. The
+  length can be fixed (`--target-minutes 2`) or `auto` (about 12% of the footage,
+  40 s to 6 min). Candidate windows adapt to each source: short clips are taken
+  whole, long clips are scanned in overlapping windows, strong moments grow to
+  a natural length (`clipGrowth`, capped at a third of a short cut), and
+  per-frame scores let a pick be trimmed to its peak.
+- **Journey** (`selectionStyle: 'journey'`, the default for `--duration-mode
+  full`): every source video represented, in shooting order. Full journey keeps
+  every usable moment; target-length journey trims to a length while keeping
+  coverage.
+
+Every kept clip carries a plain-language explanation (`reasons`, e.g. "people",
+"has speech", "steady", "best of 3 similar takes") and a confidence bucket
+(`strong` / `good` / `uncertain`), and every run returns the skipped candidates
+with the reason each was left out (`rejected[].skipReason`). The desktop review
+screen shows these as chips and offers skipped clips back with one click.
+
+Related settings: `shortClipSeconds` (beat length for reels, default 3.2),
+`maxClipSeconds` (0 = automatic), `adaptiveWindows`, `candidateOverlap`,
+`clipGrowth`, `peoplePriority` (faces count double; used by the Family preset),
+`orderStyle` (`chronological` or `hook`: strongest moment first, runner-up last).
+
 ## Development Requirements
 
 - Node.js 20 or newer for development
@@ -116,9 +150,16 @@ npm.cmd run edit -- --config examples\job.json
 One run can export several formats at once with `--variants` (CLI) or the Variant Pack selector (desktop app). Footage is analyzed once, then each variant renders with its own framing and length rules:
 
 - `youtube`: full-length landscape 1920x1080 main video
-- `shorts`: portrait 1080x1920, capped at 60 seconds for Shorts/Reels
-- `square`: square 1080x1080 promo, capped at 60 seconds
-- `teaser`: ~45 second highlight montage favoring high-motion moments
+- `shorts`: a 1080x1920 **Reel** (`shortsSeconds`, default 45, never over 60): a
+  strict best-of cut of 2-4 second beats trimmed to their peak (longer only to
+  finish a sentence), the strongest moment first as the hook and the runner-up
+  as the closer, quick 0.12 s dissolves, person-aware smart reframe on so the
+  subject fills the frame, gentle music throughout ducked under speech, a
+  subtle push-in so static shots still move, and captions burned in when
+  captions are on. Analysis for a run that includes a reel uses short
+  overlapping windows so the beats land on the best seconds.
+- `square`: the same reel shape at 1080x1080
+- `teaser`: ~45 second highlight montage, hook first, quick cuts
 - `broll`: speech-free b-roll compilation of the most visual segments
 - `all`: everything above
 
@@ -137,6 +178,7 @@ Outputs are named from the base `--output` path, e.g. `trip.youtube.mp4`, `trip.
 - `--resolution 1920x1080`: output size when using `--output-mode manual`
 - `--music "C:\path\music.mp3"`: optional background music
 - `--auto-music true`: generate original peaceful music only where the timeline is quiet, scenic, or recap-like
+- `musicSource` (config/desktop, default `generated`): where automatic music comes from. `generated` uses the built-in ambient bed and never touches the network. `internet` opts in to fetching a public-domain track from Internet Archive (falls back to the generated bed when offline)
 - `musicMode` (config/desktop): `off`, `smart` (music only on quiet/scenic parts) or `full` (gentle music under the whole video, ducked beneath speech)
 - `overlayStyle`: `minimal`, `elegant`, `bold`, `lowerthird` or `boxed`; tune with `overlayFont`, `overlayAccent` (hex), `overlayPosition` (`bottom`/`center`/`top`) and `overlayAnimation` (`fade`/`slide`/`none`)
 - `--gpu-mode auto`: use GPU encoder if available, otherwise CPU fallback
@@ -160,6 +202,9 @@ Outputs are named from the base `--output` path, e.g. `trip.youtube.mp4`, `trip.
   - **Default** (`captionsEmbed: true`) — a subtitle track inside the MP4 the viewer can switch on or off, plus the `.srt`. Muxed by stream copy, so it is fast and does not re-encode.
   - **Sidecar only** (`captionsEmbed: false`) — the video file is left completely untouched; only the `.srt` is written, to be loaded deliberately.
   - **Burned in** (`captionsBurnIn: true`, opt-in) — captions are painted permanently into the picture and cannot be turned off. Useful for social feeds that autoplay muted. Tune with `captionMaxChars` (default 42) and `captionFontSize` (default 18). Runs at roughly 5x realtime on CPU
+  - **Language** (`captionsLanguage`, `--captions-language`, default `auto`): with the optional multilingual model bundled (`npm run fetch:whisper-multilingual`, Whisper base int8, ~77 MB) the spoken language is detected from the loudest 30 s of the cut, or set it explicitly (`hi`, `mr`, `gu`, `pa`, `bn`, `ta`, `te`, `ur`, `es`, `fr`, `de`, `pt`, `ar`, `zh`, `ja`, `en`). English uses the small English-only model. Without the multilingual model, non-English speech falls back to English recognition with a log line saying so.
+  - **Translate** (`captionsTranslate`, `--captions-translate`, default off): captions come out in English whatever language is spoken.
+  - Two guards keep Whisper honest: the voice-activity model skips captioning a cut with no speech at all, and stuck-word loops ("वो वो वो वो...") are collapsed or dropped.
 - `smartReframe` (config/desktop/`--smart-reframe`, default off): when exporting **portrait or square** from landscape footage, crops to the most important area and fills the frame instead of shrinking the whole shot into blurred letterbox bars. Following the saliency-fallback approach auto-reframe tools use when there are no faces to track, each clip's columns are scored by visual energy (edge/detail + motion) and the target-shaped crop window is placed over the busiest region, with a gentle center bias. One stable window per clip (no per-frame panning, so it never jitters); fully offline. Only affects clips wider than the target — a portrait source going to portrait is left untouched.
   - **Person-aware anchoring** (automatic when the CLIP backbone is bundled; `reframeFaceAware`, default on): before falling back to saliency, it slides the crop window across the frame and asks CLIP which window actually contains people (softmax over "a photo of people" vs "a landscape with no people"), then anchors the crop there so faces are never cropped out. This is the "detect subjects, else saliency" pipeline professional auto-reframe tools use. Validated: a person on the right of a landscape frame is placed dead-centre in the portrait crop; a clip with no people falls back to the saliency window
 
@@ -197,7 +242,7 @@ models\builtin\mobilenetv2-10.onnx
 
 ### Best-quality backbone: CLIP ViT-B/32 (optional)
 
-A second, stronger backbone is bundled: **OpenAI CLIP ViT-B/32** (int8 ONNX, MIT-licensed). Select it with `aiBackbone: 'clip'` (config), the **AI model → "Best quality"** dropdown in the app, or `--ai-backbone clip` on the CLI. Default stays `mobilenet`.
+A second, stronger backbone is bundled: **OpenAI CLIP ViT-B/32** (int8 ONNX, MIT-licensed). It is the **default** since 0.4 (`aiBackbone: 'clip'`); choose `mobilenet` for a faster pass that only recognises objects. Because CLIP embeddings are compressed (any two outdoor shots sit above 0.85 cosine), the duplicate-detection thresholds default to 0.955 (whole videos) and 0.94 (segments) when CLIP is active; MobileNet keeps 0.85 and 0.9.
 
 Why it matters: MobileNetV2 is an ImageNet *classifier* — it recognises objects but cannot judge whether a shot is *good*. CLIP was trained to align images with language, so it scores each frame against text-prompt pairs with no training of our own — `"a beautiful photo"` vs `"an ugly photo"`, `"a sharp photo"` vs `"a blurry photo"` (the CLIP-IQA method, [arXiv 2308.13094](https://arxiv.org/pdf/2308.13094)). This measurably separates good footage from bad: on validation, a clean frame scored ~0.88 while a blurred/dark/noisy copy scored ~0.26 — a gap MobileNetV2 cannot produce. Its 512-dimensional image embedding is also a far stronger scene fingerprint, improving dedup, clustering, and representativeness.
 
@@ -229,6 +274,14 @@ Runtime logs are timestamped in `HH:MM:SS` format and include encoder selection,
 ## Notes
 
 The packaged app is hardened for normal desktop use with disabled production devtools, CSP headers, and sandboxed renderer settings.
+
+## Performance Engine (0.4)
+
+Analysis decodes each source video **once**. ffmpeg splits the decode into a small grey stream (sharpness, exposure, motion at 160x90), a 224px RGB stream for the AI, and one audio pass with per-half-second loudness. Where the footage has frequent keyframes (DJI, GoPro and phones typically write one every 0.5 to 1 s) only keyframes are decoded, which is 10 to 20x cheaper than a full decode and still gives two or more frames per second of footage. Every candidate window is then scored from those series, so the AI judges every moment, not a shortlist. Set `analysisEngine: 'legacy'` to use the old per-window passes.
+
+Concurrency is sized from the machine (`src/hardware.js`): parallel decodes and threads per decode from the CPU count and memory, fewer but wider slots for 4K, render slots from the CPU with GPU encoders allowed more, and ONNX inference threads for the CLIP batch runs (batches of 16 frames on CPU, which measured faster than DirectML for the int8 model). `analysisConcurrency` and `renderConcurrency` default to 0 (auto); set a number to override.
+
+GPU encoding (NVIDIA NVENC, Intel Quick Sync, AMD AMF) is detected by smoke-testing the encoder, not by parsing a list. Renders run clip encodes and transitions in parallel batches, then apply the text overlay and burned-in captions in one finishing encode.
 
 ## Speed Modes
 
