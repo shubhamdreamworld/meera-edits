@@ -124,10 +124,22 @@ function persistFormSoon() {
 }
 
 // ── Brief: goal cards, hint, contract ──────────────────────────────────────
+// One line-drawn glyph per video type. Inline SVG so nothing is fetched.
+const GOAL_ICONS = {
+  highlights: '<svg viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg>',
+  travel: '<svg viewBox="0 0 24 24"><path d="M3 18h18M5 18l4-9 3 5 3-3 4 7"/><circle cx="17" cy="6" r="2"/></svg>',
+  family: '<svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="3"/><circle cx="16.5" cy="9" r="2.5"/><path d="M2.5 20v-1a5.5 5.5 0 0 1 11 0v1M13.5 20v-1a4 4 0 0 1 8 0v1"/></svg>',
+  event: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
+  fulltrip: '<svg viewBox="0 0 24 24"><path d="M4 17c4-8 12 8 16-2"/><circle cx="4" cy="17" r="1.5"/><circle cx="20" cy="15" r="1.5"/></svg>',
+  reel: '<svg viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="m11 9 4 3-4 3z"/></svg>',
+  fast: '<svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>'
+};
+
 function renderGoalCards() {
   const current = $('#editGoal').value || 'highlights';
   $('#goal-cards').innerHTML = Object.entries(GOALS).map(([key, goal]) => `
     <button class="goal-card${key === current ? ' selected' : ''}" type="button" role="radio" aria-checked="${key === current}" data-goal="${key}">
+      <span class="goal-icon" aria-hidden="true">${GOAL_ICONS[key] || GOAL_ICONS.highlights}</span>
       <strong>${escapeHtml(goal.label)}</strong>
       <span>${escapeHtml(goal.hint)}</span>
     </button>`).join('');
@@ -303,6 +315,23 @@ form.addEventListener('submit', async (event) => {
     values.output = $('#output').value;
   }
   const config = buildJobConfig(values, { desktop: Boolean(desktop) });
+  await launchJob(config, values);
+});
+
+// Start a job from a finished config. `values` (the form) is only used for the
+// summary on the Working screen; a resumed job rebuilds it from the config.
+async function launchJob(config, values = null) {
+  const summaryValues = values || {
+    editGoal: config.editGoal || 'highlights',
+    targetLength: config.targetMode === 'full' ? 'full' : (config.maxTotalSeconds || 'auto'),
+    outputPreset: config.outputPreset,
+    captions: Boolean(config.captions),
+    captionsLanguage: config.captionsLanguage,
+    captionsTranslate: Boolean(config.captionsTranslate),
+    timelineEdit: Boolean(config.timelineEdit),
+    output: config.output,
+    input: config.input
+  };
   state.runConfig = config;
   state.startedAt = Date.now();
   state.stopRequested = false;
@@ -315,7 +344,7 @@ form.addEventListener('submit', async (event) => {
   $('#overall-fill').style.width = '1%';
   $('#overall-percent').textContent = '0%';
   $('#open-draft').hidden = true;
-  renderRunSummary(values);
+  renderRunSummary(summaryValues);
   showScreen('working');
   try {
     const job = await api.startJob(config);
@@ -326,6 +355,33 @@ form.addEventListener('submit', async (event) => {
   } catch (error) {
     showStopped('Could not start', error.message || 'The job could not be started.');
   }
+}
+
+// ── Resume an unfinished job ───────────────────────────────────────────────
+let lastJob = null;
+async function refreshResume() {
+  const panel = $('#resume-panel');
+  if (!panel) return;
+  try {
+    lastJob = desktop?.getLastJob ? await desktop.getLastJob() : null;
+  } catch {
+    lastJob = null;
+  }
+  if (!lastJob?.config) { panel.hidden = true; return; }
+  const when = lastJob.finishedAt || lastJob.startedAt;
+  const status = lastJob.status === 'error' ? 'failed' : lastJob.status === 'cancelled' ? 'was stopped' : 'was interrupted';
+  $('#resume-text').textContent = `The edit of ${folderName(lastJob.input)} ${status}${when ? ` on ${new Date(when).toLocaleString()}` : ''}. Its settings are saved.`;
+  panel.hidden = false;
+}
+$('#resume-job')?.addEventListener('click', async () => {
+  if (!lastJob?.config) return;
+  $('#resume-panel').hidden = true;
+  await launchJob({ ...lastJob.config }, null);
+});
+$('#resume-dismiss')?.addEventListener('click', async () => {
+  if (lastJob?.id && desktop?.dismissLastJob) { try { await desktop.dismissLastJob(lastJob.id); } catch { /* best effort */ } }
+  lastJob = null;
+  $('#resume-panel').hidden = true;
 });
 
 function renderRunSummary(values) {
@@ -516,6 +572,8 @@ async function refreshRecents() {
 const te = {
   segments: [],
   rejected: [],
+  history: [],
+  dragIndex: -1,
   skippedOpen: false,
   focusIndex: 0,
   thumbCache: new Map(),
@@ -528,6 +586,8 @@ const te = {
   show(segments, jobId, rejected = []) {
     if (this.activeJobId === jobId && this.segments.length) return;
     this.activeJobId = jobId;
+    this.history = [];
+    this.updateUndoButton();
     this.rejected = Array.isArray(rejected) ? rejected.map((item) => ({ ...item })) : [];
     this.skippedOpen = false;
     this.focusIndex = 0;
@@ -578,12 +638,15 @@ const te = {
         segment.musicNeeded ? '<span class="chip-flag">Music</span>' : ''
       ].join('');
       const stateText = removed ? 'Dropped &middot; click to restore' : `${formatClock(segment.editDuration)} &middot; ${bucketLabel}`;
-      return `<button class="clip-card bucket-${bucket}${removed ? ' removed' : ''}${segment.musicNeeded ? ' music' : ''}${index === this.focusIndex ? ' focused' : ''}" data-index="${index}" type="button">
+      const firstLine = Array.isArray(segment.captions) ? segment.captions.find((line) => String(line.text || '').trim()) : null;
+      const caption = firstLine ? `<div class="clip-caption" title="${escapeHtml(firstLine.text)}">&ldquo;${escapeHtml(firstLine.text)}&rdquo;</div>` : '';
+      return `<button class="clip-card bucket-${bucket}${removed ? ' removed' : ''}${segment.musicNeeded ? ' music' : ''}${index === this.focusIndex ? ' focused' : ''}" data-index="${index}" type="button" draggable="true">
         <div class="clip-card-top"><img alt="" data-thumb="${index}"><span class="clip-order">${index + 1}</span><span class="clip-play">${removed ? '&#10005;' : '&#9654;'}</span></div>
         <div class="clip-card-body">
           <div class="clip-card-title" title="${escapeHtml(segment.sourceName || 'clip')}">${escapeHtml(segment.sourceName || 'clip')}</div>
           <div class="clip-card-meta"><span>${formatClock(segment.editStart)}&ndash;${formatClock(segment.editStart + segment.editDuration)}</span><span class="clip-bucket">${bucketLabel}</span></div>
           <div class="clip-chips">${chips}${flags}</div>
+          ${caption}
           <div class="clip-card-state">${stateText}</div>
         </div>
       </button>`;
@@ -592,6 +655,34 @@ const te = {
     grid.querySelectorAll('.clip-card').forEach((card) => {
       card.addEventListener('click', () => this.openTrim(Number(card.dataset.index)));
       card.addEventListener('focus', () => { this.focusIndex = Number(card.dataset.index); });
+      card.addEventListener('dragstart', (event) => {
+        this.dragIndex = Number(card.dataset.index);
+        card.classList.add('dragging');
+        event.dataTransfer.effectAllowed = 'move';
+        try { event.dataTransfer.setData('text/plain', String(this.dragIndex)); } catch { /* not needed */ }
+      });
+      card.addEventListener('dragend', () => {
+        this.dragIndex = -1;
+        grid.querySelectorAll('.clip-card').forEach((other) => other.classList.remove('dragging', 'drop-before', 'drop-after'));
+      });
+      card.addEventListener('dragover', (event) => {
+        if (this.dragIndex < 0) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+        const rect = card.getBoundingClientRect();
+        const before = event.clientX < rect.left + rect.width / 2;
+        card.classList.toggle('drop-before', before);
+        card.classList.toggle('drop-after', !before);
+      });
+      card.addEventListener('dragleave', () => card.classList.remove('drop-before', 'drop-after'));
+      card.addEventListener('drop', (event) => {
+        if (this.dragIndex < 0) return;
+        event.preventDefault();
+        const rect = card.getBoundingClientRect();
+        const before = event.clientX < rect.left + rect.width / 2;
+        const target = Number(card.dataset.index);
+        this.move(this.dragIndex, before ? target : target + 1);
+      });
     });
     grid.querySelector('[data-skipped-toggle]')?.addEventListener('click', () => {
       this.skippedOpen = !this.skippedOpen;
@@ -622,9 +713,51 @@ const te = {
     </section>`;
   },
 
+  // Undo: a snapshot before every change, Ctrl+Z walks back.
+  snapshot() {
+    this.history.push(JSON.stringify({ segments: this.segments, rejected: this.rejected }));
+    if (this.history.length > 40) this.history.shift();
+    this.updateUndoButton();
+  },
+  undo() {
+    const previous = this.history.pop();
+    this.updateUndoButton();
+    if (!previous) return;
+    try {
+      const parsed = JSON.parse(previous);
+      this.segments = parsed.segments;
+      this.rejected = parsed.rejected;
+    } catch {
+      return;
+    }
+    this.focusIndex = Math.min(this.focusIndex, Math.max(0, this.segments.length - 1));
+    this.renderGrid();
+    this.sync();
+  },
+  updateUndoButton() {
+    const button = $('#te-undo');
+    if (button) button.disabled = !this.history.length;
+  },
+
+  // Move a clip to a new position (drag and drop). `to` is the insertion index
+  // in the current list, before the move.
+  move(from, to) {
+    if (from < 0 || from >= this.segments.length) return;
+    let insertAt = Math.max(0, Math.min(this.segments.length, to));
+    if (insertAt === from || insertAt === from + 1) return;
+    this.snapshot();
+    const [moved] = this.segments.splice(from, 1);
+    if (insertAt > from) insertAt -= 1;
+    this.segments.splice(insertAt, 0, moved);
+    this.focusIndex = insertAt;
+    this.renderGrid();
+    this.sync();
+  },
+
   restore(id) {
     const index = this.rejected.findIndex((item) => item.id === id);
     if (index < 0) return;
+    this.snapshot();
     const [item] = this.rejected.splice(index, 1);
     this.segments.push({
       ...item,
@@ -643,6 +776,7 @@ const te = {
   toggleRemoved(index) {
     const segment = this.segments[index];
     if (!segment) return;
+    this.snapshot();
     segment.editRemoved = !segment.editRemoved;
     this.renderGrid();
     this.sync();
@@ -727,6 +861,7 @@ const te = {
     $('#trim-title').textContent = segment.sourceName || 'Clip';
     $('#trim-source-field').textContent = segment.sourceName || 'Clip';
     $('#trim-reasons-field').textContent = (segment.reasons || []).join(', ') || BUCKET_LABELS[bucketFor(segment.score, segment.bucket)];
+    this.renderTranscript(segment);
     this.configureRanges();
     this.updateModalFields();
     modal.hidden = false;
@@ -894,10 +1029,42 @@ const te = {
     removeButton.style.color = this.draft.editRemoved ? 'var(--good)' : 'var(--bad)';
   },
 
+  // One input per recognised line. Lines that fall outside the current trim
+  // are dimmed but still editable (the trim can move back).
+  renderTranscript(segment) {
+    const block = $('#trim-transcript');
+    const list = $('#trim-transcript-lines');
+    if (!block || !list) return;
+    if (!Array.isArray(segment.captions)) { block.hidden = true; list.innerHTML = ''; return; }
+    block.hidden = false;
+    if (!segment.captions.length) {
+      list.innerHTML = '<div class="trim-transcript-empty">No speech was recognised in this clip.</div>';
+      return;
+    }
+    const inTime = Number(segment.editStart || segment.start || 0);
+    const outTime = inTime + Number(segment.editDuration || segment.duration || 0);
+    list.innerHTML = segment.captions.map((line, index) => {
+      const outside = Number(line.end) <= inTime || Number(line.start) >= outTime;
+      return `<label class="trim-line${outside ? ' outside' : ''}"><span class="mono">${formatClock(Number(line.start) - Number(segment.start || 0))}</span><input type="text" data-line="${index}" value="${escapeHtml(line.text || '')}" spellcheck="true"></label>`;
+    }).join('');
+  },
+  transcriptEdits(segment) {
+    if (!Array.isArray(segment.captions)) return null;
+    const inputs = $('#trim-transcript-lines input[data-line]');
+    if (!inputs.length) return segment.captions;
+    return segment.captions.map((line, index) => {
+      const input = inputs.find((element) => Number(element.dataset.line) === index);
+      return input ? { ...line, text: input.value.replace(/\s+/g, ' ').trim() } : line;
+    });
+  },
+
   saveTrim() {
     const segment = this.segments[this.editingIndex];
     if (!segment) return this.closeTrim();
     this.configureRanges();
+    this.snapshot();
+    const captions = this.transcriptEdits(segment);
+    if (captions) segment.captions = captions;
     segment.editStart = this.draft.editStart;
     segment.editDuration = this.draft.editDuration;
     segment.editRemoved = this.draft.editRemoved;
@@ -922,11 +1089,13 @@ const te = {
   data() {
     return this.segments.map((segment, index) => ({
       editIndex: Number.isFinite(Number(segment.editIndex)) ? Number(segment.editIndex) : index,
+      editOrder: index,
       id: segment.id,
       restoredId: segment.restoredId || undefined,
       editStart: segment.editStart,
       editDuration: segment.editDuration,
-      editRemoved: segment.editRemoved
+      editRemoved: segment.editRemoved,
+      captions: Array.isArray(segment.captions) ? segment.captions : undefined
     }));
   },
   renderData() {
@@ -940,6 +1109,7 @@ const te = {
   }
 };
 
+$('#te-undo')?.addEventListener('click', () => te.undo());
 $('#trim-close').addEventListener('click', () => te.closeTrim());
 $('#trim-cancel').addEventListener('click', () => te.closeTrim());
 $('#trim-save').addEventListener('click', () => te.saveTrim());
@@ -988,6 +1158,7 @@ document.addEventListener('keydown', (event) => {
   const modal = $('#trim-modal');
   const activeTag = document.activeElement?.tagName || '';
   if ((!modal || modal.hidden) && state.screen === 'review' && te.segments.length && !['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); te.undo(); return; }
     switch (event.key) {
       case 'ArrowRight': event.preventDefault(); te.setFocus(te.focusIndex + 1); return;
       case 'ArrowLeft': event.preventDefault(); te.setFocus(te.focusIndex - 1); return;
@@ -997,6 +1168,10 @@ document.addEventListener('keydown', (event) => {
     }
   }
   if (!modal || modal.hidden || !te.draft) return;
+  if (document.activeElement?.closest?.('#trim-transcript')) {
+    if (event.key === 'Escape') { event.preventDefault(); te.closeTrim(); }
+    return;
+  }
   const inRangeInput = document.activeElement?.classList?.contains('trim-range');
   if (event.key === 'Escape') { event.preventDefault(); te.closeTrim(); return; }
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) && !inRangeInput) return;
@@ -1026,4 +1201,5 @@ window.__meera = { poll: (id) => { if (id === state.jobId) pollJob(id); } };
   updateContract();
   showScreen('start');
   checkHealth();
+  refreshResume();
 })();

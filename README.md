@@ -71,6 +71,8 @@ bin\ffmpeg\ffprobe.exe
 
 ## Desktop App
 
+The review screen shows every chosen clip with a thumbnail, a confidence bucket, the reasons it was picked and its first spoken line. Click a clip to preview it, trim it, drop it, or correct its transcript; drag cards to reorder; Ctrl+Z undoes any change; the "Skipped clips" drawer lists what was left out with one-click "Add back". Every job is journaled, so a job that was stopped or interrupted is offered again on the Start screen ("Resume") with its settings, reusing the cached analysis and finished clips.
+
 Install development dependencies:
 
 ```powershell
@@ -205,6 +207,9 @@ Outputs are named from the base `--output` path, e.g. `trip.youtube.mp4`, `trip.
   - **Language** (`captionsLanguage`, `--captions-language`, default `auto`): with the optional multilingual model bundled (`npm run fetch:whisper-multilingual`, Whisper base int8, ~77 MB) the spoken language is detected from the loudest 30 s of the cut, or set it explicitly (`hi`, `mr`, `gu`, `pa`, `bn`, `ta`, `te`, `ur`, `es`, `fr`, `de`, `pt`, `ar`, `zh`, `ja`, `en`). English uses the small English-only model. Without the multilingual model, non-English speech falls back to English recognition with a log line saying so.
   - **Translate** (`captionsTranslate`, `--captions-translate`, default off): captions come out in English whatever language is spoken.
   - Two guards keep Whisper honest: the voice-activity model skips captioning a cut with no speech at all, and stuck-word loops ("वो वो वो वो...") are collapsed or dropped.
+  - **Look** (`captionStyle`: `classic` default, `social`, `minimal`): bottom outlined text, big centred boxed text for feeds that autoplay muted, or small unobtrusive text.
+  - **Review the words first** (desktop, with "Review clips before rendering" on): every kept clip is transcribed before the review screen opens. Open a clip to see its lines and fix any word; the render uses your text and never re-transcribes.
+- `stabilize` (default false): smooth camera shake with ffmpeg's vidstab (two passes per clip). Only clips that are not already steady are treated, and those render roughly twice as slowly. In the app: Advanced settings, "Stabilise shaky clips".
 - `smartReframe` (config/desktop/`--smart-reframe`, default off): when exporting **portrait or square** from landscape footage, crops to the most important area and fills the frame instead of shrinking the whole shot into blurred letterbox bars. Following the saliency-fallback approach auto-reframe tools use when there are no faces to track, each clip's columns are scored by visual energy (edge/detail + motion) and the target-shaped crop window is placed over the busiest region, with a gentle center bias. One stable window per clip (no per-frame panning, so it never jitters); fully offline. Only affects clips wider than the target — a portrait source going to portrait is left untouched.
   - **Person-aware anchoring** (automatic when the CLIP backbone is bundled; `reframeFaceAware`, default on): before falling back to saliency, it slides the crop window across the frame and asks CLIP which window actually contains people (softmax over "a photo of people" vs "a landscape with no people"), then anchors the crop there so faces are never cropped out. This is the "detect subjects, else saliency" pipeline professional auto-reframe tools use. Validated: a person on the right of a landscape frame is placed dead-centre in the portrait crop; a clip with no people falls back to the saliency window
 

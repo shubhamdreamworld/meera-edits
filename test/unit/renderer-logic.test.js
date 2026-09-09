@@ -146,3 +146,14 @@ describe('done-screen helpers', () => {
     expect(formatClock(125)).toBe('2:05');
   });
 });
+
+describe('buildJobConfig caption look and stabilisation', () => {
+  it('passes the caption style and stabilise toggle through', () => {
+    const config = buildJobConfig({ input: 'C:/footage', output: 'C:/out/v.mp4', editGoal: 'highlights', targetLength: 'auto', captions: true, captionStyle: 'social', stabilize: true }, { desktop: true });
+    expect(config.captionStyle).toBe('social');
+    expect(config.stabilize).toBe(true);
+    const plain = buildJobConfig({ input: 'C:/footage', output: 'C:/out/v.mp4', editGoal: 'highlights', targetLength: 'auto' }, { desktop: true });
+    expect(plain.captionStyle).toBe('classic');
+    expect(plain.stabilize).toBe(false);
+  });
+});

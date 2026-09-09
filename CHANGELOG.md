@@ -5,6 +5,18 @@ version are hosted on the [GitHub releases page](https://github.com/shubhamdream
 and the live [download page](https://meeraedits.netlify.app/download.html) lists
 them with this changelog.
 
+## v0.5.0 — unreleased (work in progress, 2026-09-10)
+
+**Fix the words before they are burned in, pick up where you left off, and a calmer look**
+
+- **Editable transcript on the review screen.** When captions are on, every kept clip is transcribed before review (language detected once for the whole job, clips without speech skipped via the voice-activity model). Open a clip to see its spoken lines with timestamps and correct any word; the render places your text on the timeline instead of transcribing the mixed cut again, and trims made afterwards still land the lines correctly. Cards show the first spoken line.
+- **Resume last job.** Every job is journaled in the app data folder. A job that was stopped, failed, or interrupted by closing the app is offered on the Start screen with its settings; analysis and finished clips are still cached, so resuming is quick. Dismiss hides it.
+- **Caption looks.** Classic (bottom, outlined), Social (big, centred, boxed for muted feeds) and Minimal (small, bottom): `captionStyle` in config, "Caption look" under Captions in the app.
+- **Learns from more of your review.** A clip you add back from the skipped list is recorded as a strong positive example, and a review that only adds clips back now teaches the taste model too.
+- **Undo and drag to reorder** on the review screen. Ctrl+Z walks back every keep, drop, trim, add-back, text edit and move. Drag a card to change the order of the cut.
+- **Stabilise shaky clips** (`stabilize`, off by default): ffmpeg vidstab two-pass smoothing on clips that are not already steady, with a light zoom to hide the wobble edge and a touch of sharpening. Stabilised clips render about twice as slowly; the log says how many were treated.
+- **Restyled interface.** Cool greys with a teal bias, one teal-to-indigo accent, larger display type, layered surfaces with soft depth, translucent header with a step rail, icons on the video types, 16:9 review thumbnails with a confidence stripe, gradient progress with a sheen, and gentle screen transitions (off under reduced motion). Light and dark follow Windows.
+
 ## v0.4.0 — unreleased (work in progress, 2026-09-09)
 
 **Chooses the best moments, makes real Reels, and gets out of your way**

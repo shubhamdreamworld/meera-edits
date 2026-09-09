@@ -126,10 +126,14 @@ async function loadPipeline(modelId = ENGLISH_MODEL_ID) {
 
 // Decode any container/codec to the mono 16 kHz float samples Whisper expects,
 // reusing the bundled ffmpeg rather than a second audio stack.
-async function decodeAudio(filePath, tools) {
+async function decodeAudio(filePath, tools, range = null) {
+  const start = Math.max(0, Number(range?.start) || 0);
+  const duration = Math.max(0, Number(range?.duration) || 0);
   const result = await runProcess(tools.ffmpegPath, [
     '-hide_banner', '-v', 'error',
+    ...(start > 0 ? ['-ss', start.toFixed(3)] : []),
     '-i', filePath,
+    ...(duration > 0 ? ['-t', duration.toFixed(3)] : []),
     '-vn',
     '-ar', String(SAMPLE_RATE),
     '-ac', '1',
@@ -280,12 +284,36 @@ export async function transcribeVideo(filePath, tools, config = {}, onLog = () =
   }
   const durationSeconds = audio.length / SAMPLE_RATE;
   onLog(`Captions: transcribing ${durationSeconds.toFixed(0)}s of audio locally (nothing is uploaded).`);
+  return transcribeSamples(audio, config, onLog, {});
+}
 
+// Transcribe one window of a source clip, for the review screen. Times in the
+// result are SOURCE times (seconds into the file), so trims made afterwards
+// can still place each line. `session` is shared across the clips of one job:
+// the spoken language is detected once and reused, and the per-job log lines
+// are printed once.
+export async function transcribeClip(filePath, tools, config = {}, range = {}, onLog = () => {}, session = {}) {
+  if (!areCaptionsAvailable()) throw new Error('Caption model is unavailable.');
+  const start = Math.max(0, Number(range.start) || 0);
+  const duration = Math.max(0, Number(range.duration) || 0);
+  const audio = await decodeAudio(filePath, tools, { start, duration });
+  if (!audio || audio.length < SAMPLE_RATE * 0.3) return [];
+  const lines = await transcribeSamples(audio, config, onLog, session, { quiet: true });
+  return lines.map((line) => ({ start: round2(start + line.start), end: round2(start + line.end), text: line.text }));
+}
+
+function round2(value) {
+  return Math.round(Number(value) * 100) / 100;
+}
+
+async function transcribeSamples(audio, config, onLog, session = {}, { quiet = false } = {}) {
+  const durationSeconds = audio.length / SAMPLE_RATE;
+  const say = (message) => { if (!quiet || !session.announced) onLog(message); };
   const choice = chooseCaptionModel(config);
-  if (choice.note) onLog(choice.note);
+  if (choice.note) say(choice.note);
   if (choice.multilingual) {
     const languageName = CAPTION_LANGUAGES.find(([code]) => code === choice.language)?.[1] || choice.language;
-    onLog(choice.task === 'translate'
+    say(choice.task === 'translate'
       ? 'Captions: translating the speech into English.'
       : choice.language
         ? 'Captions: recognising ' + languageName + ' speech.'
@@ -299,7 +327,7 @@ export async function transcribeVideo(filePath, tools, config = {}, onLog = () =
   };
   if (choice.multilingual) {
     options.task = choice.task;
-    let language = choice.language;
+    let language = choice.language || session.detectedLanguage || null;
     if (!language) {
       try {
         const detected = resolveHindustani(await detectSpokenLanguage(transcriber, audio));
@@ -309,6 +337,8 @@ export async function transcribeVideo(filePath, tools, config = {}, onLog = () =
           onLog(detected.hindustani
             ? `Captions: detected Hindi/Urdu speech (${Math.round(detected.probability * 100)}% sure); writing ${name}. Choose the language in settings to change the script.`
             : `Captions: detected ${name} speech (${Math.round(detected.probability * 100)}% sure).`);
+          // Only trust a detection for the rest of the job when it was clear.
+          if (detected.probability >= 0.5) session.detectedLanguage = detected.code;
         }
       } catch (error) {
         onLog(`Captions: language detection failed (${String(error?.message || error).split('\n')[0]}); assuming English.`);
@@ -316,6 +346,7 @@ export async function transcribeVideo(filePath, tools, config = {}, onLog = () =
     }
     options.language = language || 'en';
   }
+  session.announced = true;
   const output = await transcriber(audio, options);
 
   const chunks = Array.isArray(output?.chunks) ? output.chunks : [];
@@ -332,16 +363,42 @@ export async function transcribeVideo(filePath, tools, config = {}, onLog = () =
   }
 
   const { kept: segments, dropped } = filterLikelyHallucinations(raw, audio, SAMPLE_RATE);
-  if (dropped) {
+  if (dropped && !quiet) {
     onLog(`Captions: dropped ${dropped} caption${dropped === 1 ? '' : 's'} that looked like noise being mistaken for speech (repeated text or near-silent audio).`);
   }
 
   if (!segments.length) {
-    onLog('Captions: no speech detected.');
+    if (!quiet) onLog('Captions: no speech detected.');
     return [];
   }
-  onLog(`Captions: ${segments.length} caption${segments.length === 1 ? '' : 's'} from local speech recognition.`);
+  if (!quiet) onLog(`Captions: ${segments.length} caption${segments.length === 1 ? '' : 's'} from local speech recognition.`);
   return segments;
+}
+
+// Place per-clip captions (source times, possibly edited on the review screen)
+// onto the finished timeline. `offsets[i]` is where clip i starts in the
+// output; lines outside the clip's trimmed window are cut or dropped.
+export function captionsFromClips(segments, offsets) {
+  const out = [];
+  segments.forEach((segment, index) => {
+    const lines = Array.isArray(segment?.captions) ? segment.captions : [];
+    const offset = Number(offsets?.[index]);
+    if (!lines.length || !Number.isFinite(offset)) return;
+    const clipStart = Number(segment.start) || 0;
+    const clipDuration = Math.max(0, Number(segment.duration) || 0);
+    for (const line of lines) {
+      const text = String(line?.text || '').trim();
+      if (!text) continue;
+      const relStart = Number(line.start) - clipStart;
+      const relEnd = Number(line.end) - clipStart;
+      if (!Number.isFinite(relStart) || !Number.isFinite(relEnd)) continue;
+      const start = Math.max(0, relStart);
+      const end = Math.min(clipDuration, relEnd);
+      if (end - start < 0.2) continue;
+      out.push({ start: round2(offset + start), end: round2(offset + end), text });
+    }
+  });
+  return out.sort((a, b) => a.start - b.start);
 }
 
 // Whisper invents fluent sentences over wind, engines and music ("We're going
@@ -470,12 +527,51 @@ function escapeSubtitlePath(filePath) {
   return filePath.replace(/\\/g, '/').replace(/:/g, '\\:');
 }
 
+// Three looks. ASS colours are &HAABBGGRR. "classic" is the readable default;
+// "social" is the big centred look feeds expect when the sound is off;
+// "minimal" stays out of the way.
+export const CAPTION_STYLES = ['classic', 'social', 'minimal'];
+
+export function normalizeCaptionStyle(value) {
+  const style = String(value || 'classic').trim().toLowerCase();
+  return CAPTION_STYLES.includes(style) ? style : 'classic';
+}
+
 export function subtitleStyle(config = {}) {
-  const fontSize = Math.max(8, Math.floor(ensureNumber(config.captionFontSize, 18)));
-  // ASS colours are &HBBGGRR. White text, black outline, semi-transparent box.
+  const style = normalizeCaptionStyle(config.captionStyle);
+  const base = Math.max(8, Math.floor(ensureNumber(config.captionFontSize, 18)));
+  const font = config.captionFont || 'Segoe UI';
+  if (style === 'social') {
+    return [
+      `FontName=${font}`,
+      `FontSize=${Math.round(base * 1.5)}`,
+      'Bold=1',
+      'PrimaryColour=&H00FFFFFF',
+      'OutlineColour=&H00000000',
+      'BackColour=&H80000000',
+      'BorderStyle=1',
+      'Outline=3',
+      'Shadow=0',
+      'Alignment=5',
+      'MarginV=0'
+    ].join(',');
+  }
+  if (style === 'minimal') {
+    return [
+      `FontName=${font}`,
+      `FontSize=${Math.max(8, Math.round(base * 0.85))}`,
+      'PrimaryColour=&H00F2F2F2',
+      'OutlineColour=&H00000000',
+      'BorderStyle=1',
+      'Outline=1',
+      'Shadow=0',
+      'Alignment=2',
+      'MarginV=28'
+    ].join(',');
+  }
   return [
-    `FontName=${config.captionFont || 'Segoe UI'}`,
-    `FontSize=${fontSize}`,
+    `FontName=${font}`,
+    `FontSize=${base}`,
     'PrimaryColour=&H00FFFFFF',
     'OutlineColour=&H00000000',
     'BorderStyle=1',

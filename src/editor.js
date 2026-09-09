@@ -2,8 +2,8 @@ import path from 'node:path';
 import { checkTools, resolveFfmpegPath, resolveFfprobePath } from './ffmpeg.js';
 import { discoverVideos } from './metadata.js';
 import { renderTimeline } from './render.js';
-import { normalizeCaptionLanguage } from './captions.js';
-import { scoreCandidates, selectSegmentsFromCandidates, describeSelection, explainRejections } from './analyzer.js';
+import { normalizeCaptionLanguage, normalizeCaptionStyle, areCaptionsAvailable, transcribeClip } from './captions.js';
+import { scoreCandidates, selectSegmentsFromCandidates, describeSelection, explainRejections, hasSpeechHint } from './analyzer.js';
 import { runProcess, setAbortSignal, isAborted, abortError } from './ffmpeg.js';
 import { detectVideoRotation } from './ai.js';
 import { extractFeatures, recordExamples, trainTasteModel, loadTasteModel, isTasteReady } from './taste.js';
@@ -245,6 +245,13 @@ export const DEFAULT_CONFIG = {
   // into English captions.
   captionsLanguage: 'auto',
   captionsTranslate: false,
+  // Caption look: classic (bottom, outlined), social (big, centred, boxed) or
+  // minimal (small, bottom).
+  captionStyle: 'classic',
+  // Stabilise shaky handheld clips (ffmpeg vidstab, two passes per clip).
+  // Off by default: it roughly doubles the render time of the clips it
+  // touches and steady footage gains nothing.
+  stabilize: false,
   captionMaxChars: 42,
   captionFontSize: 18,
   minSharpnessScore: 0.22,
@@ -552,6 +559,8 @@ export function normalizeConfig(rawConfig = {}) {
   config.captionsEmbed = config.captionsEmbed !== false && config.captionsEmbed !== 'false';
   config.captionsLanguage = normalizeCaptionLanguage(config.captionsLanguage);
   config.captionsTranslate = config.captionsTranslate === true || config.captionsTranslate === 'true';
+  config.captionStyle = normalizeCaptionStyle(config.captionStyle);
+  config.stabilize = config.stabilize === true || config.stabilize === 'true';
   // Music: musicMode is the master control. Fall back to the legacy autoMusic
   // boolean when musicMode is not supplied (true -> smart, false -> off).
   const allowedMusicModes = new Set(['off', 'smart', 'full']);
@@ -1587,8 +1596,55 @@ function publicSegment(segment) {
     isRecap: Boolean(segment.isRecap),
     isJourneyCoverage: Boolean(segment.isJourneyCoverage),
     isHook: Boolean(segment.isHook),
-    isCloser: Boolean(segment.isCloser)
+    isCloser: Boolean(segment.isCloser),
+    captions: Array.isArray(segment.captions) ? segment.captions : undefined
   };
+}
+
+// Before the review screen opens, recognise the speech in every kept clip so
+// the words can be corrected before they are burned in. Clips without speech
+// (voice-activity model, falling back to the loudness hint) are skipped, and
+// the language is detected once for the whole job. Best-effort: a failure
+// here means the render transcribes the mixed cut as before.
+async function attachClipTranscripts(timeline, tools, config, onLog) {
+  if (!areCaptionsAvailable()) return;
+  const candidates = timeline.filter((segment) => segment.hasAudio && !segment.isRecap);
+  if (!candidates.length) return;
+  const useVad = isVadAvailable() && config.useVad !== false;
+  let checked = 0;
+  const speaking = await mapLimit(candidates, 3, async (segment) => {
+    throwIfAborted();
+    checked += 1;
+    if (!useVad) return hasSpeechHint(segment) ? segment : null;
+    try {
+      const result = await detectSpeech(segment.filePath, tools, { start: segment.start, duration: segment.duration, onLog: () => {} });
+      return result && result.speechRatio >= 0.08 ? segment : null;
+    } catch {
+      return hasSpeechHint(segment) ? segment : null;
+    }
+  });
+  const withSpeech = speaking.filter(Boolean);
+  if (!withSpeech.length) {
+    onLog(`Captions: none of the ${checked} chosen clips contains speech, so there is nothing to transcribe for review.`);
+    return;
+  }
+  onLog(`Captions: recognising speech in ${withSpeech.length} clip${withSpeech.length === 1 ? '' : 's'} so you can correct the words before rendering.`);
+  const session = {};
+  let lines = 0;
+  // Whisper already uses every core; two at a time keeps the machine responsive.
+  await mapLimit(withSpeech, 2, async (segment) => {
+    throwIfAborted();
+    try {
+      const captions = await transcribeClip(segment.filePath, tools, config, { start: segment.start, duration: segment.duration }, onLog, session);
+      segment.captions = captions;
+      lines += captions.length;
+    } catch (error) {
+      if (error?.aborted) throw error;
+      segment.captions = [];
+    }
+  });
+  for (const segment of timeline) if (!Array.isArray(segment.captions)) segment.captions = [];
+  onLog(`Captions: ${lines} line${lines === 1 ? '' : 's'} ready to review.`);
 }
 
 export async function runAutoEdit(rawConfig, callbacks = {}) {
@@ -1721,6 +1777,7 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   }
 
   if (callbacks.onTimelineReady && tunedConfig.timelineEdit) {
+    if (tunedConfig.captions === true) await attachClipTranscripts(timeline, tools, tunedConfig, onLog);
     onLog('Timeline ready for review.');
     emitProgress(onProgress, {
       id: 'timeline-edit',
@@ -1740,15 +1797,19 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
     if (edited && Array.isArray(edited) && tunedConfig.tasteLearning !== false) {
       try {
         const keptIds = new Set(edited.map((s) => s.id));
+        const preReviewIds = new Set(preReviewTimeline.map((s) => s.id));
         const examples = preReviewTimeline
           .filter((s) => !s.isRecap)
           .map((s) => ({ features: extractFeatures(s), label: keptIds.has(s.id) ? 1 : 0 }));
+        // A clip the user dug out of the skipped list is the clearest "I want
+        // this" signal there is.
+        const restored = edited.filter((s) => s.restored && !preReviewIds.has(s.id));
+        for (const s of restored) examples.push({ features: extractFeatures(s), label: 1 });
         const positives = examples.filter((e) => e.label === 1).length;
         const negatives = examples.length - positives;
-        // Only learn when the review actually expressed a preference (some
-        // clips removed AND some kept); a run where nothing was touched carries
-        // no signal.
-        if (positives >= 1 && negatives >= 1) {
+        // Learn only when the review expressed a preference: something was
+        // removed, or something was added back. Untouched runs carry no signal.
+        if (positives >= 1 && (negatives >= 1 || restored.length >= 1)) {
           const saved = recordExamples(examples);
           if (saved) {
             onLog(`Learning from your edits: recorded ${positives} kept and ${negatives} removed clip${examples.length === 1 ? '' : 's'}.`);

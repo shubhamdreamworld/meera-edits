@@ -66,6 +66,71 @@ function writeSettings(next) {
   }
 }
 
+// Job journal: every job is written here when it starts and updated when it
+// ends, so a job the app lost (closed, crashed, power cut) can be offered
+// again on the Start screen. Its analysis and finished clips are still in the
+// caches, so resuming is fast.
+function journalPath() {
+  return path.join(app.getPath('userData'), 'jobs.json');
+}
+
+function readJournal() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(journalPath(), 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeJournal(entries) {
+  try {
+    fs.mkdirSync(path.dirname(journalPath()), { recursive: true });
+    fs.writeFileSync(journalPath(), JSON.stringify(entries.slice(0, 20), null, 2), 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function journalUpsert(entry) {
+  const rest = readJournal().filter((item) => item && item.id !== entry.id);
+  return writeJournal([entry, ...rest]);
+}
+
+function journalUpdate(id, patch) {
+  const entries = readJournal();
+  const index = entries.findIndex((item) => item && item.id === id);
+  if (index < 0) return false;
+  entries[index] = { ...entries[index], ...patch };
+  return writeJournal(entries);
+}
+
+// A job that was still running when the app last closed is "interrupted".
+function markInterruptedJobs() {
+  const entries = readJournal();
+  let changed = false;
+  for (const entry of entries) {
+    if (entry && (entry.status === 'running' || entry.status === 'timeline-edit')) {
+      entry.status = 'interrupted';
+      entry.finishedAt = entry.finishedAt || new Date().toISOString();
+      changed = true;
+    }
+  }
+  if (changed) writeJournal(entries);
+}
+
+// The most recent job worth offering to resume: not finished, not dismissed,
+// and its footage folder still exists.
+function lastUnfinishedJob() {
+  return readJournal().find((entry) => entry
+    && entry.config
+    && !entry.dismissed
+    && ['interrupted', 'cancelled', 'error'].includes(entry.status)
+    && entry.input
+    && fs.existsSync(String(entry.input))) || null;
+}
+
 function rememberRecent(entry) {
   const settings = readSettings();
   const recents = Array.isArray(settings.recents) ? settings.recents : [];
@@ -225,6 +290,8 @@ function timelineReviewPayload(timeline = []) {
     editStart: Number(segment.editStart ?? segment.start ?? 0),
     editDuration: Number(segment.editDuration ?? segment.duration ?? 0),
     editRemoved: Boolean(segment.editRemoved),
+    editOrder: Number.isFinite(Number(segment.editOrder)) ? Number(segment.editOrder) : index,
+    captions: Array.isArray(segment.captions) ? segment.captions : undefined,
     score: Number(segment.score || 0),
     aiScore: Number.isFinite(Number(segment.aiScore)) ? Number(segment.aiScore) : null,
     peopleScore: Number.isFinite(Number(segment.peopleScore)) ? Number(segment.peopleScore) : null,
@@ -290,9 +357,10 @@ function mergeTimelineEdits(baseTimeline = [], editTimeline = [], rejected = [])
 
   const merged = [...baseTimeline, ...restoredAdditions.map((segment, offset) => ({ ...segment, editIndex: baseTimeline.length + offset }))];
 
-  return merged.map((segment, index) => {
-    const edit = editsByIndex.get(index);
-    if (!edit) return segment;
+  const result = merged.map((segment, index) => {
+    const ownIndex = Number.isInteger(Number(segment.editIndex)) ? Number(segment.editIndex) : index;
+    const edit = editsByIndex.get(ownIndex);
+    if (!edit) return { ...segment, editIndex: ownIndex };
 
     const sourceStart = Number(segment.start || 0);
     const sourceDuration = Math.max(0.1, Number(segment.duration || 0));
@@ -311,12 +379,38 @@ function mergeTimelineEdits(baseTimeline = [], editTimeline = [], rejected = [])
 
     return {
       ...segment,
-      editIndex: index,
+      editIndex: ownIndex,
       editStart,
       editDuration,
-      editRemoved: Boolean(edit.editRemoved)
+      editRemoved: Boolean(edit.editRemoved),
+      editOrder: Number.isFinite(Number(edit.editOrder)) ? Number(edit.editOrder) : segment.editOrder,
+      captions: Array.isArray(edit.captions) ? sanitizeCaptions(edit.captions) : segment.captions
     };
   });
+
+  // Dragging clips on the review screen changes their order; keep it.
+  const ordered = result.some((segment) => Number.isFinite(Number(segment.editOrder)));
+  if (!ordered) return result;
+  return result
+    .map((segment, position) => ({ segment, position }))
+    .sort((a, b) => {
+      const orderA = Number.isFinite(Number(a.segment.editOrder)) ? Number(a.segment.editOrder) : a.position;
+      const orderB = Number.isFinite(Number(b.segment.editOrder)) ? Number(b.segment.editOrder) : b.position;
+      return orderA - orderB || a.position - b.position;
+    })
+    .map(({ segment }) => segment);
+}
+
+// Caption edits come from the renderer: keep the numbers, bound the text.
+function sanitizeCaptions(captions) {
+  return captions
+    .slice(0, 400)
+    .map((line) => ({
+      start: Number(line?.start),
+      end: Number(line?.end),
+      text: String(line?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
+    }))
+    .filter((line) => Number.isFinite(line.start) && Number.isFinite(line.end) && line.end > line.start);
 }
 
 function primaryOutputs(result) {
@@ -352,6 +446,14 @@ function startJob(config) {
   };
 
   jobs.set(id, job);
+  journalUpsert({
+    id,
+    status: 'running',
+    startedAt: job.startedAt,
+    input: config.input || '',
+    output: config.output || '',
+    config
+  });
 
   const abort = new AbortController();
   let blockerId = null;
@@ -391,6 +493,7 @@ function startJob(config) {
     },
     onTimelineReady: useTimelineEdit ? async (timeline, extra = {}) => {
       job.status = 'timeline-edit';
+      journalUpdate(id, { status: 'timeline-edit' });
       pendingTimelineEdit = {
         jobId: id,
         timeline: timeline.map((s, i) => ({
@@ -439,6 +542,7 @@ function startJob(config) {
       job.status = 'done';
       job.result = result;
       job.finishedAt = new Date().toISOString();
+      journalUpdate(id, { status: 'done', finishedAt: job.finishedAt, outputs: primaryOutputs(result) });
       finishJobControls(id);
       setTaskbarProgress(-1);
       const outputs = primaryOutputs(result);
@@ -474,6 +578,7 @@ function startJob(config) {
         status: stopped ? 'done' : 'error'
       });
       job.finishedAt = new Date().toISOString();
+      journalUpdate(id, { status: job.status, finishedAt: job.finishedAt, error: job.error });
       finishJobControls(id);
       setTaskbarProgress(-1);
       if (!stopped) notify('Meera Edits could not finish', String(error.message || '').split('\n')[0], focusMainWindow);
@@ -521,6 +626,25 @@ ipcMain.handle('cancel-job', async (_event, id) => {
 
 ipcMain.handle('get-settings', async () => readSettings());
 
+ipcMain.handle('get-last-job', async () => {
+  const entry = lastUnfinishedJob();
+  if (!entry) return null;
+  return {
+    id: entry.id,
+    status: entry.status,
+    startedAt: entry.startedAt,
+    finishedAt: entry.finishedAt || null,
+    input: entry.input,
+    output: entry.output,
+    config: entry.config
+  };
+});
+
+ipcMain.handle('dismiss-last-job', async (_event, id) => {
+  if (!id) return false;
+  return journalUpdate(String(id), { dismissed: true });
+});
+
 ipcMain.handle('save-settings', async (_event, patch = {}) => {
   const current = readSettings();
   const next = { ...current, ...(patch && typeof patch === 'object' ? patch : {}) };
@@ -547,6 +671,7 @@ ipcMain.handle('timeline-edit-confirm', async (_event, { jobId, timeline }) => {
     const job = jobs.get(jobId);
     if (job) {
       job.status = 'running';
+      journalUpdate(jobId, { status: 'running' });
       job.logs.push({ at: new Date().toISOString(), message: 'Timeline edits approved. Resuming render.' });
     }
   }
@@ -705,6 +830,7 @@ ipcMain.handle('open-path', async (_event, targetPath) => {
 });
 
 app.whenReady().then(() => {
+  markInterruptedJobs();
   // Windows routes toast notifications through the app user model id; without
   // it they never show.
   app.setAppUserModelId('com.meera.edits');

@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   cancelJob: (id) => ipcRenderer.invoke('cancel-job', id),
   getSettings: () => ipcRenderer.invoke('get-settings'),
   saveSettings: (patch) => ipcRenderer.invoke('save-settings', patch),
+  getLastJob: () => ipcRenderer.invoke('get-last-job'),
+  dismissLastJob: (id) => ipcRenderer.invoke('dismiss-last-job', id),
   chooseFolder: () => ipcRenderer.invoke('choose-folder'),
   chooseFile: (options) => ipcRenderer.invoke('choose-file', options),
   chooseOutput: () => ipcRenderer.invoke('choose-output'),

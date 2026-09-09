@@ -161,6 +161,8 @@ export function buildJobConfig(values, { desktop = false } = {}) {
     captionsEmbed: on(values.captionsEmbed),
     captionsLanguage: values.captionsLanguage || 'auto',
     captionsTranslate: on(values.captionsTranslate),
+    captionStyle: values.captionStyle || 'classic',
+    stabilize: on(values.stabilize),
     aiBackbone: values.aiBackbone || 'clip',
     diversityMode: on(values.diversityMode) ? 'on' : 'off',
     voiceEnhance: on(values.voiceEnhance),

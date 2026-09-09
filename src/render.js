@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { probeJson, runProcess } from './ffmpeg.js';
 import { downloadPublicDomainAmbientMusic } from './music.js';
-import { areCaptionsAvailable, transcribeVideo, writeSrt, burnInCaptions, embedSoftSubtitles } from './captions.js';
+import { areCaptionsAvailable, transcribeVideo, writeSrt, burnInCaptions, embedSoftSubtitles, captionsFromClips } from './captions.js';
 import { hasSpeechHint } from './analyzer.js';
 import { isVadAvailable, detectSpeech } from './vad.js';
 import { renderSlots, encodeThreads, machineProfile } from './hardware.js';
@@ -50,6 +50,7 @@ async function segmentCacheKey(segment, config) {
     qualityEnhance: config.qualityEnhance !== false,
     correctionRotation: Number(segment.correctionRotation) || 0,
     colorCorrection: segment.colorCorrection || null,
+    stabilize: config.stabilize === true,
     smartZoom: config.smartZoom === true,
     windReduction: config.windReduction === true,
     smartReframe: config.smartReframe === true,
@@ -517,11 +518,59 @@ function reframeCropFilter(config, reframeOffsetX, resolution) {
   return `crop=w='${cropW}':h=ih:x='(iw-${cropW})*${offset}':y=0`;
 }
 
-function renderFilter(config, correctionRotation = 0, correction = null, durationSeconds = 0, reframeOffsetX = null) {
+// vidstab reads its transforms file as a filter option, so the path needs the
+// same escaping as the subtitles filter: forward slashes and an escaped colon.
+function escapeFilterPath(filePath) {
+  return String(filePath).replace(/\\/g, '/').replace(/:/g, '\\:');
+}
+
+// Pass 2 of ffmpeg's vidstab: apply the camera-motion transforms measured in
+// pass 1, smoothing over 15 frames, cropping the wobble edge away with a light
+// zoom, and restoring a little sharpness lost to the resampling.
+function stabilizeFilter(transformsPath) {
+  if (!transformsPath) return '';
+  return `vidstabtransform=input=${escapeFilterPath(transformsPath)}:zoom=1:optzoom=1:smoothing=15:interpol=bicubic,unsharp=5:5:0.6:3:3:0.3,`;
+}
+
+// Pass 1: measure the shake. Runs on the clip's window only.
+async function detectStabilizeTransforms(segment, transformsPath, tools) {
+  await runProcess(tools.ffmpegPath, [
+    '-hide_banner',
+    '-v',
+    'error',
+    '-ss',
+    Number(segment.start).toFixed(3),
+    '-i',
+    segment.filePath,
+    '-t',
+    Number(segment.duration).toFixed(3),
+    '-an',
+    '-vf',
+    `${orientationFixFilter(segment.correctionRotation)}vidstabdetect=shakiness=6:accuracy=9:stepsize=6:result=${escapeFilterPath(transformsPath)}`,
+    '-f',
+    'null',
+    '-'
+  ], { collectStdout: false, collectStderr: true, timeoutMs: 1_800_000 });
+  return transformsPath;
+}
+
+// Only clips that actually shake are stabilised: steady footage gains nothing
+// and would still pay two passes. Missing metrics count as shaky.
+function segmentWantsStabilize(segment, config) {
+  if (config.stabilize !== true) return false;
+  if (segment.isRecap) return false;
+  const stability = Number(segment?.metrics?.visual?.stabilityScore);
+  // The stability score saturates at 1 for anything reasonably smooth; only a
+  // perfectly steady (tripod, gimbal) clip is skipped when the user opted in.
+  return !Number.isFinite(stability) || stability < 0.985;
+}
+
+function renderFilter(config, correctionRotation = 0, correction = null, durationSeconds = 0, reframeOffsetX = null, stabilizeTransforms = null) {
   const resolution = parseResolution(config.resolution);
   const fps = ensureNumber(config.fps, 30);
   const fitMode = config.fitMode || 'blur';
   const pre = orientationFixFilter(correctionRotation)
+    + stabilizeFilter(stabilizeTransforms)
     + colorCorrectionFilter(correction)
     + qualityEnhanceFilter(config)
     + smartZoomFilter(config, durationSeconds, fps);
@@ -576,11 +625,21 @@ async function renderSegment(segment, index, tempDir, tools, config, onLog) {
     throw new Error(`Timeline clip ${index + 1} has an invalid trim range.`);
   }
   const durationSeconds = requestedDuration;
-  const filter = renderFilter(config, segment.correctionRotation, segment.colorCorrection, durationSeconds, segment.reframeOffsetX);
+  let stabilizeTransforms = null;
+  if (segmentWantsStabilize(segment, config)) {
+    try {
+      stabilizeTransforms = await detectStabilizeTransforms(segment, path.join(tempDir, `${String(index + 1).padStart(4, '0')}.trf`), tools);
+    } catch (error) {
+      if (error?.aborted) throw error;
+      onLog(`Stabilisation skipped for clip ${index + 1} (${summarizeRenderError(error)}).`);
+      stabilizeTransforms = null;
+    }
+  }
+  const filter = renderFilter(config, segment.correctionRotation, segment.colorCorrection, durationSeconds, segment.reframeOffsetX, stabilizeTransforms);
   const duration = durationSeconds.toFixed(3);
   const start = segment.start.toFixed(3);
 
-  onLog(`Rendering segment ${index + 1}: ${path.basename(segment.filePath)} ${start}s for ${duration}s (${segment.orientation || 'unknown'})`);
+  onLog(`Rendering segment ${index + 1}: ${path.basename(segment.filePath)} ${start}s for ${duration}s (${segment.orientation || 'unknown'})${stabilizeTransforms ? ', stabilised' : ''}`);
 
   const args = segment.hasAudio
     ? (activeConfig) => [
@@ -676,7 +735,7 @@ async function renderSegment(segment, index, tempDir, tools, config, onLog) {
   if (renderedDuration < Math.min(0.25, durationSeconds * 0.7)) {
     throw new Error(`Timeline clip ${index + 1} produced an empty render. Check its in/out trim points.`);
   }
-  return { outputPath, duration: renderedDuration };
+  return { outputPath, duration: renderedDuration, stabilized: Boolean(stabilizeTransforms) };
 }
 
 async function concatSegments(segmentPaths, outputPath, tools, config, onLog) {
@@ -1213,12 +1272,14 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
       }
 
       let renderedPath = null;
+      let stabilized = false;
       let renderedDuration = 0;
       let lastError = null;
       for (let attempt = 0; attempt < 2 && !renderedPath; attempt += 1) {
         try {
           const rendered = await renderSegment(segment, index, tempDir, tools, config, onLog);
           renderedPath = rendered.outputPath;
+          stabilized = Boolean(rendered.stabilized);
           renderedDuration = rendered.duration;
         } catch (error) {
           lastError = error;
@@ -1237,7 +1298,7 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
       } catch {
         // A full cache disk only disables resume, never the render.
       }
-      return { renderedPath, segment, duration: renderedDuration };
+      return { renderedPath, segment, duration: renderedDuration, stabilized };
     } catch (error) {
       if (error?.aborted) throw error;
       skippedCount += 1;
@@ -1262,6 +1323,12 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
     throw new Error('None of the selected clips could be rendered. Check the source files and available disk space.');
   }
   if (skippedCount) onLog(`Continuing export with ${usableItems.length}/${selectedSegments.length} successfully rendered clips.`);
+  if (config.stabilize === true) {
+    const stabilizedCount = usableItems.filter((item) => item.stabilized).length;
+    onLog(stabilizedCount
+      ? `Stabilised ${stabilizedCount} of ${usableItems.length} clip${usableItems.length === 1 ? '' : 's'}${stabilizedCount < usableItems.length ? ' (the rest were already steady or came from the cache)' : ''}.`
+      : 'Stabilisation was on but no clip needed it (all steady, or all reused from the cache).');
+  }
   const renderSegments = usableItems.map((item) => item.segment);
   const renderedSegments = usableItems.map((item) => item.renderedPath);
 
@@ -1382,7 +1449,31 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
       // importantly, stops Whisper inventing sentences over wind and engines.
       const speechKnown = renderSegments.filter((segment) => segment?.hasAudio && segment?.metrics?.audio);
       const speechLikely = speechKnown.length ? speechKnown.some((segment) => hasSpeechHint(segment)) : null;
-      if (!areCaptionsAvailable()) {
+      // Captions reviewed (and possibly corrected) on the review screen carry
+      // source times per clip; place them on the timeline instead of running
+      // speech recognition again on the mixed cut.
+      const reviewed = renderSegments.some((segment) => Array.isArray(segment?.captions));
+      if (reviewed) {
+        const offsets = [];
+        let cursor = 0;
+        renderedDurations.forEach((duration, index) => {
+          const overlap = index > 0 && config.transitionEnabled && renderedDurations.length > 1
+            ? transitionOverlapSeconds(renderedDurations[index - 1], duration, requestedTransition)
+            : 0;
+          cursor -= overlap;
+          offsets.push(Math.max(0, cursor));
+          cursor += duration;
+        });
+        const lines = captionsFromClips(renderSegments, offsets);
+        if (lines.length) {
+          srtPath = outputPath.replace(/\.mp4$/i, '.srt');
+          await writeSrt(lines, srtPath, config);
+          onLog(`Captions: ${lines.length} line${lines.length === 1 ? '' : 's'} from the reviewed transcript; wrote ${path.basename(srtPath)}.`);
+          captionsInfo = { srtPath, count: lines.length, burnedIn: false, softTrack: false };
+        } else {
+          onLog('Captions: the reviewed transcript has no lines inside the kept clips; exporting without captions.');
+        }
+      } else if (!areCaptionsAvailable()) {
         onLog('Captions requested but the speech model is unavailable; exporting without captions.');
       } else if (speechLikely === false) {
         onLog('Captions: none of the chosen clips contains speech; exporting without captions.');

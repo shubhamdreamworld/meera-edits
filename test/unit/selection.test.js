@@ -11,7 +11,7 @@ import {
 } from '../../src/analyzer.js';
 import { normalizeConfig, resolveRunMode, removeDuplicateTimelineFootage, buildChapters } from '../../src/editor.js';
 import { contentDurationFromProbe } from '../../src/render.js';
-import { filterLikelyHallucinations, collapseRepeatedWords, chooseCaptionModel, normalizeCaptionLanguage, languageFromLogits, loudestWindow, resolveHindustani } from '../../src/captions.js';
+import { filterLikelyHallucinations, collapseRepeatedWords, chooseCaptionModel, normalizeCaptionLanguage, languageFromLogits, loudestWindow, resolveHindustani, captionsFromClips, subtitleStyle, normalizeCaptionStyle } from '../../src/captions.js';
 
 function candidate(overrides = {}) {
   return {
@@ -439,5 +439,54 @@ describe('rendered clip length', () => {
     expect(contentDurationFromProbe({ streams: [{ codec_type: 'audio', duration: '8.5', start_time: '0' }] })).toBeCloseTo(8.5, 5);
     expect(contentDurationFromProbe({ format: { duration: '3' }, streams: [] })).toBe(3);
     expect(contentDurationFromProbe(null)).toBe(0);
+  });
+});
+
+describe('reviewed captions on the timeline', () => {
+  it('places per-clip lines at the clip offset and trims lines to the kept window', () => {
+    const segments = [
+      { start: 10, duration: 4, captions: [{ start: 10.5, end: 12, text: 'first' }, { start: 13.5, end: 15.5, text: 'runs past the cut' }] },
+      { start: 30, duration: 3, captions: [{ start: 28, end: 29.9, text: 'before the trim' }, { start: 31, end: 32, text: 'second clip' }] }
+    ];
+    const lines = captionsFromClips(segments, [0, 3.88]);
+    expect(lines.map((line) => line.text)).toEqual(['first', 'runs past the cut', 'second clip']);
+    expect(lines[0]).toMatchObject({ start: 0.5, end: 2 });
+    expect(lines[1]).toMatchObject({ start: 3.5, end: 4 });
+    expect(lines[2]).toMatchObject({ start: 4.88, end: 5.88 });
+  });
+
+  it('drops blank and unplaceable lines', () => {
+    const lines = captionsFromClips([{ start: 0, duration: 5, captions: [{ start: 1, end: 2, text: '   ' }, { start: 1, end: 2, text: 'ok' }] }, { start: 0, duration: 5, captions: [{ start: 1, end: 2, text: 'no offset' }] }], [0]);
+    expect(lines.map((line) => line.text)).toEqual(['ok']);
+  });
+});
+
+describe('caption styles', () => {
+  it('normalises unknown styles to classic', () => {
+    expect(normalizeCaptionStyle('SOCIAL')).toBe('social');
+    expect(normalizeCaptionStyle('neon')).toBe('classic');
+    expect(normalizeCaptionStyle(undefined)).toBe('classic');
+  });
+
+  it('centres and enlarges the social look, keeps classic at the bottom', () => {
+    const social = subtitleStyle({ captionStyle: 'social', captionFontSize: 20 });
+    expect(social).toContain('Alignment=5');
+    expect(social).toContain('FontSize=30');
+    expect(social).toContain('Bold=1');
+    const classic = subtitleStyle({ captionFontSize: 20 });
+    expect(classic).toContain('Alignment=2');
+    expect(classic).toContain('FontSize=20');
+    expect(subtitleStyle({ captionStyle: 'minimal', captionFontSize: 20 })).toContain('FontSize=17');
+  });
+});
+
+describe('render config additions', () => {
+  it('normalises caption style and stabilisation', () => {
+    const config = normalizeConfig({ input: 'C:/footage', output: 'C:/out/v.mp4', captionStyle: 'Social', stabilize: 'true' });
+    expect(config.captionStyle).toBe('social');
+    expect(config.stabilize).toBe(true);
+    const defaults = normalizeConfig({ input: 'C:/footage', output: 'C:/out/v.mp4' });
+    expect(defaults.captionStyle).toBe('classic');
+    expect(defaults.stabilize).toBe(false);
   });
 });

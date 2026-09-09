@@ -46,6 +46,17 @@
                 </div>
               </div>
               <div style="display:grid; gap:18px;">
+                <div id="resume-panel" class="panel resume-panel" hidden>
+                  <div class="panel-head"><h2>Unfinished job</h2></div>
+                  <div class="panel-body">
+                    <p id="resume-text" class="resume-text"></p>
+                    <div class="actions">
+                      <button id="resume-job" class="btn primary" type="button">Resume</button>
+                      <button id="resume-dismiss" class="btn quiet" type="button">Dismiss</button>
+                    </div>
+                    <p class="hint">Analysis and finished clips are kept, so resuming is quick.</p>
+                  </div>
+                </div>
                 <div class="panel">
                   <div class="panel-head"><h2>Recent</h2></div>
                   <div class="panel-body"><div id="recents" class="recents"><p class="muted">Your last videos will appear here.</p></div></div>
@@ -147,6 +158,14 @@
                         </select>
                       </div>
                       <label class="check" title="Whatever language is spoken, the captions come out in English."><input id="captionsTranslate" name="captionsTranslate" type="checkbox"> Translate captions to English</label>
+                      <div class="field">
+                        <label for="captionStyle">Caption look</label>
+                        <select id="captionStyle" name="captionStyle">
+                          <option value="classic">Classic (bottom, outlined)</option>
+                          <option value="social">Social (big, centred, boxed)</option>
+                          <option value="minimal">Minimal (small, bottom)</option>
+                        </select>
+                      </div>
                     </div>
                     <label class="check" title="For vertical or square exports from landscape footage, crop to the subject instead of showing blurred bars."><input id="smartReframe" name="smartReframe" type="checkbox"> Fill vertical frames with the subject</label>
                     <label class="check desktop-only" title="Render a fast, small preview of the cut first, then the full-quality video."><input id="draftPreview" name="draftPreview" type="checkbox"> Quick preview before the full render</label>
@@ -307,6 +326,7 @@
                           <label class="check"><input id="audioMastering" name="audioMastering" type="checkbox" checked> Even out loudness</label>
                           <label class="check" title="Cuts low-frequency wind roar common on action-cam and drone audio."><input id="windReduction" name="windReduction" type="checkbox"> Reduce wind noise</label>
                           <label class="check" title="Neural noise removal tuned for voices. Off by default because it also strips music and ambience."><input id="speechDenoise" name="speechDenoise" type="checkbox"> Neural voice denoise (removes background sound)</label>
+                          <label class="check" title="Smooths camera shake on handheld clips (two passes per shaky clip, so those clips render about twice as slowly). Steady clips are left alone."><input id="stabilize" name="stabilize" type="checkbox"> Stabilise shaky clips (slower)</label>
                           <label class="check" title="When you supply a music file for a Reel, cuts are nudged onto the beat."><input id="beatSync" name="beatSync" type="checkbox" checked> Cut Reels to the beat of my music</label>
                           <label class="check" title="Paints captions permanently into the picture. Useful for feeds that autoplay muted."><input id="captionsBurnIn" name="captionsBurnIn" type="checkbox"> Burn captions into the picture</label>
                           <label class="check" title="Puts a switchable subtitle track inside the video file."><input id="captionsEmbed" name="captionsEmbed" type="checkbox" checked> Embed a subtitle track</label>
@@ -473,9 +493,10 @@
                 <div class="review-summary">
                   <span class="label">Draft timeline</span>
                   <strong id="te-review-summary">0 clips &middot; 0:00</strong>
-                  <span class="hint">Click a clip to preview or trim. Arrow keys move, Delete drops or restores, Enter opens.</span>
+                  <span class="hint">Click a clip to preview, trim or fix its words. Drag to reorder. Arrow keys move, Delete drops or restores, Enter opens, Ctrl+Z undoes.</span>
                 </div>
                 <div class="review-actions">
+                  <button id="te-undo" class="btn" type="button" disabled title="Undo the last change (Ctrl+Z)">Undo</button>
                   <button id="timeline-edit-skip" class="btn" type="button">Skip review</button>
                   <button id="timeline-edit-continue" class="btn primary" type="button">Render the video</button>
                 </div>
@@ -577,6 +598,10 @@
             <div class="trim-field"><span>Length</span><strong id="trim-duration-field">0:00</strong></div>
             <div class="trim-field"><span>Why it was picked</span><strong id="trim-reasons-field">-</strong></div>
             <div class="trim-field"><span>Status</span><strong id="trim-state-field">In the video</strong></div>
+            <div id="trim-transcript" class="trim-transcript" hidden>
+              <div class="trim-transcript-head"><span>Spoken words</span><span class="hint">Fix any word here; the captions use your text.</span></div>
+              <div id="trim-transcript-lines" class="trim-transcript-lines"></div>
+            </div>
           </div>
         </div>
         <div class="trim-foot">
