@@ -371,25 +371,37 @@ form.addEventListener('submit', async (event) => {
   await launchJob(config, values);
 });
 
+// The Working screen summary, for a job that was not started from the form
+// (a resumed job, or one whose form values have since been overwritten).
+function summaryFromConfig(config) {
+  return {
+    editGoal: config?.ui?.editGoal || 'highlights',
+    targetLength: config?.durationMode === 'full' ? 'full' : config?.targetMode === 'auto' ? 'auto' : String(config?.targetDuration || 'auto'),
+    outputPreset: config?.ui?.outputPreset,
+    captions: Boolean(config?.captions),
+    captionsLanguage: config?.captionsLanguage,
+    captionsTranslate: Boolean(config?.captionsTranslate),
+    timelineEdit: Boolean(config?.timelineEdit),
+    output: config?.output,
+    input: config?.input
+  };
+}
+
 // Start a job from a finished config. `values` (the form) is only used for the
 // summary on the Working screen; a resumed job rebuilds it from the config.
 async function launchJob(config, values = null) {
-  // One job at a time: the previous one is still rendering in the background
-  // and would fight this one for the CPU and the output file.
-  if (state.jobId && state.lastJobStatus && ['running', 'timeline-edit'].includes(state.lastJobStatus)) {
-    try { await api.cancelJob(state.jobId); } catch { /* it may have just finished */ }
-  }
-  const summaryValues = values || {
-    editGoal: config.ui?.editGoal || 'highlights',
-    targetLength: config.durationMode === 'full' ? 'full' : config.targetMode === 'auto' ? 'auto' : String(config.targetDuration || 'auto'),
-    outputPreset: config.ui?.outputPreset,
-    captions: Boolean(config.captions),
-    captionsLanguage: config.captionsLanguage,
-    captionsTranslate: Boolean(config.captionsTranslate),
-    timelineEdit: Boolean(config.timelineEdit),
-    output: config.output,
-    input: config.input
-  };
+  // Stop watching the outgoing job before the first await: its id is still
+  // state.jobId until startJob answers, so a tick landing in that window would
+  // paint this screen with the old job's ending.
+  clearInterval(state.pollTimer);
+  state.pollTimer = null;
+  // One job at a time: the previous one would fight this one for the CPU and
+  // the output file. It is stopped only once the new one has actually started,
+  // so a start that fails does not cost the user a render.
+  const previous = state.jobId && ['running', 'timeline-edit'].includes(state.lastJobStatus || '')
+    ? { jobId: state.jobId, config: state.runConfig, startedAt: state.startedAt, reviewSubmittedFor: state.reviewSubmittedFor }
+    : null;
+  const summaryValues = values || summaryFromConfig(config);
   state.runConfig = config;
   state.startedAt = Date.now();
   state.stopRequested = false;
@@ -404,15 +416,32 @@ async function launchJob(config, values = null) {
   $('#open-draft').hidden = true;
   renderRunSummary(summaryValues);
   showScreen('working');
+  let job;
   try {
-    const job = await api.startJob(config);
-    state.jobId = job.id;
-    clearInterval(state.pollTimer);
-    state.pollTimer = setInterval(() => pollJob(job.id), 500);
-    await pollJob(job.id);
+    job = await api.startJob(config);
   } catch (error) {
-    showStopped('Could not start', error.message || 'The job could not be started.');
+    const raw = error.message || 'The job could not be started.';
+    const reason = /[.!?]$/.test(raw) ? raw : `${raw}.`;
+    if (previous) {
+      // Nothing new started, so the earlier render was left alone: go back to
+      // watching it rather than leaving it running out of sight.
+      state.runConfig = previous.config;
+      state.startedAt = previous.startedAt;
+      state.reviewSubmittedFor = previous.reviewSubmittedFor;
+      renderRunSummary(summaryFromConfig(previous.config));
+      state.pollTimer = setInterval(() => pollJob(previous.jobId), 500);
+      showStopped('Could not start', `${reason} The video already being made carries on.`);
+      return;
+    }
+    showStopped('Could not start', reason);
+    return;
   }
+  state.jobId = job.id;
+  if (previous && previous.jobId !== job.id) {
+    try { await api.cancelJob(previous.jobId); } catch { /* it may have just finished */ }
+  }
+  state.pollTimer = setInterval(() => pollJob(job.id), 500);
+  await pollJob(job.id);
 }
 
 // ── Queue: several folders, one after another ──────────────────────────────
@@ -805,6 +834,237 @@ async function refreshRecents() {
   renderRecents(settings.recents || []);
 }
 
+// ── "Why not this one?" ────────────────────────────────────────────────────
+// Everything between the WHY-COMPARE markers is pure: no DOM, no imports, no
+// module state. test/unit/why-not-this-one.test.js lifts the block straight out
+// of this file and runs it, because app.js touches `document` while it is being
+// imported and so cannot be loaded under Node.
+// --- WHY-COMPARE START ---
+
+// The five measures the review panel draws, in the order computeAppealScore
+// (src/analyzer.js) weighs them. `phrase` is the same label in running text so
+// the verdict sentence reads naturally and needs one dictionary entry, not one
+// per number. A signal with a rankField is pool-relative: see whyPairValues.
+const WHY_SIGNALS = [
+  { id: 'visual', label: 'Picture quality', phrase: 'picture quality', field: 'visualScore' },
+  { id: 'ai', label: 'AI shot rating', phrase: 'the AI shot rating', field: 'aiScore', rankField: 'aiRank' },
+  { id: 'people', label: 'People in frame', phrase: 'people in frame', field: 'peopleScore', rankField: 'peopleRank' },
+  { id: 'audio', label: 'Sound', phrase: 'sound', field: 'audioScore' },
+  { id: 'motion', label: 'Movement', phrase: 'movement', field: 'motionScore' }
+];
+
+// Why this particular kept clip is the one being shown. Plain sentences: the
+// user is being told what stood in this clip's way, not how the picker works.
+const WHY_RIVAL_CAPTIONS = {
+  overlap: 'This overlaps a clip that was kept',
+  nearby: 'The kept clip right next to this moment',
+  cluster: 'Nearly the same shot as a kept clip',
+  similar: 'Shows much the same thing as a kept clip',
+  source: 'The best moment kept from this same video',
+  marginal: 'The lowest-scoring clip that still made it in'
+};
+
+// A measure that never reached the renderer is null, and null must stay null:
+// Number(null) is 0, which would draw a missing model as a lost bar.
+function whyNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function whyClamp(value) {
+  return Math.max(0, Math.min(1, value));
+}
+
+// Two decimals everywhere: the bar, the printed number and the winner marker
+// all read from the same rounded value, so a row can never say one clip is
+// ahead while showing both of them the same figure.
+function whyRound(value) {
+  return Math.round(value * 100) / 100;
+}
+
+// Mirror of rankWithinPool (src/analyzer.js): map a value onto 0..1 by where it
+// sits between the pool's 10th and 90th percentile. Fewer than six readings is
+// not a pool, and a pool with no real spread gives everyone 0.5 — which is the
+// honest answer, and the panel then says the two clips are level rather than
+// drawing two bars that differ by noise.
+function whyPoolRanker(values) {
+  const sorted = (values || []).map(whyNumber).filter((value) => value !== null).sort((a, b) => a - b);
+  if (sorted.length < 6) return null;
+  const at = (quantile) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(quantile * (sorted.length - 1))))];
+  const low = at(0.1);
+  const high = at(0.9);
+  const spread = high - low;
+  if (spread < 0.04) return () => 0.5;
+  return (value) => whyClamp((value - low) / spread);
+}
+
+// One ranker per pool-relative signal, built from every clip on the review
+// screen. It stands in for the analyzer's own ranks when those did not survive
+// the trip to the renderer, so both sides of a comparison are always measured
+// the same way.
+function whyBuildPool(kept, skipped) {
+  const all = [...(kept || []), ...(skipped || [])];
+  const pool = {};
+  for (const signal of WHY_SIGNALS) {
+    if (!signal.rankField) continue;
+    pool[signal.id] = whyPoolRanker(all.map((clip) => clip && clip[signal.field]));
+  }
+  return pool;
+}
+
+// The pair of values to draw for one signal, or null when either side is
+// missing it (a missing model must leave the row out, never draw it at zero).
+// The analyzer's own ranks win when BOTH sides have them; otherwise both sides
+// go through the local pool, or both stay raw. Mixing a rank against a raw
+// score would put the two clips on different scales.
+function whyPairValues(signal, skipped, kept, pool) {
+  if (signal.rankField) {
+    const rankA = whyNumber(skipped && skipped[signal.rankField]);
+    const rankB = whyNumber(kept && kept[signal.rankField]);
+    if (rankA !== null && rankB !== null) return { a: rankA, b: rankB, basis: 'rank' };
+  }
+  const rawA = whyNumber(skipped && skipped[signal.field]);
+  const rawB = whyNumber(kept && kept[signal.field]);
+  if (rawA === null || rawB === null) return null;
+  const ranker = signal.rankField && pool ? pool[signal.id] : null;
+  if (ranker) return { a: ranker(rawA), b: ranker(rawB), basis: 'pool' };
+  return { a: rawA, b: rawB, basis: 'raw' };
+}
+
+/**
+ * One row per comparable signal, plus a verdict describing the whole thing.
+ * `level` means nothing told the two clips apart, which is what a small or
+ * visually uniform folder produces.
+ */
+function compareSignals(skipped, kept, options = {}) {
+  const pool = options.pool || null;
+  const rows = [];
+  for (const signal of WHY_SIGNALS) {
+    const pair = whyPairValues(signal, skipped, kept, pool);
+    if (!pair) continue;
+    const a = whyRound(whyClamp(pair.a));
+    const b = whyRound(whyClamp(pair.b));
+    rows.push({
+      id: signal.id,
+      label: signal.label,
+      phrase: signal.phrase,
+      a,
+      b,
+      winner: a === b ? 'level' : a > b ? 'skipped' : 'kept',
+      gap: whyRound(Math.abs(a - b)),
+      basis: pair.basis
+    });
+  }
+
+  const decided = rows.filter((row) => row.winner !== 'level');
+  const lost = decided.filter((row) => row.winner === 'kept').sort((first, second) => second.gap - first.gap)[0] || null;
+  const marginal = options.rivalKind === 'marginal';
+  let verdict;
+  if (!rows.length) verdict = { kind: 'unknown' };
+  else if (!decided.length) verdict = { kind: marginal ? 'full' : 'level' };
+  else if (lost) verdict = { kind: 'lost-on', id: lost.id, label: lost.label, phrase: lost.phrase };
+  else verdict = { kind: marginal ? 'full' : 'ahead' };
+
+  return { rows, verdict, level: !decided.length };
+}
+
+function whyOverlaps(first, second, gapSeconds) {
+  const firstStart = whyNumber(first && first.start) ?? 0;
+  const firstEnd = firstStart + (whyNumber(first && first.duration) ?? 0);
+  const secondStart = whyNumber(second && second.start) ?? 0;
+  const secondEnd = secondStart + (whyNumber(second && second.duration) ?? 0);
+  const pad = Math.max(0, whyNumber(gapSeconds) ?? 0);
+  return firstStart - pad < secondEnd && firstEnd + pad > secondStart;
+}
+
+// How much two clips show of the same thing, as a share of all the scene tags
+// they carry between them. A stand-in for the CLIP embedding, which is far too
+// heavy to send to the renderer on every status poll.
+function whyTagOverlap(first, second) {
+  const mine = new Set((Array.isArray(first) ? first : []).map((tag) => String(typeof tag === 'string' ? tag : tag && tag.id)).filter(Boolean));
+  const theirs = (Array.isArray(second) ? second : []).map((tag) => String(typeof tag === 'string' ? tag : tag && tag.id)).filter(Boolean);
+  if (!mine.size || !theirs.length) return 0;
+  const union = new Set(mine);
+  let shared = 0;
+  for (const tag of theirs) {
+    if (mine.has(tag)) shared += 1;
+    union.add(tag);
+  }
+  return union.size ? shared / union.size : 0;
+}
+
+/**
+ * The one kept clip worth putting beside this skipped one. The ladder follows
+ * the order explainRejections (src/analyzer.js) tests its skip reasons in, so
+ * the clip shown is the one that actually stood in this one's way. Every tier
+ * can come up empty — no scene clusters when diversity is off, no tags without
+ * the tagger — and the last tier always answers, so the panel is never blank.
+ */
+function pickRival(item, kept, options = {}) {
+  const clips = (Array.isArray(kept) ? kept : []).filter(Boolean);
+  if (!item || !clips.length) return { rival: null, rivalKind: 'none' };
+  const scoreOf = (clip) => whyNumber(clip.score) ?? 0;
+  const best = (list) => list.slice().sort((first, second) => scoreOf(second) - scoreOf(first))[0] || null;
+
+  // An analyzer that names the rival itself (it can afford the embedding
+  // maths) wins over anything worked out from what reached the renderer.
+  if (item.rivalId) {
+    const named = clips.find((clip) => clip.id === item.rivalId);
+    if (named) return { rival: named, rivalKind: WHY_RIVAL_CAPTIONS[item.rivalKind] ? item.rivalKind : 'similar' };
+  }
+
+  const sameSource = clips.filter((clip) => clip.filePath && clip.filePath === item.filePath);
+  const overlapping = best(sameSource.filter((clip) => whyOverlaps(item, clip, 0)));
+  if (overlapping) return { rival: overlapping, rivalKind: 'overlap' };
+
+  // The picker keeps a gap between clips cut from one video, so a skipped clip
+  // can be "part of a kept moment" without actually overlapping it.
+  const gapSeconds = whyNumber(options.gapSeconds) ?? 1.5;
+  const nearby = best(sameSource.filter((clip) => whyOverlaps(item, clip, gapSeconds)));
+  if (nearby) return { rival: nearby, rivalKind: 'nearby' };
+
+  if (item.similarityCluster) {
+    const cluster = best(clips.filter((clip) => clip.similarityCluster && clip.similarityCluster === item.similarityCluster));
+    if (cluster) return { rival: cluster, rivalKind: 'cluster' };
+  }
+
+  if (sameSource.length) return { rival: best(sameSource), rivalKind: 'source' };
+
+  const shared = clips
+    .map((clip) => ({ clip, overlap: whyTagOverlap(item.tags, clip.tags) }))
+    .filter((entry) => entry.overlap >= 0.5)
+    .sort((first, second) => (second.overlap - first.overlap) || (scoreOf(second.clip) - scoreOf(first.clip)))[0];
+  if (shared) return { rival: shared.clip, rivalKind: 'similar' };
+
+  // Nothing resembles it, so the honest answer to "why not this one?" is that
+  // the last place went to this clip instead.
+  const weakest = clips.slice().sort((first, second) => scoreOf(first) - scoreOf(second))[0];
+  return { rival: weakest, rivalKind: 'marginal' };
+}
+
+function whyRivalCaption(rivalKind) {
+  return WHY_RIVAL_CAPTIONS[rivalKind] || '';
+}
+
+function whyVerdictText(verdict) {
+  switch (verdict && verdict.kind) {
+    case 'lost-on': return `Lost mainly on ${verdict.phrase}.`;
+    case 'level': return 'Too close to call between these two.';
+    // The bars are worked out after the event: the picker also has a target
+    // length, a limit per video and a running order to fill, so a clip can be
+    // ahead on every measure and still miss out. Say so rather than implying
+    // the numbers decided it.
+    case 'full': return 'Scored close, but the video was already full.';
+    case 'ahead': return 'Scored higher here, so it was left out for the reason above, not for its scores.';
+    default: return 'There is not enough to compare these two on.';
+  }
+}
+// --- WHY-COMPARE END ---
+
 // ── Review editor ──────────────────────────────────────────────────────────
 const te = {
   segments: [],
@@ -813,6 +1073,9 @@ const te = {
   filterTag: null,
   dragIndex: -1,
   skippedOpen: false,
+  // Id of the skipped clip whose comparison panel is open. One at a time: two
+  // open panels would push the rest of the skipped list around unpredictably.
+  whyOpen: null,
   focusIndex: 0,
   thumbCache: new Map(),
   editingIndex: -1,
@@ -829,6 +1092,7 @@ const te = {
     this.updateUndoButton();
     this.rejected = Array.isArray(rejected) ? rejected.map((item) => ({ ...item })) : [];
     this.skippedOpen = false;
+    this.whyOpen = null;
     this.focusIndex = 0;
     this.segments = segments.map((segment, index) => ({
       ...segment,
@@ -856,6 +1120,12 @@ const te = {
 
   renderGrid() {
     const grid = $('#te-clip-grid');
+    // A filter pointing at a tag no clip carries any more would hide the whole
+    // grid, so let it go before anything is drawn.
+    if (this.filterTag && !this.segments.some((segment) => this.segmentHasTag(segment, this.filterTag))) this.filterTag = null;
+    // Filtered-out cards are display:none, so the focus must never rest on one:
+    // Delete and Enter act on the focused clip, on screen or not.
+    this.snapFocusIntoFilter();
     const active = this.segments.filter((segment) => !segment.editRemoved);
     const totalDuration = active.reduce((sum, segment) => sum + segment.editDuration, 0);
     $('#te-review-summary').innerHTML = `${active.length} clip${active.length === 1 ? '' : 's'} &middot; ${formatClock(totalDuration)}`;
@@ -928,16 +1198,49 @@ const te = {
       this.skippedOpen = !this.skippedOpen;
       this.renderGrid();
     });
-    grid.querySelectorAll('[data-restore]').forEach((row) => {
-      const restore = (event) => { event.preventDefault(); event.stopPropagation(); this.restore(row.dataset.restore); };
-      row.addEventListener('click', restore);
-      row.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') restore(event); });
+    // A skipped row holds two real buttons now, so Enter and Space arrive as
+    // clicks and the old faux-button keydown shim is gone. The keydown still
+    // bubbles to the review shortcuts at the bottom of this file, which is why
+    // those step over anything inside the skipped list.
+    grid.querySelectorAll('[data-restore]').forEach((button) => {
+      button.addEventListener('click', (event) => { event.preventDefault(); this.restore(button.dataset.restore); });
+    });
+    grid.querySelectorAll('[data-why]').forEach((button) => {
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        const id = button.dataset.why;
+        this.whyOpen = this.whyOpen === id ? null : id;
+        this.renderGrid();
+        this.focusWhyButton(id);
+      });
     });
     this.loadThumbs();
   },
 
+  // renderGrid replaces the whole grid, so the button that was just pressed no
+  // longer exists. Put focus on its replacement or a keyboard user is dropped
+  // at the top of the page every time a panel opens.
+  focusWhyButton(id) {
+    const grid = $('#te-clip-grid');
+    if (!grid) return;
+    for (const button of grid.querySelectorAll('[data-why]')) {
+      if (button.dataset.why !== id) continue;
+      button.focus();
+      button.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+  },
+
   segmentHasTag(segment, tag) {
     return Array.isArray(segment?.tags) && segment.tags.some((item) => (typeof item === 'string' ? item : item?.id) === tag);
+  },
+  isFilteredOut(index) {
+    return Boolean(this.filterTag) && !this.segmentHasTag(this.segments[index], this.filterTag);
+  },
+  snapFocusIntoFilter() {
+    if (!this.segments.length) { this.focusIndex = 0; return; }
+    if (this.focusIndex >= 0 && this.focusIndex < this.segments.length && !this.isFilteredOut(this.focusIndex)) return;
+    this.focusIndex = this.segments.findIndex((segment, index) => !this.isFilteredOut(index));
   },
   // Scene chips above the grid: click one to see only those clips.
   renderFilters() {
@@ -966,19 +1269,66 @@ const te = {
     if (!rejected.length) return '';
     const kept = this.segments.filter((segment) => !segment.editRemoved && Number.isFinite(Number(segment.score)));
     const keptAverage = kept.length ? kept.reduce((sum, segment) => sum + Number(segment.score), 0) / kept.length : null;
-    const items = rejected.slice(0, 40).map((item) => `<div class="skipped-item" data-restore="${escapeHtml(item.id)}" role="button" tabindex="0" title="Add this clip back into the video">
+    // Both sides of every comparison are ranked against the same set of clips,
+    // so the pool is built once for the whole list rather than per row.
+    const pool = whyBuildPool(kept, rejected);
+    const items = rejected.slice(0, 40).map((item, index) => {
+      const open = this.whyOpen === item.id;
+      const panelId = `why-panel-${index}`;
+      return `<div class="skipped-item${open ? ' why-open' : ''}">
       <div class="skipped-thumb"><img alt="" data-thumb-rejected="${escapeHtml(item.id)}"></div>
       <div class="skipped-body">
         <div class="skipped-title">${escapeHtml(item.sourceName || 'clip')} <span class="mono">${formatClock(item.start)}</span></div>
         <div class="skipped-reason">Skipped: ${escapeHtml(item.skipReason || 'not chosen')}${Array.isArray(item.reasons) && item.reasons.length ? ` &middot; ${escapeHtml(item.reasons.slice(0, 2).join(', '))}` : ''}</div>
         ${keptAverage !== null && Number.isFinite(Number(item.score)) ? `<div class="skipped-compare">Scored <b>${Number(item.score).toFixed(2)}</b> against <b>${keptAverage.toFixed(2)}</b> for the clips that were kept${Number.isFinite(Number(item.aiScore)) ? `; the AI rated the shot ${Number(item.aiScore).toFixed(2)}` : ''}.</div>` : ''}
       </div>
-      <span class="skipped-add">+ Add back</span>
-    </div>`).join('');
+      <div class="skipped-actions">
+        <button type="button" class="skipped-add" data-restore="${escapeHtml(item.id)}" title="Add this clip back into the video">+ Add back</button>
+        <button type="button" class="why-toggle" data-why="${escapeHtml(item.id)}" aria-expanded="${open ? 'true' : 'false'}" aria-controls="${panelId}">${open ? 'Hide the comparison' : 'Why not this one?'}</button>
+      </div>
+      <div class="why-panel" id="${panelId}"${open ? '' : ' hidden'}>${open ? this.renderWhy(item, kept, pool) : ''}</div>
+    </div>`;
+    }).join('');
     return `<section class="skipped" aria-label="Skipped clips">
       <button type="button" class="btn skipped-toggle" data-skipped-toggle>${this.skippedOpen ? '&#9662;' : '&#9656;'} Skipped clips (${rejected.length}) &middot; why each was left out</button>
       ${this.skippedOpen ? `<div class="skipped-list">${items}</div>` : ''}
     </section>`;
+  },
+
+  // The comparison itself: this clip beside the one kept clip that stood in its
+  // way, one bar per measure, and a plain sentence saying what settled it.
+  renderWhy(item, kept, pool) {
+    const { rival, rivalKind } = pickRival(item, kept);
+    if (!rival) return '<p class="why-note">No clip was kept to compare this one with.</p>';
+    const comparison = compareSignals(item, rival, { pool, rivalKind });
+    const side = (clip, label, attribute) => `<div class="why-side">
+        <div class="skipped-thumb"><img alt="" ${attribute}="${escapeHtml(clip.id)}"></div>
+        <div class="why-side-label">${label}</div>
+        <div class="why-side-name" title="${escapeHtml(clip.sourceName || 'clip')}">${escapeHtml(clip.sourceName || 'clip')} <span class="mono">${formatClock(clip.start)}</span></div>
+      </div>`;
+    const marker = { skipped: 'This clip ahead', kept: 'Kept clip ahead', level: 'Level' };
+    const bar = (who, value, kind) => `<div class="why-bar"><span class="why-who">${who}</span><span class="why-track"><span class="why-fill is-${kind}" style="width: ${Math.round(whyClamp(value) * 100)}%"></span></span><span class="why-num">${value.toFixed(2)}</span></div>`;
+    const bars = comparison.rows.map((row) => `<div class="why-row">
+        <div class="why-row-head"><span class="why-label">${escapeHtml(row.label)}</span><span class="why-mark is-${row.winner}">${marker[row.winner]}</span></div>
+        ${bar('Skipped', row.a, 'skipped')}
+        ${bar('Kept', row.b, 'kept')}
+      </div>`).join('');
+    // Nothing to tell them apart happens for real: a folder of under six clips
+    // gets no pool ranks at all, and a visually uniform one ranks every clip at
+    // 0.5. Two identical bars would look like a bug, so say it in words.
+    const levelNote = comparison.rows.length
+      ? 'These two scored the same on every measure Meera can compare.'
+      : 'There is not enough to compare these two on.';
+    const body = comparison.level ? `<p class="why-note">${levelNote}</p>` : `<div class="why-bars">${bars}</div>
+      <p class="why-note">The bars are not added up: the overall score weighs each measure, then allows for speech, movement and still frames.</p>`;
+    return `<div class="why-pair">
+        ${side(item, 'Skipped clip', 'data-thumb-rejected')}
+        ${side(rival, 'Kept instead', 'data-thumb-kept')}
+      </div>
+      <p class="why-kind">${whyRivalCaption(rivalKind)}</p>
+      ${body}
+      <div class="why-total">Overall ${(whyNumber(item.score) ?? 0).toFixed(2)} against ${(whyNumber(rival.score) ?? 0).toFixed(2)}.</div>
+      <p class="why-verdict">${whyVerdictText(comparison.verdict)}</p>`;
   },
 
   // Undo: a snapshot before every change, Ctrl+Z walks back.
@@ -1026,6 +1376,7 @@ const te = {
     const index = this.rejected.findIndex((item) => item.id === id);
     if (index < 0) return;
     this.snapshot();
+    if (this.whyOpen === id) this.whyOpen = null;
     const [item] = this.rejected.splice(index, 1);
     this.segments.push({
       ...item,
@@ -1036,6 +1387,9 @@ const te = {
       editRemoved: false,
       restored: true
     });
+    // The clip that was just added back has to be visible, so a scene filter
+    // that would hide it is dropped rather than swallowing it.
+    if (this.filterTag && !this.segmentHasTag(this.segments[this.segments.length - 1], this.filterTag)) this.filterTag = null;
     this.focusIndex = this.segments.length - 1;
     this.renderGrid();
     this.sync();
@@ -1043,7 +1397,7 @@ const te = {
 
   toggleRemoved(index) {
     const segment = this.segments[index];
-    if (!segment) return;
+    if (!segment || this.isFilteredOut(index)) return;
     this.snapshot();
     segment.editRemoved = !segment.editRemoved;
     this.renderGrid();
@@ -1069,20 +1423,27 @@ const te = {
 
   async loadThumbs() {
     if (!desktop?.timelineThumbnail) return;
-    const queue = [];
-    $$('#te-clip-grid img[data-thumb]').forEach((img) => {
-      const segment = this.segments[Number(img.dataset.thumb)];
-      if (segment?.filePath) queue.push([img, segment.filePath, Number(segment.start || 0), Number(segment.duration || 0)]);
-    });
-    $$('#te-clip-grid img[data-thumb-rejected]').forEach((img) => {
-      const item = this.rejected.find((entry) => entry.id === img.dataset.thumbRejected);
-      if (item?.filePath) queue.push([img, item.filePath, Number(item.start || 0), Number(item.duration || 0)]);
-    });
+    // One job per distinct frame, not per picture: an open comparison panel
+    // shows the skipped clip a second time and its rival is usually already on
+    // screen in the kept grid, and three workers would otherwise start the same
+    // ffmpeg extraction before any of them had filled the cache.
+    const wanted = new Map();
+    const want = (img, clip) => {
+      if (!img || !clip?.filePath) return;
+      const start = Number(clip.start || 0);
+      const key = `${clip.filePath}|${start.toFixed(2)}`;
+      const entry = wanted.get(key);
+      if (entry) { entry.images.push(img); return; }
+      wanted.set(key, { key, filePath: clip.filePath, start, duration: Number(clip.duration || 0), images: [img] });
+    };
+    $$('#te-clip-grid img[data-thumb]').forEach((img) => want(img, this.segments[Number(img.dataset.thumb)]));
+    $$('#te-clip-grid img[data-thumb-rejected]').forEach((img) => want(img, this.rejected.find((entry) => entry.id === img.dataset.thumbRejected)));
+    $$('#te-clip-grid img[data-thumb-kept]').forEach((img) => want(img, this.segments.find((entry) => entry.id === img.dataset.thumbKept)));
+    const queue = [...wanted.values()];
     const worker = async () => {
       const next = queue.shift();
       if (!next) return;
-      const [img, filePath, start, duration] = next;
-      const key = `${filePath}|${start.toFixed(2)}`;
+      const { key, filePath, start, duration, images } = next;
       try {
         let mediaPath = this.thumbCache.get(key);
         if (!mediaPath) {
@@ -1092,9 +1453,12 @@ const te = {
             this.thumbCache.set(key, mediaPath);
           }
         }
-        if (mediaPath && img.isConnected) {
-          img.src = `local-media://media?path=${encodeURIComponent(mediaPath)}`;
-          img.classList.add('ready');
+        if (mediaPath) {
+          for (const img of images) {
+            if (!img.isConnected) continue;
+            img.src = `local-media://media?path=${encodeURIComponent(mediaPath)}`;
+            img.classList.add('ready');
+          }
         }
       } catch {
         // A missing picture is fine; the card still works.
@@ -1124,7 +1488,7 @@ const te = {
 
   async openTrim(index) {
     const segment = this.segments[index];
-    if (!segment) return;
+    if (!segment || this.isFilteredOut(index)) return;
     this.editingIndex = index;
     this.draft = {
       editStart: Number(segment.editStart || segment.start || 0),
@@ -1435,6 +1799,10 @@ document.addEventListener('keydown', (event) => {
   const modal = $('#trim-modal');
   const activeTag = document.activeElement?.tagName || '';
   if ((!modal || modal.hidden) && state.screen === 'review' && te.segments.length && !['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) {
+    // The skipped list is made of ordinary buttons. Enter and Space belong to
+    // whichever one has focus; letting them through here would open the trim
+    // dialog for an entirely different clip at the same time.
+    if (event.target?.closest?.('.skipped')) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); te.undo(); return; }
     switch (event.key) {
       case 'ArrowRight': event.preventDefault(); te.setFocus(te.focusIndex + 1); return;

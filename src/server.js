@@ -12,6 +12,10 @@ const port = Number(process.env.PORT || 3000);
 const jobs = new Map();
 // A request body larger than this is a mistake or an attack, not a job.
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
+// Past the cap the body is still read and thrown away up to this much, because
+// hanging up on a caller mid-upload resets the connection and the answer never
+// reaches it. Beyond this the caller is not behaving and the socket goes.
+const MAX_DRAIN_BYTES = 4 * MAX_BODY_BYTES;
 // Finished jobs are kept only long enough for the page to read the result.
 const JOB_RETENTION_MS = 60 * 60 * 1000;
 
@@ -50,17 +54,54 @@ function sendJson(response, statusCode, body) {
   response.end(JSON.stringify(body, null, 2));
 }
 
+function bodyError(message, code) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
 async function readRequestJson(request) {
-  const chunks = [];
+  let chunks = [];
   let received = 0;
+  let tooLarge = false;
   for await (const chunk of request) {
     received += chunk.length;
     // A body this large is a mistake or an attack, not a job.
-    if (received > MAX_BODY_BYTES) throw new Error('Request body is too large.');
+    if (received > MAX_BODY_BYTES) {
+      tooLarge = true;
+      chunks = [];
+      if (received > MAX_DRAIN_BYTES) {
+        request.destroy();
+        break;
+      }
+      continue;
+    }
     chunks.push(chunk);
   }
+  if (tooLarge) {
+    const limitMb = Math.round(MAX_BODY_BYTES / (1024 * 1024));
+    throw bodyError(`The request body is too large (the limit is ${limitMb} MB).`, 'BODY_TOO_LARGE');
+  }
   const text = Buffer.concat(chunks).toString('utf8');
-  return text ? JSON.parse(text) : {};
+  try {
+    return text ? JSON.parse(text) : {};
+  } catch {
+    throw bodyError('The request body is not valid JSON.', 'BAD_JSON');
+  }
+}
+
+// A bad body is the caller's mistake, so it must not be reported as a server
+// failure. Returns true when it has answered the request.
+function sendBodyError(response, error) {
+  if (error?.code === 'BODY_TOO_LARGE') {
+    sendJson(response, 413, { error: error.message });
+    return true;
+  }
+  if (error?.code === 'BAD_JSON') {
+    sendJson(response, 400, { error: error.message });
+    return true;
+  }
+  return false;
 }
 
 function startJob(config) {
@@ -157,6 +198,7 @@ function updateProgress(event) {
 }
 
 function timelineReviewPayload(timeline = []) {
+  const numberOrNull = (value) => (Number.isFinite(Number(value)) ? Number(Number(value).toFixed(3)) : null);
   return timeline.map((segment, index) => ({
     id: segment.id,
     editIndex: Number.isInteger(Number(segment.editIndex)) ? Number(segment.editIndex) : index,
@@ -169,6 +211,18 @@ function timelineReviewPayload(timeline = []) {
     editRemoved: Boolean(segment.editRemoved),
     score: Number(segment.score || 0),
     aiScore: Number.isFinite(Number(segment.aiScore)) ? Number(segment.aiScore) : null,
+    // Same widening as electron/main.js timelineReviewPayload: the review
+    // screen's "Why not this one?" comparison needs the kept clip's own
+    // per-signal numbers, and both transports feed the same renderer, so a
+    // field missing here would quietly show fewer bars in the browser.
+    visualScore: numberOrNull(segment.visualScore),
+    audioScore: numberOrNull(segment.audioScore),
+    peopleScore: numberOrNull(segment.peopleScore),
+    aiRank: numberOrNull(segment.aiRank),
+    peopleRank: numberOrNull(segment.peopleRank),
+    motionScore: numberOrNull(segment.metrics?.visual?.motionScore ?? segment.motionScore),
+    similarityCluster: segment.similarityCluster || null,
+    tags: Array.isArray(segment.tags) ? segment.tags.map((tag) => (typeof tag === 'string' ? tag : tag?.id)).filter(Boolean) : [],
     orientation: segment.orientation || 'unknown',
     musicNeeded: Boolean(segment.musicNeeded)
   }));
@@ -214,7 +268,13 @@ const server = http.createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && url.pathname === '/api/jobs') {
-      const config = await readRequestJson(request);
+      let config;
+      try {
+        config = await readRequestJson(request);
+      } catch (error) {
+        if (sendBodyError(response, error)) return;
+        throw error;
+      }
       const job = startJob(config);
       sendJson(response, 202, {
         id: job.id,
@@ -299,9 +359,9 @@ const server = http.createServer(async (request, response) => {
       let editedTimeline;
       try {
         editedTimeline = await readRequestJson(request);
-      } catch {
-        sendJson(response, 400, { error: 'The request body is not valid JSON.' });
-        return;
+      } catch (error) {
+        if (sendBodyError(response, error)) return;
+        throw error;
       }
       if (!Array.isArray(editedTimeline)) {
         sendJson(response, 400, { error: 'Timeline must be an array' });

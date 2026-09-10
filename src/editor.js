@@ -1,54 +1,234 @@
 import path from 'node:path';
 import { checkTools, resolveFfmpegPath, resolveFfprobePath, killActiveProcesses } from './ffmpeg.js';
 import { discoverVideos } from './metadata.js';
-import { renderTimeline } from './render.js';
+import { renderTimeline, transitionOverlapSeconds } from './render.js';
 import { normalizeCaptionLanguage, normalizeCaptionStyle, areCaptionsAvailable, transcribeClip } from './captions.js';
 import { scoreCandidates, selectSegmentsFromCandidates, describeSelection, explainRejections, hasSpeechHint } from './analyzer.js';
 import { runProcess, setAbortSignal, isAborted, abortError } from './ffmpeg.js';
 import { detectVideoRotation } from './ai.js';
 import { extractFeatures, recordExamples, trainTasteModel, loadTasteModel, isTasteReady } from './taste.js';
 
-// Beat alignment for cuts to a supplied music track: each clip's end is nudged
-// (within maxShift) so the cumulative cut point lands on a beat, and the next
-// clip starts on that beat. Clip length never drops below minSeconds or grows
-// past what the source window allows.
-export function alignTimelineToBeats(timeline, beats, { maxShift = 0.35, minSeconds = 1.2 } = {}) {
-  if (!Array.isArray(beats) || beats.length < 4 || !timeline.length) return { timeline, aligned: 0 };
-  let cursor = 0;
-  let aligned = 0;
-  const out = timeline.map((segment) => {
-    const duration = Number(segment.duration) || 0;
-    const sourceLimit = Number.isFinite(segment.sourceDuration) ? segment.sourceDuration - segment.start : Infinity;
-    const wantedEnd = cursor + duration;
-    const beat = snapToBeat(wantedEnd, beats, maxShift);
-    let nextDuration = duration;
-    if (Number.isFinite(beat) && Math.abs(beat - wantedEnd) > 0.02) {
-      const candidate = beat - cursor;
-      if (candidate >= minSeconds && candidate <= sourceLimit) {
-        nextDuration = Math.round(candidate * 1000) / 1000;
-        aligned += 1;
-      }
-    }
-    cursor += nextDuration;
-    return nextDuration === duration ? segment : { ...segment, duration: nextDuration, beatAligned: true };
-  });
-  return { timeline: out, aligned };
+// Every beat this cut could be moved to, nearest first. More than one is worth
+// having: a clip too short to reach the nearest beat can often still reach the
+// one after it, and giving up on the first refusal left a visible cut off the
+// grid in the middle of an otherwise matched reel.
+// `forwardOnly` is for the opening clip, which may lengthen onto the grid but
+// never shorten: clipping the hook a beat early is the one cut a short-form
+// viewer always notices.
+function beatCandidates(time, beats, maxShift, forwardOnly) {
+  const options = [];
+  for (const beat of beats) {
+    if (!Number.isFinite(beat)) continue;
+    const shift = beat - time;
+    if (Math.abs(shift) > maxShift) continue;
+    // Already on the beat as far as anyone can hear; leave the clip alone.
+    if (Math.abs(shift) <= 0.02) return [];
+    if (forwardOnly && shift < 0) continue;
+    options.push(beat);
+  }
+  return options.sort((a, b) => Math.abs(a - time) - Math.abs(b - time));
 }
 
-async function alignReelToMusic(timeline, tools, config, onLog) {
-  if (config.clipStyle !== 'short' || config.beatSync === false) return timeline;
-  if (!config.music || config.music === '__auto_ambient__') return timeline;
-  try {
-    const { bpm, beats, confidence } = await detectBeats(config.music, tools, { duration: Math.min(180, ensureNumber(config.targetDuration, 60) + 30) });
-    if (!beats.length || confidence < 0.2) {
-      onLog('Beat sync: no steady beat found in the music; cuts keep their natural timing.');
-      return timeline;
+// Beat alignment for cuts: each clip's length is nudged (within maxShift) so
+// that the moment the NEXT clip starts in the finished video lands on a beat.
+// Clip length never drops below minSeconds or grows past what the source
+// window allows.
+//
+// "Where the next clip starts" is not the same as "the sum of the lengths so
+// far". A crossfade overlaps its two clips, and the assembler also starts each
+// dissolve one frame early, so a reel loses about 0.153 s at every junction at
+// 30 fps. Adding lengths instead cost ~2 s of drift over a 45 s reel, which put
+// the last third of every beat-matched reel more than half a bar off the beat.
+// The cursor below therefore advances exactly the way timelineOffsets does in
+// render.js, sharing the one transitionOverlapSeconds definition.
+export function alignTimelineToBeats(timeline, beats, options = {}) {
+  const {
+    maxShift = 0.35,
+    minSeconds = 1.2,
+    transitionEnabled = false,
+    transitionSeconds = 0,
+    fps = 30,
+    // The final clip has no cut after it to hear, and it is under the music's
+    // fade-out. Leaving it alone lets it absorb whatever is left over instead
+    // of pushing the whole cut past its length budget.
+    skipLast = true,
+    oneSidedFirst = false
+  } = options;
+
+  const frameRate = Math.max(1, Number(fps) || 30);
+  const frameSeconds = 1 / frameRate;
+  const toWholeFrames = (seconds) => Math.round(seconds * frameRate) / frameRate;
+  const requested = Math.max(0, Number(transitionSeconds) || 0);
+  const useTransitions = Boolean(transitionEnabled) && timeline.length > 1;
+
+  const totalFor = (durations) => {
+    let cursor = 0;
+    durations.forEach((duration, index) => {
+      if (index > 0 && useTransitions) cursor -= transitionOverlapSeconds(durations[index - 1], duration, requested) + frameSeconds;
+      cursor += duration;
+    });
+    return Math.max(0, cursor);
+  };
+
+  const rawDurations = timeline.map((segment) => Number(segment?.duration) || 0);
+  if (!Array.isArray(beats) || beats.length < 4 || !timeline.length) {
+    return { timeline, aligned: 0, totalDuration: totalFor(rawDurations) };
+  }
+
+  let start = 0;
+  let aligned = 0;
+  const out = [];
+  for (let index = 0; index < timeline.length; index += 1) {
+    const segment = timeline[index];
+    const duration = rawDurations[index];
+    const isLast = index === timeline.length - 1;
+    const sourceLimit = Number.isFinite(segment.sourceDuration) ? segment.sourceDuration - segment.start : Infinity;
+    // The overlap at this junction depends on BOTH clip lengths, so it has to
+    // be recomputed for whatever length we end up choosing.
+    const overlapAfter = (candidate) => (isLast || !useTransitions
+      ? 0
+      : transitionOverlapSeconds(candidate, rawDurations[index + 1], requested) + frameSeconds);
+
+    let chosen = duration;
+    if (duration > 0 && !(isLast && skipLast)) {
+      const wantedStartOfNext = start + duration - overlapAfter(duration);
+      for (const beat of beatCandidates(wantedStartOfNext, beats, maxShift, oneSidedFirst && index === 0)) {
+        // One refinement is enough: the overlap is at its cap for any clip
+        // longer than requested/0.35 (0.34 s for a reel), so it stops moving.
+        let candidate = beat - start + overlapAfter(duration);
+        candidate = beat - start + overlapAfter(candidate);
+        // Whole frames, so the length we plan is the length the encoder can
+        // actually produce; a half-frame plan lands a frame off in the render.
+        candidate = toWholeFrames(candidate);
+        if (candidate >= minSeconds && candidate <= sourceLimit && candidate > 0) {
+          chosen = candidate;
+          aligned += 1;
+          break;
+        }
+      }
     }
-    const { timeline: aligned, aligned: count } = alignTimelineToBeats(timeline, beats);
-    if (count) onLog(`Beat sync: ${count} cut${count === 1 ? '' : 's'} moved onto the beat (${Math.round(bpm)} BPM).`);
-    return aligned;
+
+    out.push(chosen === duration ? segment : { ...segment, duration: chosen, beatAligned: true });
+    start = Math.max(0, start + chosen - overlapAfter(chosen));
+  }
+  return { timeline: out, aligned, totalDuration: start };
+}
+
+// Whether the bed Meera generates itself can carry a beat we may cut to.
+// Three conditions, all load-bearing:
+//   - autoMusic, or there is no bed at all;
+//   - musicMode 'full', because in 'smart' mode the bed's volume is gated to
+//     marked sections, so a pulse would switch on and off mid-video;
+//   - musicSource not 'internet', because that replaces the bed at render time
+//     with a downloaded track whose beats are unknown to us.
+function generatedBedCanCarryBeat(config) {
+  if (!config.autoMusic) return false;
+  if (String(config.musicMode || '').toLowerCase() !== 'full') return false;
+  if (String(config.musicSource || '').toLowerCase() === 'internet') return false;
+  return true;
+}
+
+// Line up a reel's cuts with its music. Two sources of a beat grid:
+//   - a music file the user supplied, where the beats have to be detected;
+//   - the bed Meera generates, where we choose the tempo, so the grid is exact
+//     arithmetic and costs nothing (no decode, no tracker, no failure mode).
+// The tempo is fitted to the footage once and then never re-fitted: alignment
+// changes clip lengths, which would change the fitted tempo, which would change
+// the alignment, and it oscillates.
+export async function alignReelToMusic(timeline, tools, config, onLog = () => {}) {
+  if (config.clipStyle !== 'short' || config.beatSync === false) return timeline;
+  if (!Array.isArray(timeline) || timeline.length < 2) return timeline;
+  const suppliedMusic = config.music && config.music !== '__auto_ambient__' ? String(config.music) : null;
+  if (!suppliedMusic && !generatedBedCanCarryBeat(config)) return timeline;
+
+  try {
+    let beats = null;
+    let bpm = 0;
+    let maxShift = 0.35;
+    let synthetic = false;
+
+    if (suppliedMusic) {
+      const detected = await detectBeats(suppliedMusic, tools, { duration: Math.min(180, ensureNumber(config.targetDuration, 60) + 30) });
+      if (!detected.beats.length || detected.confidence < 0.2) {
+        onLog('Beat sync: no steady beat found in the music; cuts keep their natural timing.');
+        return timeline;
+      }
+      beats = detected.beats;
+      bpm = detected.bpm;
+    } else {
+      synthetic = true;
+      const already = Number(config.generatedMusicBpm);
+      if (Number.isFinite(already) && already > 0) {
+        bpm = already;
+      } else {
+        const clipSeconds = timeline.filter((segment) => !segment.isRecap).map((segment) => Number(segment.duration) || 0);
+        const fit = fitTempoToClips(clipSeconds.some((value) => value > 0) ? clipSeconds : [ensureNumber(config.shortClipSeconds, 3.2)]);
+        if (!fit.bpm) return timeline;
+        bpm = fit.bpm;
+        config.generatedMusicBpm = bpm;
+        onLog(`Beat sync: the music Meera makes is set to ${Math.round(bpm)} beats a minute so the cuts land on it.`);
+      }
+      const plannedSeconds = timeline.reduce((sum, segment) => sum + (Number(segment.duration) || 0), 0);
+      // A few seconds of headroom: alignment can only ever push the last cut
+      // later, and a grid that stops short would leave that cut unaligned.
+      beats = synthBeatGrid(bpm, plannedSeconds + 4).beats;
+      // One beat. On an even grid the nearest beat is never more than half a
+      // beat away, so this only ever binds on the opening clip, which is
+      // allowed to stretch forward to the next beat and no further.
+      maxShift = (60 / bpm) + 1e-6;
+    }
+
+    const fps = ensureNumber(config.fps, 30);
+    const alignOptions = {
+      maxShift,
+      transitionEnabled: config.transitionEnabled === true || config.transitionEnabled === 'true',
+      transitionSeconds: ensureNumber(config.transitionSeconds, 0.45),
+      fps,
+      skipLast: true,
+      oneSidedFirst: synthetic
+    };
+    const { timeline: adjusted, aligned: count, totalDuration } = alignTimelineToBeats(timeline, beats, alignOptions);
+
+    // A reel has a hard length limit (60 s for Reels and Shorts). Alignment can
+    // only lengthen the total, so trim the closer back rather than dropping it,
+    // which would wreck the hook-and-closer shape the cut was built around.
+    const cap = ensureNumber(config.maxTotalSeconds, 0);
+    // An empty grid measures the cut as it arrived, under the same transition
+    // rules, so the two lengths are comparable.
+    const { totalDuration: before } = alignTimelineToBeats(timeline, [], alignOptions);
+    let result = adjusted;
+    // Only step in when alignment is what pushed the cut over the limit; a cut
+    // that arrived here over budget is not this function's business.
+    if (cap > 0 && totalDuration > cap + 0.001 && totalDuration > before) {
+      const last = result[result.length - 1];
+      // Rounded DOWN to a whole frame: rounding up would leave the cut a few
+      // milliseconds over the limit, which is the one thing this must not do.
+      const trimmed = Math.floor((Number(last.duration) - (totalDuration - cap)) * fps) / fps;
+      if (trimmed >= 1.2) {
+        result = [...result.slice(0, -1), { ...last, duration: trimmed }];
+        onLog(`Beat sync: the last clip was shortened a little to keep the video under ${Math.round(cap)} seconds.`);
+      } else {
+        onLog(`Beat sync: cuts kept their natural timing, because moving them onto the beat would run past ${Math.round(cap)} seconds.`);
+        return timeline;
+      }
+    }
+
+    if (count) {
+      onLog(synthetic
+        ? `Beat sync: ${count} cut${count === 1 ? '' : 's'} moved onto the beat.`
+        : `Beat sync: ${count} cut${count === 1 ? '' : 's'} moved onto the beat (${Math.round(bpm)} BPM).`);
+    }
+    return result;
   } catch (error) {
-    onLog(`Beat sync skipped (${String(error.message || error).split('\n')[0]}).`);
+    if (error?.aborted) throw error;
+    // Say what happened and what it means for the export. ffmpeg tags its
+    // errors with a [module @ address] prefix that means nothing to anyone.
+    const reason = String(error.message || error)
+      .split('\n')[0]
+      .replace(/^Beats:\s*/, '')
+      .replace(/\[[^\]]*\]\s*/g, '')
+      .trim();
+    onLog(`Beat sync: ${reason || 'the music could not be read'}; the cuts keep their natural timing.`);
     return timeline;
   }
 }
@@ -111,7 +291,7 @@ import { createRunLog } from './runlog.js';
 import { renderSlots, decodeSlots } from './hardware.js';
 import { isVadAvailable, detectSpeech, findPauseNear } from './vad.js';
 import { isFaceDetectorAvailable, analyzeFacesInClip } from './faces.js';
-import { detectBeats, snapToBeat } from './beats.js';
+import { detectBeats, synthBeatGrid, fitTempoToClips } from './beats.js';
 import { clamp, ensureNumber, formatSeconds, mapLimit, orientationResolution, parseResolution, resolutionToString, tierForSourceLongEdge, toAbsolutePath } from './utils.js';
 
 export const DEFAULT_CONFIG = {
@@ -1523,7 +1703,7 @@ export function removeDuplicateTimelineFootage(timeline, onLog = () => {}) {
   return normalized;
 }
 
-function removeConsecutiveSimilar(timeline, config, onLog = () => {}) {
+export function removeConsecutiveSimilar(timeline, config, onLog = () => {}) {
   if (config.diversityMode === 'off' || timeline.length < 2) return timeline;
   // The best-of picker already spreads picks across scenes and time and works
   // to a strict budget; pruning afterwards only shortens the video.
@@ -1557,7 +1737,12 @@ function removeConsecutiveSimilar(timeline, config, onLog = () => {}) {
       // Two windows are "very close" only when they actually overlap. Adjacent
       // windows (a long video scanned end to end) are different moments, and
       // treating them as repeats used to throw away most of a full journey.
-      const veryClose = sameSource && current.start < prev.start + prev.duration - 0.05 && current.start > prev.start - prev.duration + 0.05;
+      // Each end is measured against its own clip's length: measuring the left
+      // edge with the other clip's length deleted windows that never touched
+      // (a long clip followed by a short earlier one, as story-arc order makes).
+      const veryClose = sameSource
+        && current.start < prev.start + prev.duration - 0.05
+        && current.start + current.duration > prev.start + 0.05;
       if (sameCluster || veryClose) {
         // Never drop a source video entirely: keep it if this is its last segment.
         if (current.score <= prev.score) {
@@ -1729,16 +1914,40 @@ function publicSegment(segment) {
   };
 }
 
+// One clip window, named by the file and the exact seconds it covers, so the
+// same window recognised for one export variant is not listened to again.
+function transcriptKey(segment) {
+  return `${String(segment.filePath).toLowerCase()}|${ensureNumber(segment.start, 0).toFixed(2)}|${ensureNumber(segment.duration, 0).toFixed(2)}`;
+}
+
 // Before the review screen opens, recognise the speech in every kept clip so
 // the words can be corrected before they are burned in. Clips without speech
 // (voice-activity model, falling back to the loudness hint) are skipped, and
 // the language is detected once for the whole job. Best-effort: a failure
 // here means the render transcribes the mixed cut as before.
-async function attachClipTranscripts(timeline, tools, config, onLog) {
+async function attachClipTranscripts(timeline, tools, config, onLog, memo = null) {
   if (!areCaptionsAvailable()) return;
   // A segment that already carries a transcript keeps it: it was either
   // recognised earlier in this run, or hand-corrected and saved in a project.
-  const candidates = timeline.filter((segment) => segment.hasAudio && !segment.isRecap && !Array.isArray(segment.captions));
+  let candidates = timeline.filter((segment) => segment.hasAudio && !segment.isRecap && !Array.isArray(segment.captions));
+  // Every export variant picks its clips out of the same files, and each one
+  // gets its own copy of the segment, so without this shared note the same
+  // window would be listened to again for every variant in the pack.
+  if (memo) {
+    let reused = 0;
+    candidates = candidates.filter((segment) => {
+      const known = memo.get(transcriptKey(segment));
+      if (!known) return true;
+      segment.captions = known.map((line) => ({ ...line }));
+      reused += 1;
+      return false;
+    });
+    if (reused) onLog(`Captions: reusing the words already recognised for ${reused} clip${reused === 1 ? '' : 's'}.`);
+  }
+  // Mark the whole timeline as considered before any early return below, so a
+  // later call (a clip added back on the review screen) only has to look at the
+  // clips that were not here the first time.
+  for (const segment of timeline) if (!Array.isArray(segment.captions)) segment.captions = [];
   if (!candidates.length) return;
   const useVad = isVadAvailable() && config.useVad !== false;
   let checked = 0;
@@ -1754,6 +1963,9 @@ async function attachClipTranscripts(timeline, tools, config, onLog) {
     }
   });
   const withSpeech = speaking.filter(Boolean);
+  // A silent clip is worth remembering too: the next variant then skips the
+  // voice check as well, not just the recognition.
+  if (memo) candidates.forEach((segment, index) => { if (!speaking[index]) memo.set(transcriptKey(segment), []); });
   if (!withSpeech.length) {
     onLog(`Captions: none of the ${checked} chosen clips contains speech, so there is nothing to transcribe for review.`);
     return;
@@ -1767,13 +1979,13 @@ async function attachClipTranscripts(timeline, tools, config, onLog) {
     try {
       const captions = await transcribeClip(segment.filePath, tools, config, { start: segment.start, duration: segment.duration }, onLog, session);
       segment.captions = captions;
+      if (memo) memo.set(transcriptKey(segment), captions);
       lines += captions.length;
     } catch (error) {
       if (error?.aborted) throw error;
       segment.captions = [];
     }
   });
-  for (const segment of timeline) if (!Array.isArray(segment.captions)) segment.captions = [];
   onLog(`Captions: ${lines} line${lines === 1 ? '' : 's'} ready to review.`);
 }
 
@@ -1900,9 +2112,11 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
     onLog('Saved project: cut points kept exactly as saved.');
   } else {
     timeline = await snapTimelineToSpeechEnds(timeline, tools, tunedConfig, onLog);
-    timeline = await alignReelToMusic(timeline, tools, tunedConfig, onLog);
     timeline = removeDuplicateTimelineFootage(timeline, onLog);
     timeline = removeConsecutiveSimilar(timeline, tunedConfig, onLog);
+    // Beat alignment goes last. The two steps above drop and trim clips, and
+    // every clip they remove shifts each cut after it off the beat grid.
+    timeline = await alignReelToMusic(timeline, tools, tunedConfig, onLog);
   }
   timeline = annotateTimelineMusicNeeds(timeline, tunedConfig);
   timeline = await applyOrientationFix(timeline, tools, tunedConfig, onLog);
@@ -1936,7 +2150,12 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   // the mix has background music over the voices, which makes Whisper collapse
   // into a repeated-word loop (measured: a whole Hindi cut came out as one
   // repeated word and was thrown away by the repetition guard).
-  if (tunedConfig.captions === true) await attachClipTranscripts(timeline, tools, tunedConfig, onLog);
+  // A dry run writes no file, so the words are only worth the wait when the
+  // review screen is about to show them.
+  const willReview = Boolean(callbacks.onTimelineReady && tunedConfig.timelineEdit);
+  if (tunedConfig.captions === true && (willReview || !tunedConfig.dryRun)) {
+    await attachClipTranscripts(timeline, tools, tunedConfig, onLog);
+  }
 
   if (callbacks.onTimelineReady && tunedConfig.timelineEdit) {
     onLog('Timeline ready for review.');
@@ -2026,9 +2245,17 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
           return (a.start ?? 0) - (b.start ?? 0);
         });
       timeline = annotateTimelineMusicNeeds(ordered, tunedConfig);
+      // The review screen can reorder and delete clips, which moves every cut
+      // after the change off the beat grid. Re-timing them is pure arithmetic
+      // because the tempo of the generated bed is one we chose rather than
+      // detected; the tempo itself is reused, never fitted again.
+      if (Number.isFinite(Number(tunedConfig.generatedMusicBpm)) && Number(tunedConfig.generatedMusicBpm) > 0) {
+        timeline = await alignReelToMusic(timeline, tools, tunedConfig, onLog);
+      }
       // Clips added back from the skipped list were not transcribed before the
       // review; without this their speech would be missing from the captions.
-      if (tunedConfig.captions === true && timeline.some((segment) => !Array.isArray(segment.captions))) {
+      // Nothing is rendered on a dry run, so their words would go nowhere.
+      if (tunedConfig.captions === true && !tunedConfig.dryRun && timeline.some((segment) => !Array.isArray(segment.captions))) {
         await attachClipTranscripts(timeline.filter((segment) => !Array.isArray(segment.captions)), tools, tunedConfig, onLog);
       }
       const restored = timeline.filter((segment) => !preReviewTimeline.some((original) => original.id === segment.id)).length;
@@ -2384,50 +2611,65 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     throw new Error('No variants selected. Enable at least one output variant.');
   }
 
-  onLog(`Analyzing footage once for ${variants.length} export variant${variants.length === 1 ? '' : 's'}.`);
-  emitProgress(onProgress, {
-    id: 'analysis',
-    label: 'Analysis',
-    detail: `scoring for ${variants.length} variants`,
-    current: 0,
-    total: 1,
-    status: 'running'
-  });
-  // Score once with short-form windows if any reel/teaser variant is wanted:
-  // best-of picks trim to the peak inside a window, so the short windows serve
-  // the long variants too (they grow across strong neighbours), while 12 s
-  // windows cannot be turned into good 3 s beats.
-  // A saved project names its own cuts; every variant renders exactly those.
+  // A saved project names its own cuts; every variant renders exactly those,
+  // so the whole analysis is skipped, as it is for a single export.
   const overrideTimeline = timelineFromOverride(baseConfig, videos, onLog);
-  const wantsShortForm = variants.some((variant) => variant.config.clipStyle === 'short');
-  const analysisConfig = wantsShortForm && baseConfig.clipStyle !== 'short'
-    ? { ...baseConfig, clipStyle: 'short', shortClipSeconds: Math.max(3.2, ensureNumber(baseConfig.shortClipSeconds, 3.2)), selectionStyle: 'best' }
-    : baseConfig;
-  if (analysisConfig !== baseConfig) onLog('Analysis uses short overlapping windows so the reel can cut on the best beats.');
-  const scoredCandidates = await scoreCandidates(videos, tools, analysisConfig, onLog);
-  throwIfAborted();
-
-  // Long variants (a full video, a journey cut) need their own longer windows:
-  // short beats cannot be stitched into a watchable long edit, and the journey
-  // pickers do not grow clips. The decode work is cached, so this second pass
-  // is cheap.
-  const wantsLongForm = variants.some((variant) => variant.config.clipStyle !== 'short' && variant.key !== 'broll');
-  let longCandidates = scoredCandidates;
-  if (analysisConfig !== baseConfig && wantsLongForm) {
-    onLog('Scoring longer windows for the full-length export (reusing the same decode).');
-    longCandidates = await scoreCandidates(videos, tools, baseConfig, onLog);
+  let scoredCandidates = [];
+  let longCandidates = [];
+  let analysisConfig = baseConfig;
+  if (overrideTimeline) {
+    scoredCandidates = overrideTimeline;
+    longCandidates = overrideTimeline;
+    onLog('Saved project: the footage does not need analysing again.');
+    emitProgress(onProgress, { id: 'analysis', label: 'Analysis', detail: 'saved project, analysis skipped', current: 1, total: 1, status: 'done' });
+  } else {
+    onLog(`Analyzing footage once for ${variants.length} export variant${variants.length === 1 ? '' : 's'}.`);
+    emitProgress(onProgress, {
+      id: 'analysis',
+      label: 'Analysis',
+      detail: `scoring for ${variants.length} variants`,
+      current: 0,
+      total: 1,
+      status: 'running'
+    });
+    // Score once with short-form windows if any reel/teaser variant is wanted:
+    // best-of picks trim to the peak inside a window, so the short windows serve
+    // the long variants too (they grow across strong neighbours), while 12 s
+    // windows cannot be turned into good 3 s beats.
+    const wantsShortForm = variants.some((variant) => variant.config.clipStyle === 'short');
+    analysisConfig = wantsShortForm && baseConfig.clipStyle !== 'short'
+      ? { ...baseConfig, clipStyle: 'short', shortClipSeconds: Math.max(3.2, ensureNumber(baseConfig.shortClipSeconds, 3.2)), selectionStyle: 'best' }
+      : baseConfig;
+    if (analysisConfig !== baseConfig) onLog('Analysis uses short overlapping windows so the reel can cut on the best beats.');
+    scoredCandidates = await scoreCandidates(videos, tools, analysisConfig, onLog);
     throwIfAborted();
+
+    // Long variants (a full video, a journey cut) need their own longer windows:
+    // short beats cannot be stitched into a watchable long edit, and the journey
+    // pickers do not grow clips. This is a second look at the same footage: the
+    // two window plans sample at different rates, so most of the decoded frames
+    // cannot be shared.
+    const wantsLongForm = variants.some((variant) => variant.config.clipStyle !== 'short' && variant.key !== 'broll');
+    longCandidates = scoredCandidates;
+    if (analysisConfig !== baseConfig && wantsLongForm) {
+      onLog('Scoring longer windows for the full-length export.');
+      longCandidates = await scoreCandidates(videos, tools, baseConfig, onLog);
+      throwIfAborted();
+    }
+    emitProgress(onProgress, {
+      id: 'analysis',
+      label: 'Analysis',
+      detail: `${scoredCandidates.length} candidates scored`,
+      current: 1,
+      total: 1,
+      status: 'done'
+    });
   }
-  emitProgress(onProgress, {
-    id: 'analysis',
-    label: 'Analysis',
-    detail: `${scoredCandidates.length} candidates scored`,
-    current: 1,
-    total: 1,
-    status: 'done'
-  });
 
   const results = [];
+  // Every variant picks from the same footage, so the words recognised for one
+  // clip window are shared with the variants that pick the same window.
+  const transcriptMemo = new Map();
   for (const [variantIndex, variant] of variants.entries()) {
     throwIfAborted();
     onLog(`\n=== Export: ${variant.name} ===`);
@@ -2471,13 +2713,35 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
       timeline = orderByStoryArc(timeline);
       onLog('Order: story arc, opening on the strongest moment, building up, ending on the runner-up.');
     }
-    if (!overrideTimeline) timeline = await snapTimelineToSpeechEnds(timeline, tools, config, onLog);
-    if (config.captions === true) await attachClipTranscripts(timeline, tools, config, onLog);
-    if (overrideTimeline) onLog('Saved project: cut points kept exactly as saved.');
-    timeline = await alignReelToMusic(timeline, tools, config, onLog);
-    timeline = removeDuplicateTimelineFootage(timeline, onLog);
-    timeline = removeConsecutiveSimilar(timeline, config, onLog);
+    if (overrideTimeline) {
+      // Saved cuts are the point of a project: nothing below may move them.
+      onLog('Saved project: cut points kept exactly as saved.');
+    } else {
+      timeline = await snapTimelineToSpeechEnds(timeline, tools, config, onLog);
+      timeline = removeDuplicateTimelineFootage(timeline, onLog);
+      timeline = removeConsecutiveSimilar(timeline, config, onLog);
+      // Beat alignment goes last, as in a single export: the two steps above
+      // drop and trim clips, which shifts every later cut off the beat grid.
+      timeline = await alignReelToMusic(timeline, tools, config, onLog);
+    }
     timeline = annotateTimelineMusicNeeds(timeline, config);
+
+    // A variant run never reached the block that switches the generated bed on
+    // (it lives in the single-export path only), so a Reel exported alongside a
+    // YouTube cut came out with no background music at all, however the music
+    // settings were set.
+    if (config.autoMusic) {
+      const musicSegments = timeline.filter((segment) => segment.musicNeeded);
+      if (musicSegments.length > 0) {
+        config.autoMusicActive = true;
+        if (!config.music) {
+          config.music = '__auto_ambient__';
+          onLog(`Auto-music: ${musicSegments.length} segment${musicSegments.length === 1 ? '' : 's'} get peaceful background music.`);
+        }
+      } else if (!config.music) {
+        onLog('Auto-music: no section needed background music.');
+      }
+    }
     timeline = await applyOrientationFix(timeline, tools, config, onLog);
     timeline = await applyColorGrading(timeline, tools, config, onLog);
 
@@ -2498,6 +2762,14 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
 
     timeline = await applySmartReframe(timeline, tools, config, onLog);
     throwIfAborted();
+
+    // Last, as in a single export: beat alignment can stretch a clip by up to
+    // a third of a second, and words recognised before that would stop short
+    // of the tail that is actually rendered. A dry run writes no file, so
+    // there is nothing for the words to go into.
+    if (config.captions === true && !config.dryRun) {
+      await attachClipTranscripts(timeline, tools, config, onLog, transcriptMemo);
+    }
 
     let render = null;
     let renderError = null;

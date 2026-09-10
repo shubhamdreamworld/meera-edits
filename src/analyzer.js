@@ -761,6 +761,12 @@ export function explainRejections(scoredCandidates, selected, config = {}, limit
       audioScore: Number(ensureNumber(candidate.audioScore, DEFAULT_AUDIO_SCORE).toFixed(3)),
       aiScore: Number.isFinite(Number(candidate.aiScore)) ? Number(Number(candidate.aiScore).toFixed(3)) : null,
       peopleScore: Number.isFinite(Number(candidate.peopleScore)) ? Number(Number(candidate.peopleScore).toFixed(3)) : null,
+      // The pool-relative ranks and the motion reading are what computeAppealScore
+      // actually weighs, so the review screen needs them to explain a decision
+      // truthfully rather than re-deriving an approximation of them.
+      aiRank: Number.isFinite(Number(candidate.aiRank)) ? Number(Number(candidate.aiRank).toFixed(3)) : null,
+      peopleRank: Number.isFinite(Number(candidate.peopleRank)) ? Number(Number(candidate.peopleRank).toFixed(3)) : null,
+      motionScore: Number.isFinite(Number(candidate.metrics?.visual?.motionScore)) ? Number(Number(candidate.metrics.visual.motionScore).toFixed(3)) : null,
       similarityCluster: candidate.similarityCluster || null,
       tags: Array.isArray(candidate.tags) ? candidate.tags.map((tag) => tag.id) : [],
       bucket,

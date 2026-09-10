@@ -107,7 +107,7 @@ async function decodeChunk(video, tools, plan, chunk, options) {
   ];
 
   if (isAborted()) throw abortError();
-  const result = await new Promise((resolve, reject) => {
+  const decoding = new Promise((resolve, reject) => {
     const child = spawn(tools.ffmpegPath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     // Without this, Stop could not kill the decode: it kept running to the end.
     const untrack = trackChild(child);
@@ -137,6 +137,17 @@ async function decodeChunk(video, tools, plan, chunk, options) {
       resolve({ gray: Buffer.concat(stdout), stderr });
     });
   });
+
+  let result;
+  try {
+    result = await decoding;
+  } catch (error) {
+    // Stop, a timeout and any decode failure all reject here, and the RGB dump
+    // is 150 KB for every sampled frame. It can only be deleted on this path:
+    // on the happy path the bytes are still needed a few lines below.
+    await fs.unlink(rgbPath).catch(() => {});
+    throw error;
+  }
 
   const times = [];
   const re = /pts_time:\s*([0-9.]+)/g;

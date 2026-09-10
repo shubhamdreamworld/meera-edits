@@ -10,14 +10,19 @@
 // characters (a number, a time such as 0:43, a percentage); `{0+}` matches any
 // run of text (a folder name, a path). Captured values are themselves looked
 // up, so "Best moments, auto length, one file saved as trip.mp4." translates
-// each part, and comma-separated lists are translated item by item.
+// each part, and a list separated by commas or middle dots item by item.
 
 const STORAGE_KEY = 'meera.uiLanguage';
 const LANGUAGES = [['en', 'English'], ['hi', 'हिन्दी']];
 const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'PRE', 'CODE', 'TEXTAREA', 'NOSCRIPT', 'SVG', 'VIDEO']);
 const SKIP_IDS = new Set(['uiLanguage']);
 const ATTRIBUTES = ['placeholder', 'title', 'aria-label'];
-const BLOCKED = 'script, style, pre, code, textarea, noscript, svg, video, [translate="no"], #uiLanguage';
+// Elements holding the user's own words rather than ours. The ready-to-post
+// copy is meant to be pasted into a social post, and the clip caption and file
+// name come straight out of the footage. Their title attributes repeat the same
+// text, so the whole element is passed over, not just its text.
+const USER_CONTENT = '#copy-title, #copy-description, #copy-hashtags, .clip-caption, .clip-card-title, .why-side-name';
+const BLOCKED = `script, style, pre, code, textarea, noscript, svg, video, [translate="no"], #uiLanguage, ${USER_CONTENT}`;
 
 // English → Hindi. Product names and formats (Meera Edits, Reel, MP4, GPU…)
 // stay in Latin script.
@@ -126,7 +131,7 @@ export const DICTIONARY = {
   'People first: faces, laughter and speech count double, about two minutes.': 'लोग पहले: चेहरे, हँसी और बातचीत को दोगुना महत्व, लगभग दो मिनट।',
   'Keeps every video in shooting order and trims the whole thing to about four minutes.': 'हर वीडियो को शूटिंग के क्रम में रखता है और पूरे वीडियो को लगभग चार मिनट तक छाँटता है।',
   'Everything usable, in shooting order, no length limit.': 'जो भी उपयोगी है, शूटिंग के क्रम में, लंबाई की कोई सीमा नहीं।',
-  'A vertical reel up to 60 seconds: best moment first, quick cuts at the peaks, music throughout, captions when there is speech.':
+  'A vertical reel up to 60 seconds: best moment first, cuts in time with the music, music throughout, captions when there is speech.':
     '60 सेकंड तक की वर्टिकल Reel: सबसे अच्छा पल सबसे पहले, चरम क्षणों पर तेज़ कट, पूरे समय म्यूज़िक, बातचीत होने पर कैप्शन।',
   'A quick draft with the fastest settings and no AI pass.': 'सबसे तेज़ सेटिंग्स और बिना AI पास के एक त्वरित ड्राफ़्ट।',
   'Video length': 'वीडियो की लंबाई',
@@ -294,13 +299,14 @@ export const DICTIONARY = {
   'Reduce wind noise': 'हवा का शोर कम करें',
   'Neural noise removal tuned for voices. Off by default because it also strips music and ambience.': 'आवाज़ों के लिए ट्यून किया गया न्यूरल शोर निवारण। डिफ़ॉल्ट रूप से बंद, क्योंकि यह म्यूज़िक और परिवेश की ध्वनि भी हटा देता है।',
   'Neural voice denoise (removes background sound)': 'न्यूरल वॉइस डीनॉइज़ (पृष्ठभूमि की ध्वनि हटाता है)',
-  'Smooths camera shake on handheld clips (two passes per shaky clip, so those clips render about twice as slowly). Steady clips are left alone.':
-    'हाथ से शूट की गई क्लिप का कंपन कम करता है (हर हिलती क्लिप पर दो पास, इसलिए वे क्लिप लगभग दोगुने समय में रेंडर होती हैं)। स्थिर क्लिप को छुआ नहीं जाता।',
-  'Stabilise shaky clips (slower)': 'हिलती क्लिप स्थिर करें (धीमा)',
+  'Smooths camera shake using two analysis passes per clip, so the render takes about twice as long. Steady footage is left looking the same.':
+    'हर क्लिप पर दो विश्लेषण पास लगाकर कैमरे का कंपन कम करता है, इसलिए रेंडर लगभग दोगुना समय लेता है। स्थिर फ़ुटेज वैसी ही दिखती है।',
+  'Stabilise camera shake (slower)': 'कैमरे का कंपन कम करें (धीमा)',
   'Denoise strength': 'डीनॉइज़ की तीव्रता',
   'Lower keeps more ambience and music; higher removes more noise.': 'कम रखने पर परिवेश की ध्वनि और म्यूज़िक ज़्यादा बचता है; ज़्यादा रखने पर शोर ज़्यादा हटता है।',
-  'When you supply a music file for a Reel, cuts are nudged onto the beat.': 'जब आप Reel के लिए म्यूज़िक फ़ाइल देते हैं, कट बीट पर बैठाए जाते हैं।',
-  'Cut Reels to the beat of my music': 'Reel को मेरे म्यूज़िक की बीट पर काटें',
+  'Reels cut in time with the beat. Works with your own music file, and with the music Meera makes for you — nothing is downloaded.':
+    'Reel के कट बीट पर बैठते हैं। यह आपकी अपनी म्यूज़िक फ़ाइल के साथ भी चलता है और Meera के बनाए म्यूज़िक के साथ भी — कुछ भी डाउनलोड नहीं होता।',
+  'Cut Reels in time with the music': 'Reel को म्यूज़िक की ताल पर काटें',
   'Paints captions permanently into the picture. Useful for feeds that autoplay muted.': 'कैप्शन को स्थायी रूप से तस्वीर में जोड़ता है। म्यूट पर ऑटोप्ले होने वाली फ़ीड के लिए उपयोगी।',
   'Burn captions into the picture': 'कैप्शन तस्वीर में स्थायी रूप से जोड़ें',
   'Puts a switchable subtitle track inside the video file.': 'वीडियो फ़ाइल में चालू/बंद किया जा सकने वाला सबटाइटल ट्रैक जोड़ता है।',
@@ -497,6 +503,7 @@ export const DICTIONARY = {
   'unusable footage': 'अनुपयोगी फ़ुटेज',
   'too shaky': 'बहुत हिलती हुई',
   'too blurry': 'बहुत धुंधली',
+  'too dark': 'बहुत अँधेरा',
   'this video already has its best moments': 'इस वीडियो के सबसे अच्छे पल पहले ही लिए जा चुके हैं',
   'part of a kept moment': 'रखे गए पल का हिस्सा',
   'no room in the target length': 'लक्ष्य लंबाई में जगह नहीं',
@@ -506,8 +513,82 @@ export const DICTIONARY = {
   'against': 'बनाम',
   'for the clips that were kept': 'रखी गई क्लिप के मुकाबले',
   'for the clips that were kept.': 'रखी गई क्लिप के मुकाबले।',
-  '; the AI rated the shot {0}.': '; AI ने इस शॉट को {0} आँका।',
+  // app.js writes both halves of this sentence as a single text node, because
+  // the AI score itself sits in the <b> that follows it.
+  'for the clips that were kept; the AI rated the shot': 'रखी गई क्लिप के मुकाबले; इस शॉट को AI की रेटिंग',
+  // The AI's own figure is written into the same text node as the words around
+  // it, full stop and all, so it needs the placeholder form to be matched.
+  'for the clips that were kept; the AI rated the shot {0}': 'रखी गई क्लिप के मुकाबले; इस शॉट को AI की रेटिंग {0}',
   '+ Add back': '+ वापस जोड़ें',
+
+  // ── "Why not this one?": the comparison inside a skipped row ─────────────
+  // A skipped clip beside the one kept clip that beat it, one bar per measure.
+  // Every number reaches the walker as part of a {0} sentence, so the Hindi
+  // needs one entry per sentence and not one per score. 'Sound' is already in
+  // the Advanced section above and carries the same meaning here.
+  'Why not this one?': 'यह क्यों नहीं?',
+  'Hide the comparison': 'तुलना छिपाएँ',
+  'Skipped clip': 'छोड़ी गई क्लिप',
+  'Kept instead': 'इसके बजाय रखी गई',
+  'Skipped': 'छोड़ी गई',
+  'Kept': 'रखी गई',
+  'Picture quality': 'तस्वीर की क्वालिटी',
+  'AI shot rating': 'AI की शॉट रेटिंग',
+  'People in frame': 'फ़्रेम में लोग',
+  'Movement': 'हलचल',
+  'Kept clip ahead': 'रखी गई क्लिप आगे',
+  'This clip ahead': 'यह क्लिप आगे',
+  'Level': 'बराबर',
+  'This overlaps a clip that was kept': 'यह एक रखी गई क्लिप से ओवरलैप करती है',
+  'The kept clip right next to this moment': 'इस पल से ठीक सटी हुई रखी गई क्लिप',
+  'Nearly the same shot as a kept clip': 'रखी गई क्लिप जैसा ही लगभग वही शॉट',
+  'Shows much the same thing as a kept clip': 'रखी गई क्लिप जैसी ही चीज़ दिखाती है',
+  'The best moment kept from this same video': 'इसी वीडियो से रखा गया सबसे अच्छा पल',
+  'The lowest-scoring clip that still made it in': 'सबसे कम स्कोर वाली क्लिप जो फिर भी शामिल हुई',
+  'Overall {0} against {1}.': 'कुल मिलाकर {0} बनाम {1}।',
+  'The bars are not added up: the overall score weighs each measure, then allows for speech, movement and still frames.':
+    'बार जोड़े नहीं जाते: कुल स्कोर हर माप को उसका महत्व देता है, फिर बातचीत, हलचल और स्थिर फ़्रेम का हिसाब लगाता है।',
+  'These two scored the same on every measure Meera can compare.': 'हर माप पर, जिनकी Meera तुलना कर सकती है, इन दोनों का स्कोर एक जैसा रहा।',
+  'There is not enough to compare these two on.': 'इन दोनों की तुलना करने के लिए पर्याप्त जानकारी नहीं है।',
+  'No clip was kept to compare this one with.': 'इससे तुलना करने के लिए कोई क्लिप रखी ही नहीं गई।',
+  'Lost mainly on {0+}.': 'मुख्य रूप से {0} पर पिछड़ी।',
+  'picture quality': 'तस्वीर की क्वालिटी',
+  'the AI shot rating': 'AI की शॉट रेटिंग',
+  'people in frame': 'फ़्रेम में लोग',
+  'sound': 'ध्वनि',
+  'movement': 'हलचल',
+  'Too close to call between these two.': 'इन दोनों के बीच फ़ैसला करना मुश्किल है।',
+  'Scored close, but the video was already full.': 'स्कोर पास-पास था, पर वीडियो पहले ही भर चुका था।',
+  'Scored higher here, so it was left out for the reason above, not for its scores.':
+    'यहाँ स्कोर ज़्यादा था, इसलिए यह ऊपर बताए कारण से छूटी, अपने स्कोर की वजह से नहीं।',
+
+  // Why a clip was picked: the chips on each review card and the Why column on
+  // the Done screen, written by describeSelection in src/analyzer.js.
+  'asked for': 'आपने माँगा था',
+  '1 face': '1 चेहरा',
+  '{0} faces': '{0} चेहरे',
+  'people': 'लोग',
+  'has speech': 'बातचीत है',
+  'laughter': 'हँसी',
+  'applause': 'तालियाँ',
+  'cheering': 'जयकार',
+  'exciting sound': 'रोमांचक आवाज़',
+  'among the best-looking shots': 'सबसे अच्छे दिखने वाले शॉट में से',
+  'good-looking shot': 'अच्छा दिखने वाला शॉट',
+  'weaker-looking shot': 'कमज़ोर दिखने वाला शॉट',
+  'lively': 'जीवंत',
+  'static': 'ठहरा हुआ',
+  'sharp': 'साफ़',
+  'steady': 'स्थिर',
+  'shaky': 'हिलती हुई',
+  'well lit': 'अच्छी रोशनी',
+  'dark': 'अँधेरा',
+  'blown out': 'रोशनी बहुत तेज़',
+  'opening hook': 'शुरुआती हुक',
+  'closing moment': 'समापन का पल',
+  'keeps this video in the story': 'इस वीडियो को कहानी में बनाए रखता है',
+  'recap': 'रीकैप',
+  'best of {0} similar takes': '{0} मिलती-जुलती टेक में सबसे अच्छी',
 
   // ── 5 · Done ────────────────────────────────────────────────────────────
   'Your video is ready': 'आपका वीडियो तैयार है',
@@ -549,6 +630,7 @@ export const DICTIONARY = {
   'The job failed.': 'काम विफल हो गया।',
   'Could not start': 'शुरू नहीं हो सका',
   'The job could not be started.': 'काम शुरू नहीं किया जा सका।',
+  'The video already being made carries on.': 'जो वीडियो पहले से बन रहा है वह चलता रहेगा।',
   'Request failed': 'अनुरोध विफल',
   'Back to settings': 'सेटिंग्स पर वापस',
   'Start over': 'फिर से शुरू करें',
@@ -674,28 +756,37 @@ function translate(text, depth = 0) {
   return null;
 }
 
-// A captured value is translated when it is itself a known phrase; a
-// comma-separated list ("a Reel, 30 seconds, hindi captions") item by item.
+// A captured value is translated when it is itself a known phrase, otherwise
+// piece by piece. The middle dot comes first because it is the outer separator:
+// a skipped clip's reason reads "too shaky · beach, night", where the dot
+// divides the reason from the scene tags and the comma divides the tags.
+const SEPARATORS = [' · ', ', '];
+
 function translatePart(value, depth) {
   const whole = translate(value, depth);
   if (whole !== null) return whole;
-  if (value.includes(', ')) {
+  for (const separator of SEPARATORS) {
+    if (!value.includes(separator)) continue;
     let changed = false;
-    const items = value.split(', ').map((item) => {
-      const hindi = translate(item, depth);
-      if (hindi === null) return item;
-      changed = true;
-      return hindi;
+    const items = value.split(separator).map((item) => {
+      const part = translatePart(item, depth + 1);
+      if (part !== item) changed = true;
+      return part;
     });
-    if (changed) return items.join(', ');
+    if (changed) return items.join(separator);
   }
   return value;
 }
 
-/** Translate one English UI string to the current language; null when unknown. */
+/**
+ * Translate one English UI string to the current language. Returns null when
+ * the string is unknown, and also when the interface is in English, so a caller
+ * always falls back to the English it passed in.
+ */
 export function translateText(text) {
   const key = String(text ?? '').trim().replace(/\s+/g, ' ');
-  return key ? translate(key) : null;
+  if (!key || language === 'en') return null;
+  return translate(key);
 }
 
 // ── DOM walk ──────────────────────────────────────────────────────────────
@@ -763,7 +854,8 @@ function processAttributes(element) {
 }
 
 function skips(element) {
-  return SKIP_TAGS.has(element.nodeName.toUpperCase()) || SKIP_IDS.has(element.id) || element.getAttribute('translate') === 'no';
+  return SKIP_TAGS.has(element.nodeName.toUpperCase()) || SKIP_IDS.has(element.id)
+    || element.getAttribute('translate') === 'no' || element.matches(USER_CONTENT);
 }
 
 function walk(root) {

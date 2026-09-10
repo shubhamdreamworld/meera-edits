@@ -380,8 +380,12 @@ details.details summary { cursor: pointer; padding: 11px 18px; font-weight: 600;
 .skipped { grid-column: 1 / -1; display: grid; gap: 10px; margin-top: 8px; padding-top: 14px; border-top: 1px dashed var(--line-strong); }
 .skipped-toggle { justify-self: start; }
 .skipped-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 8px; }
-.skipped-item { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 8px; border: 1px dashed var(--line-strong); border-radius: var(--radius); background: var(--surface-2); cursor: pointer; transition: border-color var(--ease), background var(--ease); }
-.skipped-item:hover, .skipped-item:focus-visible { border-color: var(--good); background: color-mix(in srgb, var(--good-soft) 40%, var(--surface-2)); outline: none; }
+/* The row itself is no longer a button: it holds two real ones, so the whole
+   row must not look or behave clickable. The panel takes a second grid row and
+   the whole width of the item. */
+.skipped-item { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; padding: 8px; border: 1px dashed var(--line-strong); border-radius: var(--radius); background: var(--surface-2); transition: border-color var(--ease), background var(--ease); }
+.skipped-item:focus-within { border-color: var(--good); }
+.skipped-item.why-open { grid-column: 1 / -1; border-style: solid; background: color-mix(in srgb, var(--surface-3) 60%, var(--surface-2)); }
 .skipped-thumb { width: 76px; aspect-ratio: 16 / 9; border-radius: var(--radius-sm); overflow: hidden; background: var(--surface-3); }
 .skipped-thumb img { width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 0.3s ease; }
 .skipped-thumb img.ready { opacity: 1; }
@@ -389,7 +393,45 @@ details.details summary { cursor: pointer; padding: 11px 18px; font-weight: 600;
 .skipped-title { font-size: 0.78rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .skipped-title .mono { font-weight: 500; color: var(--muted); }
 .skipped-reason { font-size: 0.72rem; color: var(--muted); }
-.skipped-add { font-size: 0.76rem; font-weight: 700; color: var(--good); white-space: nowrap; }
+.skipped-actions { display: grid; gap: 4px; justify-items: end; }
+.skipped-add, .why-toggle { font: inherit; background: none; border: 0; padding: 2px 4px; border-radius: var(--radius-sm); cursor: pointer; white-space: nowrap; }
+.skipped-add { font-size: 0.76rem; font-weight: 700; color: var(--good); }
+.skipped-add:hover { background: var(--good-soft); }
+.why-toggle { font-size: 0.72rem; font-weight: 600; color: var(--accent-ink); text-decoration: underline; text-underline-offset: 2px; }
+.why-toggle:hover { background: var(--accent-soft); }
+.skipped-add:focus-visible, .why-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ── "Why not this one?": one skipped clip beside the kept clip that beat it ──
+   The winner of each row is marked in words as well as colour, because the
+   light theme moves these tokens and colour alone is not an answer. */
+/* Capped rather than full width: the open row spans the whole skipped list so
+   the bars have room, but a 1300 px bar and a 300 px thumbnail read as a chart,
+   not as two clips side by side. */
+.why-panel { grid-column: 1 / -1; display: grid; gap: 10px; margin-top: 4px; padding: 12px; max-width: 720px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.why-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 200px)); gap: 12px; }
+.why-side { display: grid; gap: 4px; min-width: 0; }
+.why-side .skipped-thumb { width: 100%; }
+.why-side-label { font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.why-side-name { font-size: 0.74rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.why-side-name .mono { font-weight: 500; color: var(--muted); }
+.why-kind { margin: 0; font-size: 0.74rem; color: var(--soft); }
+.why-bars { display: grid; gap: 8px; }
+.why-row { display: grid; gap: 2px; }
+.why-row-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.why-label { font-size: 0.72rem; font-weight: 700; }
+.why-mark { font-size: 0.68rem; font-weight: 600; }
+.why-mark.is-kept { color: var(--good); }
+.why-mark.is-skipped { color: var(--warn); }
+.why-mark.is-level { color: var(--muted); }
+.why-bar { display: grid; grid-template-columns: 52px minmax(0, 1fr) 34px; gap: 8px; align-items: center; font-size: 0.68rem; color: var(--muted); }
+.why-track { height: 8px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+.why-fill { display: block; height: 100%; border-radius: 999px; }
+.why-fill.is-skipped { background: var(--warn); }
+.why-fill.is-kept { background: var(--good); }
+.why-num { text-align: right; color: var(--soft); }
+.why-total { font-size: 0.74rem; font-weight: 600; }
+.why-note { margin: 0; font-size: 0.7rem; color: var(--muted); }
+.why-verdict { margin: 0; font-size: 0.76rem; font-weight: 600; color: var(--ink); }
 .te-empty { padding: 48px; text-align: center; color: var(--muted); }
 .te-skeleton { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--surface-2); }
 .te-skeleton-top { aspect-ratio: 16 / 9; background: linear-gradient(90deg, var(--surface-3), var(--surface-2), var(--surface-3)); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }

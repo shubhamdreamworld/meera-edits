@@ -302,8 +302,12 @@ async function main() {
 
     if (result.render) {
       console.log(`\nOutput: ${result.render.outputPath}`);
+    } else if (config.output) {
+      console.log('\nDry run only. Remove --dry-run to render.');
     } else {
-      console.log('\nDry run only. Add --output and remove --dry-run to render.');
+      // Without --output the render still happens, into output/meera-edits.mp4,
+      // so this must not read as though --output were required.
+      console.log('\nDry run only. Remove --dry-run to render, and add --output to choose where the video goes.');
     }
   }
 }

@@ -349,6 +349,10 @@ async function transcribeSamples(audio, config, onLog, session = {}, { quiet = f
       }
     }
     options.language = language || 'en';
+    // The config object travels on to the render, which is where the subtitle
+    // track gets its language tag; without this the tag for "Detect
+    // automatically" would be "undetermined" in every export.
+    if (config) config.captionsDetectedLanguage = options.language;
   }
   session.announced = true;
   const output = await transcriber(audio, options);
@@ -451,9 +455,15 @@ const HALLUCINATION_PHRASES = [
   'like and subscribe',
   'subtitles by',
   'amara.org',
-  'see you in the next video',
-  'thank you'
+  'see you in the next video'
 ];
+
+// "Thank you" on its own is the one stock phrase people genuinely say on
+// camera ("Thank you sir", "Oh thank you"), so it is only thrown away when
+// something backs up the suspicion: the line repeats, or it sits at the very
+// end of the audio, which is where Whisper's invented outro turns up.
+const POLITE_PHRASE = 'thank you';
+const OUTRO_SECONDS = 3;
 
 // Collapse a word or short phrase repeated three or more times in a row to a
 // single occurrence ("वो वो वो वो", "or they are called the or they are called
@@ -498,7 +508,12 @@ export function collapseRepeatedWords(text) {
     }
   }
   const changed = removed > 0;
-  const loop = changed && removed >= Math.max(4, Math.floor(words.length * 0.5));
+  const remaining = words.length - removed;
+  // A decoding loop is a caption that is *made of* repeats. Counting removed
+  // words alone is not enough: "come on come on come on, let's go" removes four
+  // words and would throw the whole line away. So the repeats also have to
+  // outweigh the speech left around them before the caller drops the line.
+  const loop = changed && removed >= 4 && removed >= remaining * 1.5;
   return { text: out.join(' '), changed, loop };
 }
 
@@ -511,6 +526,13 @@ export function filterLikelyHallucinations(segments, audio = null, sampleRate = 
     counts.set(key, (counts.get(key) || 0) + 1);
   }
   const total = segments.length;
+  const audioEnd = audio && audio.length && sampleRate > 0
+    ? audio.length / sampleRate
+    : segments.reduce((latest, segment) => Math.max(latest, Number(segment.end) || 0), 0);
+  // Clips here are often only a few seconds long, so "the end of the cut" has
+  // to shrink with them: a flat three seconds would cover most of a four-second
+  // clip and swallow a genuine thank-you said halfway through it.
+  const outroWindow = Math.min(OUTRO_SECONDS, audioEnd * 0.2);
 
   const rmsDb = (start, end) => {
     if (!audio || !audio.length || !(sampleRate > 0)) return null;
@@ -546,6 +568,11 @@ export function filterLikelyHallucinations(segments, audio = null, sampleRate = 
       dropped += 1;
       return false;
     }
+    const shortPoliteLine = key.includes(POLITE_PHRASE) && key.length <= POLITE_PHRASE.length + 6;
+    if (shortPoliteLine && (repeats >= 2 || (audioEnd > 0 && Number(segment.end) >= audioEnd - outroWindow))) {
+      dropped += 1;
+      return false;
+    }
     const level = rmsDb(segment.start, segment.end);
     if (level !== null && level < -42) {
       dropped += 1;
@@ -567,7 +594,13 @@ function escapeSubtitlePath(filePath) {
     .replace(/\\/g, '/')
     .replace(/:/g, '\\:')
     // Folders like "D:\Shubham's edits" otherwise end the quoted value early.
-    .replace(/'/g, "'\\\\''");
+    // The value is read twice — once by the filtergraph, once by the filter's
+    // own option parser — so the apostrophe needs an escape that survives both:
+    // close the quoted run, emit an escaped backslash and an escaped quote,
+    // reopen. Measured against the bundled ffmpeg 6.1.1: this draws the
+    // subtitles from a folder named "ap's dir", while one fewer backslash
+    // fails with "Error initializing a simple filtergraph".
+    .replace(/'/g, "'\\\\\\''");
 }
 
 // Three looks. ASS colours are &HAABBGGRR. "classic" is the readable default;
@@ -638,10 +671,17 @@ const SUBTITLE_LANGUAGE_CODES = {
   zh: 'zho', ja: 'jpn'
 };
 
-export function subtitleLanguageCode(config = {}) {
-  if (config.captionsTranslate === true) return 'eng';
-  const code = normalizeCaptionLanguage(config.captionsLanguage);
-  return SUBTITLE_LANGUAGE_CODES[code] || 'und';
+// Tag the track with the language the words are actually in, not the one that
+// was asked for: with only the English model installed every request comes back
+// in English, and on the default "Detect automatically" the requested language
+// is 'auto', which is not a language at all. transcribeSamples records what
+// Whisper was told to decode in config.captionsDetectedLanguage.
+export function subtitleLanguageCode(config = {}, bundled = modelBundled) {
+  const choice = chooseCaptionModel(config, bundled);
+  if (!choice.multilingual || choice.task === 'translate') return 'eng';
+  const requested = normalizeCaptionLanguage(config.captionsLanguage);
+  const spoken = requested === 'auto' ? normalizeCaptionLanguage(config.captionsDetectedLanguage) : requested;
+  return SUBTITLE_LANGUAGE_CODES[spoken] || 'und';
 }
 
 export async function embedSoftSubtitles(videoPath, srtPath, outputPath, tools, onLog, config = {}) {

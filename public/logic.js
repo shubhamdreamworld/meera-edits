@@ -35,7 +35,7 @@ export const GOALS = {
   },
   reel: {
     label: 'Reel / Short',
-    hint: 'A vertical reel up to 60 seconds: best moment first, quick cuts at the peaks, music throughout, captions when there is speech.',
+    hint: 'A vertical reel up to 60 seconds: best moment first, cuts in time with the music, music throughout, captions when there is speech.',
     targetLength: 'auto', outputPreset: 'reel', performanceMode: 'balanced',
     recapEnabled: false, snapToSpeech: true, transitionEnabled: true, musicMode: 'full', captions: true, smartReframe: true
   },
@@ -389,7 +389,7 @@ const TAG_WORDS = {
   lake: ['lake', 'lakes'],
   river: ['river', 'stream'],
   waterfall: ['waterfall', 'falls'],
-  mountains: ['mountain', 'mountains', 'hills', 'himalaya', 'himalayas'],
+  mountains: ['mountain', 'mountains', 'peak', 'hills', 'himalaya', 'himalayas'],
   forest: ['forest', 'jungle', 'woods', 'trees'],
   desert: ['desert', 'dunes'],
   snow: ['snow', 'snowy', 'ski', 'skiing'],
@@ -402,7 +402,7 @@ const TAG_WORDS = {
   temple: ['temple', 'temples', 'mandir', 'church', 'mosque', 'gurudwara', 'shrine'],
   monument: ['monument', 'fort', 'palace', 'ruins', 'taj'],
   garden: ['garden', 'park', 'flowers'],
-  indoors: ['indoors', 'inside the house', 'at home', 'house', 'room'],
+  indoors: ['indoor', 'indoors', 'inside', 'inside the house', 'at home', 'house', 'room'],
   restaurant: ['restaurant', 'cafe', 'dhaba'],
   hotel: ['hotel', 'resort'],
   airport: ['airport', 'flight', 'plane'],
@@ -413,7 +413,7 @@ const TAG_WORDS = {
   boat: ['boat', 'boats', 'ferry', 'cruise', 'ship'],
   swimming: ['swimming', 'swim', 'pool'],
   hiking: ['hiking', 'hike', 'trek', 'trekking', 'trail'],
-  sports: ['sports', 'cricket', 'football', 'match point', 'the game'],
+  sports: ['sport', 'sports', 'cricket', 'football', 'match', 'game'],
   cycling: ['cycling', 'bike', 'bicycle'],
   food: ['food', 'eating', 'dinner', 'lunch', 'breakfast', 'meal', 'meals', 'cooking', 'snacks'],
   party: ['party', 'celebration', 'dancing', 'dance'],
@@ -429,13 +429,29 @@ const TAG_WORDS = {
   group: ['group', 'friends', 'everyone', 'family'],
   shopping: ['shopping', 'mall', 'shops'],
   driving: ['driving', 'drive', 'car', 'cars', 'bike ride'],
-  screen: ['screen recording', 'screen share']
+  screen: ['screen recording', 'screen share', 'gameplay', 'video game']
 };
 
+// A handful of the broad words above mean something else inside a longer
+// phrase, and the longer phrase wins: a "video game" is a screen recording
+// rather than a sport, "bird's eye" is a camera angle rather than wildlife,
+// and music that "matches" the cut is not a cricket match.
+const NOT_THIS_SCENE = {
+  game: /(video|computer|mobile|board) game|gameplay/,
+  birds: /birds eye/,
+  match: /match(es)? (the |a |my |our |their )?(music|beat|beats|mood|colour|color|vibe|tone|style)/
+};
+
+// Briefs are typed by hand, so "bird's-eye", "birds eye" and "bird’s eye" all
+// have to reach the same phrase.
+function flattenBrief(text) {
+  return String(text || '').replace(/['‘’]/g, '').replace(/[-_]+/g, ' ');
+}
+
 function wordIn(text, phrase) {
-  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escaped = flattenBrief(phrase).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Plurals count: "sunsets", "beaches", "temples".
-  return new RegExp(`(^|[^a-z])${escaped}(s|es)?([^a-z]|$)`, 'i').test(text);
+  return new RegExp(`(^|[^a-z])${escaped}(s|es)?([^a-z]|$)`, 'i').test(flattenBrief(text));
 }
 
 export function parseBrief(input) {
@@ -491,8 +507,9 @@ export function parseBrief(input) {
   }
 
   // Scenes and people.
+  const flat = flattenBrief(text);
   for (const [tag, words] of Object.entries(TAG_WORDS)) {
-    if (words.some((word) => wordIn(text, word))) preferTags.push(tag);
+    if (words.some((word) => wordIn(flat, word) && !NOT_THIS_SCENE[word]?.test(flat))) preferTags.push(tag);
   }
   if (/\b(people|faces|us|everyone|family|friends|kids|children)\b/.test(text)) values.peoplePriority = true;
   if (/\b(scenery|landscape shots|no people|nature)\b/.test(text)) values.peoplePriority = false;

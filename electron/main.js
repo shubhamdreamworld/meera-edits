@@ -378,6 +378,7 @@ function rememberTimelineMedia(timeline = [], rejected = []) {
 // useful to the editing engine but cannot be JSON-cloned by the renderer, so
 // send only the fields the manual timeline editor actually needs.
 function timelineReviewPayload(timeline = []) {
+  const numberOrNull = (value) => (Number.isFinite(Number(value)) ? Number(Number(value).toFixed(3)) : null);
   return timeline.map((segment, index) => ({
     id: segment.id,
     editIndex: Number.isInteger(Number(segment.editIndex)) ? Number(segment.editIndex) : index,
@@ -393,6 +394,18 @@ function timelineReviewPayload(timeline = []) {
     score: Number(segment.score || 0),
     aiScore: Number.isFinite(Number(segment.aiScore)) ? Number(segment.aiScore) : null,
     peopleScore: Number.isFinite(Number(segment.peopleScore)) ? Number(segment.peopleScore) : null,
+    // The "Why not this one?" comparison in the review screen puts a skipped
+    // clip beside the kept clip that beat it, so the kept side needs the same
+    // per-signal numbers the skipped side already carries. aiRank/peopleRank
+    // are the pool-relative values computeAppealScore actually weighs (see
+    // rankWithinPool in src/analyzer.js); the raw AI score is flat across a
+    // whole genre and would draw a bar that contradicts the total.
+    visualScore: numberOrNull(segment.visualScore),
+    audioScore: numberOrNull(segment.audioScore),
+    aiRank: numberOrNull(segment.aiRank),
+    peopleRank: numberOrNull(segment.peopleRank),
+    motionScore: numberOrNull(segment.metrics?.visual?.motionScore ?? segment.motionScore),
+    similarityCluster: segment.similarityCluster || null,
     tags: Array.isArray(segment.tags) ? segment.tags.map((tag) => (typeof tag === 'string' ? tag : tag.id)).filter(Boolean) : [],
     bucket: segment.bucket || null,
     reasons: Array.isArray(segment.reasons) ? segment.reasons : [],
@@ -409,6 +422,7 @@ function timelineReviewPayload(timeline = []) {
 // them back. Already plain JSON (see explainRejections in the analyzer).
 function rejectedReviewPayload(rejected = [], timeline = []) {
   const inTimeline = new Set(timeline.map((segment) => segment.id));
+  const numberOrNull = (value) => (Number.isFinite(Number(value)) ? Number(Number(value).toFixed(3)) : null);
   return rejected
     .filter((item) => item && !inTimeline.has(item.id))
     .map((item) => ({
@@ -419,6 +433,20 @@ function rejectedReviewPayload(rejected = [], timeline = []) {
       duration: Number(item.duration || 0),
       score: Number(item.score || 0),
       aiScore: Number.isFinite(Number(item.aiScore)) ? Number(item.aiScore) : null,
+      // Everything below is what "Why not this one?" compares against the kept
+      // clip that beat this one. explainRejections already works these out;
+      // this payload used to drop them, which is why the review screen could
+      // only ever show one number. aiRank/peopleRank/motionScore are passed
+      // through rather than derived: when the analyzer starts emitting them
+      // the extra bars appear here with no further change.
+      visualScore: numberOrNull(item.visualScore),
+      audioScore: numberOrNull(item.audioScore),
+      peopleScore: numberOrNull(item.peopleScore),
+      aiRank: numberOrNull(item.aiRank),
+      peopleRank: numberOrNull(item.peopleRank),
+      motionScore: numberOrNull(item.motionScore ?? item.metrics?.visual?.motionScore),
+      similarityCluster: item.similarityCluster || null,
+      tags: Array.isArray(item.tags) ? item.tags.map((tag) => (typeof tag === 'string' ? tag : tag?.id)).filter(Boolean) : [],
       orientation: item.orientation || 'unknown',
       bucket: item.bucket || null,
       reasons: Array.isArray(item.reasons) ? item.reasons : [],
@@ -540,17 +568,38 @@ function finishJobControls(id) {
   jobControls.delete(id);
 }
 
-// The variant file names a run can produce, so the folder watcher can ignore
-// them all (mirrors deriveVariantOutputs in the editor).
+// Every file a run can write, so the folder watcher can ignore them all: the
+// variant exports (mirrors deriveVariantOutputs in the editor) and, beside each
+// of them, the quick preview.
 function deriveWatchExcludes(outputPath) {
   const normalized = String(outputPath || '');
-  if (!normalized) return {};
-  const base = normalized.toLowerCase().endsWith('.mp4') ? normalized.slice(0, -4) : path.join(normalized, 'x');
-  const stem = normalized.toLowerCase().endsWith('.mp4') ? base : path.dirname(base);
-  const names = ['youtube', 'shorts', 'square', 'instagram', 'teaser', 'broll', 'draft'];
-  return normalized.toLowerCase().endsWith('.mp4')
-    ? Object.fromEntries(names.map((name) => [name, `${base}.${name}.mp4`]))
-    : Object.fromEntries(names.map((name) => [name, path.join(stem, `${name}.mp4`)]));
+  if (!normalized) return [];
+  const variants = ['youtube', 'shorts', 'square', 'instagram', 'teaser', 'broll'];
+  const outputs = normalized.toLowerCase().endsWith('.mp4')
+    ? [normalized, ...variants.map((name) => `${normalized.slice(0, -4)}.${name}.mp4`)]
+    : [`${normalized}.mp4`, ...variants.map((name) => path.join(normalized, `${name}.mp4`))];
+  // The quick preview swaps .mp4 for .preview.mp4 (draftPreviewConfig in the
+  // editor), and the default output sits inside the folder people watch, so
+  // without this the app's own preview is announced as newly-arrived footage.
+  return outputs.flatMap((file) => [file, `${file.slice(0, -4)}.preview.mp4`]);
+}
+
+// ffmpeg prints its warnings before the line that says why it stopped, so the
+// first line of a failure is often "-vsync is deprecated" rather than "no space
+// left on device". Pick the line the user can act on. (src/render.js reasons
+// the same way in summarizeRenderError, which it keeps to itself.)
+const ERROR_NOISE = /deprecated|^frame=|^size=|^video:|^audio:|^swscaler|^\[swscaler|last message repeated|^conversion failed|^built with|^configuration:|^lib(av|sw|postproc)/i;
+
+function errorHeadline(error) {
+  const lines = String(error?.message || error || '')
+    .split(/\r?\n/)
+    // ffmpeg tags each line with the component that printed it, which means
+    // nothing to the person reading it.
+    .map((line) => line.trim().replace(/^\[[^\]]*\]\s*/, ''))
+    .filter(Boolean);
+  const meaningful = lines.find((line) => /error opening|no such file|invalid data|permission denied|disk full|no space left|not found|denied/i.test(line));
+  const lastUseful = lines.filter((line) => !ERROR_NOISE.test(line)).at(-1);
+  return meaningful || lastUseful || lines.at(-1) || 'The render stopped without saying why.';
 }
 
 function startJob(config) {
@@ -567,7 +616,7 @@ function startJob(config) {
   };
 
   jobs.set(id, job);
-  rememberProducedFiles([config.output, ...Object.values(deriveWatchExcludes(config.output))]);
+  rememberProducedFiles(deriveWatchExcludes(config.output));
   journalUpsert({
     id,
     status: 'running',
@@ -607,6 +656,10 @@ function startJob(config) {
     },
     onDraftReady: (draftPath) => {
       job.draft = draftPath;
+      // Belt and braces: the exclude list is derived from the output name, so
+      // this keeps the watcher right even if the preview is ever named
+      // differently.
+      rememberProducedFiles([draftPath]);
       notify('Quick preview ready', 'The full-quality render continues in the background.', () => {
         focusMainWindow();
         shell.openPath(draftPath);
@@ -616,15 +669,20 @@ function startJob(config) {
     onTimelineReady: useTimelineEdit ? async (timeline, extra = {}) => {
       job.status = 'timeline-edit';
       journalUpdate(id, { status: 'timeline-edit' });
+      const reviewTimeline = timeline.map((s, i) => ({
+        ...s,
+        editIndex: i,
+        editStart: s.start,
+        editDuration: s.duration,
+        editRemoved: false
+      }));
       pendingTimelineEdit = {
         jobId: id,
-        timeline: timeline.map((s, i) => ({
-          ...s,
-          editIndex: i,
-          editStart: s.start,
-          editDuration: s.duration,
-          editRemoved: false
-        })),
+        timeline: reviewTimeline,
+        // "Skip review" has to render what the AI picked, and the edits have
+        // already been merged into `timeline` by then, so keep an untouched
+        // copy of the cut as it arrived.
+        original: reviewTimeline.map((s) => ({ ...s })),
         rejected: Array.isArray(extra.rejected) ? extra.rejected : []
       };
       rememberTimelineMedia(pendingTimelineEdit.timeline, pendingTimelineEdit.rejected);
@@ -698,13 +756,16 @@ function startJob(config) {
       }
     }).catch((error) => {
       const stopped = Boolean(error?.aborted) || abort.signal.aborted;
+      // The full message goes to the run log file beside the footage; what the
+      // app shows has to be the one line that explains the failure.
+      const headline = errorHeadline(error);
       job.status = stopped ? 'cancelled' : 'error';
-      job.error = stopped ? 'Stopped.' : error.message;
-      job.logs.push({ at: new Date().toISOString(), message: stopped ? 'Stopped. Finished clips are kept in the resume cache, so running again picks up where this left off.' : `Failed: ${error.message}` });
+      job.error = stopped ? 'Stopped.' : headline;
+      job.logs.push({ at: new Date().toISOString(), message: stopped ? 'Stopped. Finished clips are kept in the resume cache, so running again picks up where this left off.' : `Failed: ${headline}` });
       updateJobProgress(job, {
         id: stopped ? 'stopped' : 'error',
         label: stopped ? 'Stopped' : 'Error',
-        detail: stopped ? 'stopped by you' : error.message,
+        detail: stopped ? 'stopped by you' : headline,
         current: 1,
         total: 1,
         percent: 100,
@@ -714,7 +775,7 @@ function startJob(config) {
       journalUpdate(id, { status: job.status, finishedAt: job.finishedAt, error: job.error });
       finishJobControls(id);
       setTaskbarProgress(-1);
-      if (!stopped) notify('Meera Edits could not finish', String(error.message || '').split('\n')[0], focusMainWindow);
+      if (!stopped) notify('Meera Edits could not finish', headline, focusMainWindow);
     });
   }, 300);
 
@@ -879,7 +940,11 @@ ipcMain.handle('timeline-edit-confirm', async (_event, { jobId, timeline }) => {
 ipcMain.handle('timeline-edit-cancel', async (_event, { jobId }) => {
   if (pendingTimelineEdit && pendingTimelineEdit.jobId === jobId) {
     pendingTimelineEdit.confirmed = true;
-    pendingTimelineEdit.timeline = pendingTimelineEdit.timeline.map((s) => ({
+    // Go back to the cut as the AI handed it over. Clearing the edit flags in
+    // place instead would keep the user's drag order and un-remove the clips
+    // they had added back from the skipped list, so the two review buttons
+    // rendered different videos.
+    pendingTimelineEdit.timeline = (pendingTimelineEdit.original || pendingTimelineEdit.timeline).map((s) => ({
       ...s,
       editRemoved: false,
       editStart: s.start,

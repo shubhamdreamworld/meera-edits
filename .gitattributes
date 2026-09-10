@@ -1,5 +1,12 @@
 # Model files are verified against pinned SHA-256 hashes, so their bytes must
 # never be rewritten by git's line-ending conversion.
+#
+# A working tree checked out before this rule existed still holds CRLF copies of
+# the small text files (config.json, tokenizer_config.json, LICENSE), and those
+# no longer match the pins, so scripts/fetch-*.cjs re-download them every time.
+# Repair such a tree with `git checkout -- models/`, NOT `git add --renormalize`:
+# `-text` turns git's conversion off in both directions, so renormalising would
+# copy the bad CRLF bytes into the index and break the pins for everyone.
 models/** -text
 test/fixtures/** -text
 *.onnx binary

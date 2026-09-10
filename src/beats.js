@@ -694,6 +694,86 @@ export function buildCutGrid(beats, options = {}) {
   return grid;
 }
 
+// Widest tempo a synthetic grid will accept. Deliberately wider than MIN_BPM /
+// MAX_BPM, which bound what the *tracker* can find in real audio: a grid we
+// generate ourselves is exact at any tempo, so these are only sanity rails
+// against a nonsense caller (0, NaN, 10 000).
+export const SYNTH_MIN_BPM = 40;
+export const SYNTH_MAX_BPM = 200;
+
+// A beat grid for music whose tempo we already know, because we generated the
+// music. No decode, no FFT, no tracker: the beats are exact multiples of the
+// period, so confidence is 1 by construction.
+//
+// Measured on the bundled ffmpeg: running detectBeats over a 30 s bed
+// synthesised at 100 BPM returned 99.9 BPM with every beat within 4.4 ms of
+// the true grid, and cost 229 ms plus a full audio decode. Deriving the grid
+// instead is both free and the more accurate of the two, so the tracker is
+// never run on our own bed.
+//
+// The result deliberately has the same shape as detectBeats so callers can use
+// either without branching.
+export function synthBeatGrid(bpm, durationSeconds, options = {}) {
+  const tempo = Number(bpm);
+  const duration = Number(durationSeconds);
+  if (!Number.isFinite(tempo) || tempo < SYNTH_MIN_BPM || tempo > SYNTH_MAX_BPM) return EMPTY_RESULT;
+  if (!Number.isFinite(duration) || duration <= 0) return EMPTY_RESULT;
+  const offset = Number.isFinite(Number(options.offset)) ? Math.max(0, Number(options.offset)) : 0;
+  const period = 60 / tempo;
+  const beats = [];
+  // Rounded to microseconds so repeated addition cannot accumulate a float
+  // drift over a long bed, and so the numbers read cleanly in a log line.
+  for (let time = offset, index = 0; time <= duration + 1e-9; index += 1, time = offset + index * period) {
+    beats.push(Math.round(time * 1e6) / 1e6);
+  }
+  return {
+    bpm: Math.round(tempo * 10) / 10,
+    beats,
+    confidence: 1,
+    onsetEnvelopeLength: 0,
+    period,
+    synthetic: true
+  };
+}
+
+// Choose a tempo that suits the footage, instead of forcing the footage onto a
+// tempo. This is only possible because the bed is ours: pick the BPM that makes
+// one bar equal a typical clip and the cuts barely have to move at all, which
+// is what keeps a beat-matched reel from feeling chopped.
+//
+// The MEDIAN, not the mean: snapTimelineToSpeechEnds can stretch a single
+// talky clip to 1.8x the target, and one such outlier would drag a mean tempo
+// well off what most of the cut is doing.
+export function fitTempoToClips(clipDurations, options = {}) {
+  const minBpm = Number.isFinite(Number(options.minBpm)) ? Number(options.minBpm) : 72;
+  const maxBpm = Number.isFinite(Number(options.maxBpm)) ? Number(options.maxBpm) : 132;
+  const requestedBar = Math.max(1, Math.round(Number(options.beatsPerBar) || 4));
+  const usable = (Array.isArray(clipDurations) ? clipDurations : [])
+    .map((value) => Number(value))
+    .filter((value) => Number.isFinite(value) && value > 0);
+  if (!usable.length) return { bpm: 0, beatsPerBar: requestedBar, barSeconds: 0, clipSeconds: 0, clamped: false };
+
+  const clipSeconds = median(usable);
+  const fitFor = (beatsPerBar) => {
+    const wanted = 60 * beatsPerBar / clipSeconds;
+    const bounded = Math.min(maxBpm, Math.max(minBpm, wanted));
+    const bpm = Math.round(bounded * 10) / 10;
+    // "clamped" means the range bit, not that rounding to a tenth moved it.
+    return { bpm, beatsPerBar, barSeconds: 60 * beatsPerBar / bpm, clamped: Math.abs(bounded - wanted) > 1e-9, wanted };
+  };
+
+  const primary = fitFor(requestedBar);
+  // Clamping by more than about a sixth means a bar no longer resembles a clip,
+  // so try half a bar: at very short clip lengths two beats to the cut is both
+  // closer to the footage and musically ordinary.
+  if (!primary.clamped || Math.abs(primary.bpm - primary.wanted) / primary.wanted <= 0.15 || requestedBar < 2) {
+    return { bpm: primary.bpm, beatsPerBar: primary.beatsPerBar, barSeconds: primary.barSeconds, clipSeconds, clamped: primary.clamped };
+  }
+  const halved = fitFor(Math.max(1, Math.round(requestedBar / 2)));
+  const best = Math.abs(halved.barSeconds - clipSeconds) < Math.abs(primary.barSeconds - clipSeconds) ? halved : primary;
+  return { bpm: best.bpm, beatsPerBar: best.beatsPerBar, barSeconds: best.barSeconds, clipSeconds, clamped: best.clamped };
+}
+
 // ---------------------------------------------------------------------------
 // Decoding and top-level entry point
 // ---------------------------------------------------------------------------

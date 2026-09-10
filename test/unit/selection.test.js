@@ -9,7 +9,7 @@ import {
   selectSegmentsFromCandidates,
   hasSpeechHint
 } from '../../src/analyzer.js';
-import { normalizeConfig, resolveRunMode, removeDuplicateTimelineFootage, buildChapters, orderByStoryArc, timelineFromOverride } from '../../src/editor.js';
+import { normalizeConfig, resolveRunMode, removeDuplicateTimelineFootage, buildChapters, orderByStoryArc, timelineFromOverride, removeConsecutiveSimilar } from '../../src/editor.js';
 import { contentDurationFromProbe, timelineOffsets, chaptersFromSegments, sizeTargetPlan, colorLookFilter } from '../../src/render.js';
 import { filterLikelyHallucinations, collapseRepeatedWords, chooseCaptionModel, normalizeCaptionLanguage, languageFromLogits, loudestWindow, resolveHindustani, captionsFromClips, subtitleStyle, normalizeCaptionStyle, mergeBilingual, buildSrt } from '../../src/captions.js';
 
@@ -597,5 +597,78 @@ describe('finishing helpers', () => {
     expect(config.preferTags).toEqual(['beach', 'food']);
     expect(config.outputMode).toBe('tall');
     expect(config.orderStyle).toBe('arc');
+  });
+});
+
+describe('near-duplicate pruning keeps a long journey intact', () => {
+  const clip = (id, filePath, start, duration, score) => ({ id, filePath, start, duration, score, metrics: {} });
+  const config = { selectionStyle: 'journey', durationMode: 'full' };
+
+  it('keeps consecutive windows cut from one long video', () => {
+    // A full journey scans a long source end to end. Those windows sit next to
+    // each other, they are not repeats of each other, and pruning them used to
+    // throw away most of the video.
+    const timeline = Array.from({ length: 8 }, (_, index) => clip(`w${index}`, 'C:/f/long.mp4', index * 12, 12, 0.6 - index * 0.01));
+    const kept = removeConsecutiveSimilar(timeline, config);
+    expect(kept).toHaveLength(8);
+  });
+
+  it('still drops a genuinely overlapping repeat of the same moment', () => {
+    const timeline = [
+      clip('a', 'C:/f/long.mp4', 0, 12, 0.7),
+      clip('b', 'C:/f/long.mp4', 4, 12, 0.5), // overlaps a by two thirds
+      clip('c', 'C:/f/long.mp4', 24, 12, 0.6)
+    ];
+    const kept = removeConsecutiveSimilar(timeline, config);
+    expect(kept.map((segment) => segment.id)).toEqual(['a', 'c']);
+  });
+
+  it('drops a neighbour from the same visual cluster', () => {
+    // Two clips from one source so the "never drop a source's last moment"
+    // protection does not apply; the weaker of the matching pair goes.
+    const timeline = [
+      { ...clip('a', 'C:/f/one.mp4', 0, 6, 0.8), similarityCluster: 3 },
+      { ...clip('b', 'C:/f/two.mp4', 0, 6, 0.4), similarityCluster: 3 },
+      { ...clip('c', 'C:/f/two.mp4', 60, 6, 0.7), similarityCluster: 9 }
+    ];
+    const kept = removeConsecutiveSimilar(timeline, config);
+    expect(kept.map((segment) => segment.id)).toEqual(['a', 'c']);
+  });
+
+  it('never removes the only moment a source video has, even a near-duplicate', () => {
+    const timeline = [
+      { ...clip('a', 'C:/f/one.mp4', 0, 6, 0.8), similarityCluster: 3 },
+      { ...clip('b', 'C:/f/two.mp4', 0, 6, 0.4), similarityCluster: 3 }
+    ];
+    expect(removeConsecutiveSimilar(timeline, config).map((segment) => segment.id)).toEqual(['a', 'b']);
+  });
+});
+
+describe('the caption guard keeps real speech', () => {
+  it('keeps a line that repeats a phrase for emphasis', () => {
+    // Real speech repeats. Only a decoding loop should be thrown away.
+    const emphatic = collapseRepeatedWords("come on come on come on let's go");
+    expect(emphatic.loop).toBe(false);
+    expect(emphatic.text).toContain("let's go");
+    expect(collapseRepeatedWords('no no no do not touch that').loop).toBe(false);
+  });
+
+  it('still drops a decoding loop', () => {
+    const loop = collapseRepeatedWords('वो वो वो वो वो वो वो वो वो वो वो वो');
+    expect(loop.loop).toBe(true);
+  });
+
+  it('keeps a single spoken thank you but drops the outro version', () => {
+    const spoken = filterLikelyHallucinations([
+      { start: 1, end: 2, text: 'thank you' },
+      { start: 3, end: 5, text: 'that was lovely' }
+    ], null);
+    expect(spoken.kept).toHaveLength(2);
+
+    const outro = filterLikelyHallucinations([
+      { start: 0, end: 2, text: 'hello everyone' },
+      { start: 2, end: 4, text: 'thanks for watching' }
+    ], null);
+    expect(outro.kept.map((line) => line.text)).toEqual(['hello everyone']);
   });
 });

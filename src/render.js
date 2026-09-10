@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { probeJson, runProcess } from './ffmpeg.js';
+import { isAborted, probeJson, runProcess } from './ffmpeg.js';
 import { downloadPublicDomainAmbientMusic } from './music.js';
 import { areCaptionsAvailable, transcribeVideo, writeSrt, burnInCaptions, embedSoftSubtitles, captionsFromClips } from './captions.js';
 import { hasSpeechHint } from './analyzer.js';
@@ -53,7 +53,9 @@ async function segmentCacheKey(segment, config) {
     colorLook: String(config.colorLook || 'none'),
     speechDenoise: config.speechDenoise === true,
     speechDenoiseStrength: ensureNumber(config.speechDenoiseStrength, 0.7),
-    noiseFloorDb: ensureNumber(config.noiseFloorDb, -30),
+    // Must match voiceFilter's default exactly, or an unset noise floor and an
+    // explicit one hash the same while producing different audio.
+    noiseFloorDb: ensureNumber(config.noiseFloorDb, -25),
     stabilize: config.stabilize === true,
     smartZoom: config.smartZoom === true,
     windReduction: config.windReduction === true,
@@ -291,13 +293,17 @@ async function runVideoEncode(tools, createArgs, config, onLog, options = {}) {
   }
 }
 
-function transitionOverlapSeconds(previousDuration, currentDuration, requested) {
+// Exported so the beat aligner in editor.js plans cuts with the same overlap
+// the assembler will actually apply. A private copy over there drifted by
+// roughly a junction's worth of overlap per cut, which is why a long reel used
+// to fall off the beat in its last third.
+export function transitionOverlapSeconds(previousDuration, currentDuration, requested) {
   const prevDur = Math.max(0.2, Number(previousDuration || 0));
   const currDur = Math.max(0.2, Number(currentDuration || 0));
   return Math.min(requested, prevDur * 0.35, currDur * 0.35);
 }
 
-function durationAfterTransitions(segmentDurations, requested, fps = 30) {
+export function durationAfterTransitions(segmentDurations, requested, fps = 30) {
   if (!segmentDurations.length) return 0;
   // Matches assembleTransitionBatch, which starts each dissolve one frame early.
   const frameSeconds = 1 / Math.max(1, Number(fps) || 30);
@@ -332,8 +338,6 @@ function chunkIndexes(total, size) {
   return chunks;
 }
 
-let warnedNoDenoise = false;
-
 function voiceFilter(config) {
   const baseResample = 'aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS';
   if (config.voiceEnhance === false) {
@@ -347,11 +351,6 @@ function voiceFilter(config) {
   // Neural speech denoise (RNNoise) first when asked for: it needs 48 kHz and
   // wants unprocessed audio. Off by default because it also removes music and
   // ambience, which scenic footage usually wants to keep.
-  if (config.speechDenoise === true && !isDenoiseAvailable() && !warnedNoDenoise) {
-    warnedNoDenoise = true;
-    // Not fatal, but the user asked for something they are not getting.
-    console.warn('Meera Edits: neural voice denoise was requested but its model is not installed; the normal voice clean-up is used instead.');
-  }
   const denoise = config.speechDenoise === true && isDenoiseAvailable()
     ? voiceDenoiseFilter({ strength: ensureNumber(config.speechDenoiseStrength, 0.7), alignDelay: true })
     : null;
@@ -413,6 +412,33 @@ function resolveFontByName(name) {
   return resolveFontFile();
 }
 
+// drawtext paints from one font file and never falls back, so a character the
+// chosen face lacks comes out as an empty box. The faces above cover Latin,
+// Greek and Cyrillic and nothing else, so text in another script has to be
+// given a font that actually has those letters, even if it overrides the
+// chosen style. Burned-in captions escape this because libass does fall back.
+const SCRIPT_FONTS = [
+  // Devanagari through Sinhala: Hindi, Marathi, Bengali, Tamil, Telugu, etc.
+  { test: /[\u0900-\u0DFF]/, files: ['Nirmala.ttc', 'Nirmala.ttf', 'mangal.ttf'] },
+  { test: /[\u0E00-\u0E7F]/, files: ['LeelawUI.ttf', 'tahoma.ttf'] },
+  // Chinese, Japanese, Korean. These are optional Windows features, so every
+  // candidate is checked and Latin text is left alone if none is installed.
+  { test: /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/, files: ['msyh.ttc', 'YuGothM.ttc', 'malgun.ttf', 'simsun.ttc', 'msgothic.ttc'] },
+  { test: /[\u0590-\u05FF\u0600-\u06FF\u0700-\u074F]/, files: ['arial.ttf', 'segoeui.ttf', 'tahoma.ttf'] }
+];
+
+function resolveScriptFontFile(text) {
+  const value = String(text || '');
+  for (const { test, files } of SCRIPT_FONTS) {
+    if (!test.test(value)) continue;
+    for (const file of files) {
+      const full = `C:/Windows/Fonts/${file}`;
+      if (existsSync(full)) return full;
+    }
+  }
+  return null;
+}
+
 // Accept #RRGGBB or 0xRRGGBB or a named ffmpeg color; return ffmpeg 0xRRGGBB.
 function toFfmpegColor(value, fallback) {
   const raw = String(value || '').trim();
@@ -426,9 +452,11 @@ function escapeDrawtextValue(value) {
   return String(value)
     .replace(/\\/g, '/')
     .replace(/:/g, '\\:')
-    // An apostrophe has to survive two parsers: end the quoted run, emit an
-    // escaped quote, start a new quoted run.
-    .replace(/'/g, "'\\\\''");
+    // An apostrophe has to survive two parsers, so it needs both an escaped
+    // backslash and an escaped quote between the quoted runs. With one
+    // backslash fewer the option tokeniser eats the quote and the apostrophe
+    // disappears from the picture; measured against ffmpeg 6.1.1.
+    .replace(/'/g, "'\\\\\\''");
 }
 
 // World-class text overlay. Presets combine a font, a legibility treatment
@@ -446,13 +474,25 @@ const OVERLAY_PRESETS = {
   clean:      { font: 'segoe ui semibold', size: 0.044, plate: 'black@0.45',  outline: 0, upper: false, align: 'center' }
 };
 
+function overlayPresetFor(config) {
+  const styleKey = String(config?.overlayStyle || 'minimal').toLowerCase();
+  return OVERLAY_PRESETS[styleKey] || OVERLAY_PRESETS.minimal;
+}
+
+// The overlay is drawn from a staged file, so the preset's ALL-CAPS treatment
+// has to be applied here, before the file is written. Doing it inside the
+// filter builder would never reach the picture.
+function overlayTextForPreset(config) {
+  const text = String(config?.overlayText || '').trim();
+  if (!text) return '';
+  return overlayPresetFor(config).upper ? text.toUpperCase() : text;
+}
+
 function buildOverlayFilter(config, durationSeconds, textFileName = null) {
-  let text = (config.overlayText || '').trim();
+  const text = overlayTextForPreset(config);
   if (!text) return null;
 
-  const styleKey = String(config.overlayStyle || 'minimal').toLowerCase();
-  const preset = OVERLAY_PRESETS[styleKey] || OVERLAY_PRESETS.minimal;
-  if (preset.upper) text = text.toUpperCase();
+  const preset = overlayPresetFor(config);
 
   const every = Math.max(10, ensureNumber(config.overlayEverySeconds, 60));
   const show = Math.max(1, Math.min(ensureNumber(config.overlayDurationSeconds, 4), every - 1));
@@ -461,9 +501,10 @@ function buildOverlayFilter(config, durationSeconds, textFileName = null) {
   const animation = String(config.overlayAnimation || 'fade').toLowerCase();
   const position = String(config.overlayPosition || 'bottom').toLowerCase();
   const accent = toFfmpegColor(config.overlayAccent, '0x12b3a6');
-  const fontFile = config.overlayFont && config.overlayFont !== 'auto'
-    ? resolveFontByName(config.overlayFont)
-    : resolveFontByName(preset.font);
+  const fontFile = resolveScriptFontFile(text)
+    || (config.overlayFont && config.overlayFont !== 'auto'
+      ? resolveFontByName(config.overlayFont)
+      : resolveFontByName(preset.font));
 
   const phase = `mod(t\\,${every})`;
   const alphaExpr = animation === 'none'
@@ -626,7 +667,7 @@ function buildOverlayDrawtext(config, textFileName = null) {
 // directory, so no user-chosen path or punctuation reaches the parser.
 async function stageFinishingInputs(tempDir, config, srtPath) {
   const staged = { overlayFile: null, subtitleFile: null };
-  const text = String(config.overlayText || '').trim();
+  const text = overlayTextForPreset(config);
   if (text) {
     staged.overlayFile = 'overlay.txt';
     await fs.writeFile(path.join(tempDir, staged.overlayFile), text, 'utf8');
@@ -1059,13 +1100,65 @@ async function mixMusic(videoPath, musicPath, outputPath, duration, tools, confi
   });
 }
 
+// The generated bed's tempo, decided during selection (editor.js) so the cuts
+// and the music agree. Anything outside a sane musical range is treated as
+// "no tempo asked for" and the beatless drone is used.
+export function generatedBedBpm(config) {
+  const bpm = Number(config?.generatedMusicBpm);
+  return Number.isFinite(bpm) && bpm >= 40 && bpm <= 200 ? bpm : null;
+}
+
+// The four-oscillator drone: a G major triad plus its octave, breathing under a
+// 0.07 Hz tremolo (a 14.3 s cycle). Pleasant, and completely beatless.
+const AMBIENT_DRONE_EXPRESSION = '(sin(2*PI*196*t)*0.055+sin(2*PI*246.94*t)*0.045+sin(2*PI*293.66*t)*0.035+sin(2*PI*392*t)*0.025)*(0.72+0.28*sin(2*PI*0.07*t))';
+
+// Pulse shape. LEVEL and DECAY are the two knobs worth turning if the beat
+// ever sounds wrong under real footage: the level decides how present it is,
+// the decay how percussive rather than tonal it sounds. Both are deliberately
+// restrained — a hard pulse under handheld family video reads as cheap, and
+// this bed plays under holiday video, not over a dance track.
+const AMBIENT_KICK_HZ = 90;
+const AMBIENT_KICK_LEVEL = 0.5;
+const AMBIENT_KICK_DECAY = 14;
+const AMBIENT_TICK_LEVEL = 0.25;
+const AMBIENT_TICK_DECAY = 45;
+
+// The lavfi source for the generated bed. Without a tempo this returns exactly
+// the beatless drone that shipped before, byte for byte.
+//
+// With a tempo, two terms are added on each beat: a 90 Hz thud with its octave,
+// and a short noise tick. 90 Hz rather than a more usual 55 Hz because the mix
+// chain below runs highpass=f=70 — measured through that exact chain, a 55 Hz
+// fundamental keeps only 11.6 dB of accent over the drone while 90 Hz keeps
+// 14.9 dB. The noise tick is what survives the 4.2 kHz lowpass and gives the
+// beat an edge to land on.
+//
+// mod(), exp() and random() all evaluate in aevalsrc, but the comma inside
+// mod() must be escaped: aevalsrc splits its exprs option on commas.
+export function ambientSourceExpression(config) {
+  const bpm = generatedBedBpm(config);
+  if (!bpm) return AMBIENT_DRONE_EXPRESSION;
+  const period = (60 / bpm).toFixed(6);
+  const kick = `(sin(2*PI*${AMBIENT_KICK_HZ}*t)*${AMBIENT_KICK_LEVEL}+sin(2*PI*${AMBIENT_KICK_HZ * 2}*t)*${(AMBIENT_KICK_LEVEL * 0.36).toFixed(3)})*exp(-${AMBIENT_KICK_DECAY}*mod(t\\,${period}))`;
+  const tick = `(random(0)-0.5)*${AMBIENT_TICK_LEVEL}*exp(-${AMBIENT_TICK_DECAY}*mod(t\\,${period}))`;
+  return `${AMBIENT_DRONE_EXPRESSION}+${kick}+${tick}`;
+}
+
 async function addAmbientAudio(videoPath, outputPath, duration, tools, config, onLog) {
   const placement = Array.isArray(config.autoMusicRanges) && config.autoMusicRanges.length
     ? ` for ${config.autoMusicRanges.length} marked section${config.autoMusicRanges.length === 1 ? '' : 's'}`
     : '';
-  onLog(`Generating original peaceful background music${placement}.`);
+  const bedBpm = generatedBedBpm(config);
+  onLog(bedBpm
+    ? `Generating original background music at ${Math.round(bedBpm)} beats a minute${placement}.`
+    : `Generating original peaceful background music${placement}.`);
   const dur = Math.max(1, Number(duration || 0)).toFixed(3);
   const fadeStart = Math.max(0, Number(duration || 0) - 2).toFixed(3);
+  // A 1.2 s fade swallows a bar and a half at the tempo a reel usually fits
+  // (75 BPM), so the first downbeat under the opening cut — the one moment a
+  // short-form viewer judges the whole reel by — would be inaudible. The
+  // beatless drone keeps the long fade, which suits it.
+  const fadeIn = bedBpm ? '0.25' : '1.2';
   await runProcess(tools.ffmpegPath, [
     '-hide_banner',
     '-y',
@@ -1076,9 +1169,9 @@ async function addAmbientAudio(videoPath, outputPath, duration, tools, config, o
     '-t',
     dur,
     '-i',
-    'aevalsrc=(sin(2*PI*196*t)*0.055+sin(2*PI*246.94*t)*0.045+sin(2*PI*293.66*t)*0.035+sin(2*PI*392*t)*0.025)*(0.72+0.28*sin(2*PI*0.07*t)):sample_rate=48000',
+    `aevalsrc=${ambientSourceExpression(config)}:sample_rate=48000`,
     '-filter_complex',
-    `[0:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=1,asplit=2[speechmix][speechkey];[1:a]aformat=channel_layouts=stereo,lowpass=f=4200,highpass=f=70,${musicVolumeFilter(config, 0.16)},afade=t=in:st=0:d=1.2,afade=t=out:st=${fadeStart}:d=2[music];[music][speechkey]sidechaincompress=threshold=0.02:ratio=9:attack=12:release=250[duck];[speechmix][duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95,aresample=48000[a]`,
+    `[0:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=1,asplit=2[speechmix][speechkey];[1:a]aformat=channel_layouts=stereo,lowpass=f=4200,highpass=f=70,${musicVolumeFilter(config, 0.16)},afade=t=in:st=0:d=${fadeIn},afade=t=out:st=${fadeStart}:d=2[music];[music][speechkey]sidechaincompress=threshold=0.02:ratio=9:attack=12:release=250[duck];[speechmix][duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95,aresample=48000[a]`,
     '-map',
     '0:v:0',
     '-map',
@@ -1438,16 +1531,40 @@ async function mixedVideoHasSpeech(videoPath, tools, config, onLog) {
 }
 
 export async function renderTimeline(selectedSegments, tools, config, callbacksOrLog = () => {}) {
-  const { onLog, onProgress } = normalizeCallbacks(callbacksOrLog);
+  const { onLog } = normalizeCallbacks(callbacksOrLog);
   if (!selectedSegments.length) {
     throw new Error('No segments were selected for rendering.');
   }
 
-  const outputPath = path.resolve(config.output || path.join(process.cwd(), 'output', 'meera-edits.mp4'));
   const tempRoot = path.resolve(config.tempDir || path.join(os.tmpdir(), 'meera-edits'));
   await pruneStaleRenderDirs(tempRoot);
   const tempDir = path.join(tempRoot, uniqueId('render'));
   await ensureDirectory(tempDir);
+  // Pressing Stop is a normal thing to do, and a stopped render must not leave
+  // every clip it had already encoded sitting in %TEMP%. The work happens in an
+  // inner function only so this cleanup can cover all of it, throw or not.
+  try {
+    return await renderIntoTempDir(tempDir, selectedSegments, tools, config, callbacksOrLog);
+  } finally {
+    if (config.keepTemp) {
+      onLog(`Kept temp files at ${tempDir}`);
+    } else {
+      // A killed ffmpeg can still hold a handle for a moment; pruneStaleRenderDirs
+      // sweeps anything left behind on the next render.
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+}
+
+async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callbacksOrLog) {
+  const { onLog, onProgress } = normalizeCallbacks(callbacksOrLog);
+  const outputPath = path.resolve(config.output || path.join(process.cwd(), 'output', 'meera-edits.mp4'));
+
+  // voiceFilter cannot say this itself: it has no onLog, so the notice used to
+  // go to a console nobody sees in the packaged app.
+  if (config.speechDenoise === true && !isDenoiseAvailable()) {
+    onLog('Voice denoise was asked for but its model is not installed, so the normal voice clean-up is used instead.');
+  }
 
   const profile = machineProfile();
   const renderConcurrency = renderSlots(config, profile);
@@ -1481,7 +1598,7 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
           if (cachedDuration > Math.min(0.25, segment.duration * 0.7)) {
             await fs.copyFile(cachedPath, localPath);
             resumedCount += 1;
-            return { renderedPath: localPath, segment, duration: cachedDuration };
+            return { renderedPath: localPath, segment, duration: cachedDuration, fromCache: true };
           }
         } catch {
           // Corrupt cache entry; fall through and re-render.
@@ -1499,6 +1616,10 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
           stabilized = Boolean(rendered.stabilized);
           renderedDuration = rendered.duration;
         } catch (error) {
+          // Stop is not a transient failure: retrying it would tell the user
+          // their clip is being re-attempted and waste 2.5 s per clip in
+          // flight before failing anyway.
+          if (error?.aborted || isAborted()) throw error;
           lastError = error;
           if (attempt === 0 && !error.timedOut) {
             onLog(`Retrying clip ${index + 1} (${path.basename(segment.filePath)}) after transient failure.`);
@@ -1510,10 +1631,17 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
       }
       if (!renderedPath) throw lastError;
 
-      try {
-        await fs.copyFile(renderedPath, cachedPath);
-      } catch {
-        // A full cache disk only disables resume, never the render.
+      // The cache key records the settings that were asked for, so a clip
+      // whose stabilisation pass failed must not be stored under it: a later
+      // run would reuse the unstabilised bytes and report success while
+      // stabilisation stayed silently off for the next ten days.
+      const stabilizeMissed = segmentWantsStabilize(segment, config) && !stabilized;
+      if (!stabilizeMissed) {
+        try {
+          await fs.copyFile(renderedPath, cachedPath);
+        } catch {
+          // A full cache disk only disables resume, never the render.
+        }
       }
       return { renderedPath, segment, duration: renderedDuration, stabilized };
     } catch (error) {
@@ -1541,10 +1669,25 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
   }
   if (skippedCount) onLog(`Continuing export with ${usableItems.length}/${selectedSegments.length} successfully rendered clips.`);
   if (config.stabilize === true) {
-    const stabilizedCount = usableItems.filter((item) => item.stabilized).length;
-    onLog(stabilizedCount
-      ? `Stabilised ${stabilizedCount} of ${usableItems.length} clip${usableItems.length === 1 ? '' : 's'}${stabilizedCount < usableItems.length ? ' (the rest came from the cache)' : ''}.`
-      : 'Stabilisation was on but no clip needed it (all steady, or all reused from the cache).');
+    // With the option on, every non-recap clip is stabilised, so a clip that
+    // is neither stabilised nor reused from the cache is a failure and has to
+    // be reported as one rather than as "nothing needed it".
+    const wanted = usableItems.filter((item) => segmentWantsStabilize(item.segment, config));
+    const stabilizedCount = wanted.filter((item) => item.stabilized).length;
+    const reusedCount = wanted.filter((item) => item.fromCache).length;
+    const failedCount = wanted.length - stabilizedCount - reusedCount;
+    const plural = wanted.length === 1 ? '' : 's';
+    if (stabilizedCount) {
+      const extras = [
+        reusedCount ? `${reusedCount} reused from the cache` : null,
+        failedCount ? `${failedCount} could not be stabilised` : null
+      ].filter(Boolean);
+      onLog(`Stabilised ${stabilizedCount} of ${wanted.length} clip${plural}${extras.length ? ` (${extras.join(', ')})` : ''}.`);
+    } else if (reusedCount === wanted.length && wanted.length) {
+      onLog(`Stabilisation: all ${wanted.length} clip${plural} came from the resume cache, so no new pass was needed.`);
+    } else if (failedCount) {
+      onLog(`Stabilisation was on but it failed on every clip (${failedCount} of ${wanted.length}); this video is not stabilised.`);
+    }
   }
   const renderSegments = usableItems.map((item) => item.segment);
   const renderedSegments = usableItems.map((item) => item.renderedPath);
@@ -1719,7 +1862,11 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
   });
   if (finishingFilters.length) {
     const finishedPath = path.join(tempDir, 'finished.mp4');
-    onLog(`Finishing pass: ${[overlay ? 'text overlay' : null, burn ? 'burned-in captions' : null].filter(Boolean).join(' + ')} in one encode.`);
+    onLog(`Finishing pass: ${[
+      overlay ? 'text overlay' : null,
+      chapterCards.length ? 'chapter title cards' : null,
+      burn ? 'burned-in captions' : null
+    ].filter(Boolean).join(' + ')} in one encode.`);
     try {
       await runVideoEncode(tools, (activeConfig) => [
         '-hide_banner', '-y', '-fflags', '+genpts',
@@ -1790,12 +1937,6 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
     total: 3,
     status: 'done'
   });
-
-  if (!config.keepTemp) {
-    await fs.rm(tempDir, { recursive: true, force: true });
-  } else {
-    onLog(`Kept temp files at ${tempDir}`);
-  }
 
   return {
     outputPath,
