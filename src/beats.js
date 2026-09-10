@@ -741,7 +741,7 @@ export function synthBeatGrid(bpm, durationSeconds, options = {}) {
 // one bar equal a typical clip and the cuts barely have to move at all, which
 // is what keeps a beat-matched reel from feeling chopped.
 //
-// The MEDIAN, not the mean: snapTimelineToSpeechEnds can stretch a single
+// The MEDIAN, not the mean: snapTimelineToSentences can stretch a single
 // talky clip to 1.8x the target, and one such outlier would drag a mean tempo
 // well off what most of the cut is doing.
 export function fitTempoToClips(clipDurations, options = {}) {
