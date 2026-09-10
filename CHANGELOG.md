@@ -5,6 +5,147 @@ version are hosted on the [GitHub releases page](https://github.com/shubhamdream
 and the live [download page](https://meeraedits.netlify.app/download.html) lists
 them with this changelog.
 
+## v0.7.0 — unreleased (2026-09-11)
+
+**Meera explains herself, listens harder, finds the moment you mean, and can be tried with no footage at all**
+
+- **"Why not this one?"** Every skipped clip in the review drawer now names the
+  clip that beat it and says what the difference actually was, in real numbers:
+  picture quality, AI shot rating, people in frame, sound and movement as paired
+  bars, the winner named in words as well as colour, and a plain sentence saying
+  what it lost on. It compares against the specific rival that took its place
+  rather than an average of everything kept, using the pool-relative ranks the
+  appeal score actually weighs, and when the ranking collapses to a tie (a small
+  or visually uniform folder) it says the two are too close to call rather than
+  drawing identical bars.
+- **Reels cut to the music Meera makes.** The background music Meera generates
+  now has a known tempo, fitted to the footage once and logged ("set to N beats
+  a minute"), so the cuts land on it without any beat detection. Previously only
+  a supplied track could drive the timing; supplying your own still works exactly
+  as before, and `beatSync: false` still disables everything. Reels in a
+  multi-file export gain the music bed they were silently missing.
+- **Karaoke captions.** A fourth caption look (`captionStyle: 'karaoke'`) that
+  lights each word as it is spoken, written as a styled subtitle file with sweep
+  timing and burned in by the existing finishing encode, so choosing it turns
+  `captionsBurnIn` on. Word timings come from the multilingual speech model, the
+  only bundled one whose decoder can produce them, and only follow English
+  speech. Three outcomes, each announced in plain English: real word timing;
+  timings rejected as degenerate; or no timings at all, in which case it falls
+  back to the Social look. No interpolated timing is ever shipped, so a Lite
+  build or non-English speech degrades honestly instead of sweeping in the wrong
+  places.
+- **Try it with sample clips.** With no footage to hand, a Start-screen button
+  draws four short clips on this PC with the bundled ffmpeg (a "Meera Edits
+  samples" folder, about ten seconds) and runs a real edit on them, so the whole
+  app can be seen working before any camera is plugged in. The copy says plainly
+  that they are moving colour patterns rather than video of anything, and a
+  sample run tells the engine what it is looking at (`demoMode`), so the review
+  screen never credits a colour wash with faces or speech and the face and sound
+  passes it could learn nothing from are skipped.
+- **The brief is understood properly.** Negation is read with clause scope, so
+  "no music with the beach but not the city" favours the beach, pushes the city
+  down and leaves the captions alone; the new avoid list (`avoidTags`) carries
+  through to a penalty in the ranking that mirrors the existing `preferTags`
+  lift. Number words and Hindi and Hinglish scene words ("samundar ke kinare",
+  "bina drone ke") are read, and a single obvious typo is repaired without
+  guessing further. The answer comes in three parts: what was understood, what
+  was ignored, and what is still needed. Deleting a phrase from the brief now
+  takes its effect away again, which it did not before. Reading a brief takes
+  about 0.016 ms, faster than the code it replaces.
+- **Meera names what is in the clip.** A second bank of CLIP prompts over the
+  same decode names what is in a clip rather than where it was shot: dog, cat,
+  cow, bird, wildlife, food, cake, car, motorcycle, rickshaw, flowers. It scores
+  against its own anchors so it cannot skew the 42 scene tags; the two banks stay
+  in separate fields but count together as filter chips in review, can be asked
+  for or avoided in a brief, and feed the suggested post text.
+- **Cuts start and finish on a sentence.** Both edges of every clip now land on
+  a sentence, not just the end (`src/speech-cuts.js`, behind the existing
+  `snapToSpeech` switch, "Start and finish sentences before cutting" in the app).
+  The old snap only moved the out point, so a clip routinely opened on the
+  second syllable of a word, and the length give-back loop then undid almost all
+  of it while still logging success. Measured on real speech, cuts falling
+  mid-word went from 14 of 16 to 1 of 16, and a 20 s target still comes out at
+  19.86 s. Where word timings exist the punctuation decides what is a sentence;
+  where they do not, a long gap is recorded honestly as a clause boundary rather
+  than claimed as a full stop.
+- **Talk mode.** A lecture, interview or wedding speech is ranked by what was
+  said rather than how it looks, because the picture does not change for forty
+  minutes (`src/talk.js`). It reads the transcript the speech pass already
+  makes and uses no language model: the words the talk keeps coming back to,
+  questions, superlatives, names, places and numbers, words per second and whole
+  thoughts count for a window; filler, mid-thought starts and repeated-word loops
+  count against it. The words carry `talkWeight` (0.72) of the appeal score, the
+  rest stays with the picture. `talkMode` is `auto` by default and only switches
+  itself on for a handful of long files: at most `talkMaxSources` (6) sources,
+  at least `talkMinTotalSeconds` (480 s, about eight minutes) of footage, with
+  speech in at least `talkMinSpeechRatio` (0.55) of it, so two hundred wedding
+  clips never flip into a listening pass nobody asked for. The "Talk or lecture"
+  video type forces it on. Runs on single and pack exports alike.
+- **Two cameras, one timeline.** Two phones at one event are matched by what
+  both microphones heard, and the wrong clock is corrected (`src/multicam.js`,
+  `src/sync.js`; `mergeCameras`, on by default, "Combine clips from two cameras"
+  in the app). Metadata alone cannot tell an hour of clock error from an hour
+  that really passed, so the sound settles it: the two clips' onset envelopes
+  are cross-correlated (GCC-PHAT, no model, no new dependency) and every answer
+  carries a peak-to-sidelobe ratio. A clock is only ever moved on audio proof,
+  at a measured offset, confirmed twice, over at least 6 s of shared sound and
+  inside a search bounded to 300 s; offsets are tested on a quarter-hour grid
+  (India needs the :30 step). An injected one-hour offset was recovered to
+  within 0.02 s. When the evidence is weak nothing moves: the clips stay in
+  recorded order and the log says what was suspected and why. Corrected times
+  feed the existing shooting-order sort, so the two cameras interleave.
+- **Search your footage.** A Search step in the desktop app: type "the bit where
+  we are eating by the sea" and get moments with timecodes, to copy or to make
+  a video from. The index is written as a by-product of the ordinary analysis
+  pass (`searchIndexEnabled`, on by default; 516 bytes per frame, about 3.7 MB
+  per hour of footage), so anything already edited is searchable for free, and
+  "Look through a folder" indexes footage that never was. Three matchers run
+  over the same index: the picture (the sentence embedded by CLIP's text tower,
+  `src/cliptext.js`), the labels (the 42 scene and 11 object tags, including
+  transliterated Hindi), and the words (file and folder name, recording date,
+  transcript lines). The picture ranks; labels, names and spoken words judge,
+  because on a small library the picture score alone admits false answers as
+  readily as true ones. Anything that fails is offered as "closest I could find"
+  rather than passed off as an answer. The text tower is a new optional pack
+  (`npm run fetch:clip-text`, 63.6 MB, included in `npm run dist`, absent from
+  Lite); without it the screen says so and matches on labels, names and spoken
+  words. Nothing is fetched at run time.
+- **Spoken chapter names** (`voiceOver`, off by default; "Say the chapter names
+  out loud" in the app). A short spoken line at the start of each chapter, plus
+  an opening line naming the trip (`voiceOverIntro`), using a voice Windows
+  already has through SAPI, so nothing is downloaded and nothing leaves the
+  machine (`src/tts.js`). `voiceOverVoice` picks `auto` (the best English voice
+  on the PC, Indian English first), `female`, `male` or part of an installed
+  voice's name; `voiceOverRate` runs -3 to 3; everything else drops
+  `voiceOverDuckDb` (12 dB) under a line and lines are never read over someone
+  speaking. The caveats are real: these are the Windows-8 generation of voices
+  and sound a little robotic, which is why they say one short line per chapter
+  and not a narration; and they are English only, since given any other script
+  the synthesiser writes a silent file, which is now size-checked and reported
+  rather than shipped.
+- **Voice levelling and transcript-driven ducking.** Both off by default,
+  because each replaces filters that have shipped for months. `musicDuckSpeech`
+  turns the music down just before someone speaks and back up when they finish,
+  from the words already recognised rather than a sidechain listening to the
+  mix: the music now drops 14.8 dB and reaches the bottom before the first word,
+  against the old sidechain's 6.0 dB that was still near full level when the
+  word arrived (`musicDuckLeadSeconds` 0.25, attack 0.30, release 0.90,
+  `musicDuckFloor` 0.28). `voiceLevelling` measures how loud each person's voice
+  is and matches the clips to `voiceTargetDb` (-24 dB in the voice band), so a
+  quiet speaker comes out as clear as a loud one; it replaces the per-clip
+  level-seeking filters, which erased any gain put in front of them, and
+  re-establishes delivery loudness once over the whole timeline. Levelling only
+  helps a voice buried under a music bed, and one clip may be moved by -6 to
+  +12 dB at most; it now says so in the log when a clip needed more correction
+  than that range allows.
+- Switching every new feature off reproduces the previous timeline byte for
+  byte. With models absent each degrades with one plain line rather than
+  crashing. 26 test files, 952 passing.
+- CLI: `--caption-style karaoke`, `--merge-cameras`, `--merge-camera-audio-sync`,
+  `--voice-over`, `--voice-over-voice`, `--voice-over-rate`, `--voice-over-intro`,
+  `--voice-levelling`, `--music-duck-speech`. New model pack:
+  `npm run fetch:clip-text`.
+
 ## v0.6.1 — unreleased (bug fix sweep, 2026-09-10)
 
 A full read of the code by four independent reviews, then every confirmed defect fixed and re-verified with real renders.
