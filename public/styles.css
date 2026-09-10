@@ -166,7 +166,8 @@ main[data-screen="brief"] .screen[data-for="brief"],
 main[data-screen="working"] .screen[data-for="working"],
 main[data-screen="review"] .screen[data-for="review"],
 main[data-screen="done"] .screen[data-for="done"],
-main[data-screen="stopped"] .screen[data-for="stopped"] { display: grid; gap: 20px; animation: screen-in var(--ease-slow) both; }
+main[data-screen="stopped"] .screen[data-for="stopped"],
+main[data-screen="search"] .screen[data-for="search"] { display: grid; gap: 20px; animation: screen-in var(--ease-slow) both; }
 @keyframes screen-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
@@ -365,6 +366,8 @@ details.details summary { cursor: pointer; padding: 11px 18px; font-weight: 600;
 .clip-card-title { font-size: 0.84rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .clip-card-meta { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 0.72rem; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .clip-bucket { font-family: var(--sans); font-weight: 700; letter-spacing: 0.02em; }
+/* Which camera a clip came from, on a merged two-camera timeline. */
+.clip-camera { font-family: var(--sans); font-weight: 700; letter-spacing: 0.02em; color: var(--muted); }
 .clip-card.bucket-strong .clip-bucket { color: var(--good); }
 .clip-card.bucket-good .clip-bucket { color: var(--warn); }
 .clip-card.bucket-uncertain .clip-bucket { color: var(--muted); }
@@ -563,3 +566,38 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px 
 /* ── Header language picker ─────────────────────────────────────────────── */
 header { grid-template-columns: auto minmax(0, 1fr) auto auto; }
 .ui-language { width: auto; min-height: 32px; padding: 4px 28px 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; color: var(--soft); background-color: var(--surface); border-color: var(--line); background-position: right 10px center; justify-self: end; }
+
+/* ── Search across all footage ───────────────────────────────────────────── */
+/* Deliberately almost no new visual language: a result is a clip you are about
+   to keep, so the cards are the review grid's cards. Only the band along the
+   top means something different here, and picking is additive rather than a
+   trim. */
+.search-panel { display: grid; gap: 12px; padding: 18px; }
+.search-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
+.search-field { display: grid; gap: 6px; }
+.search-field .label { font-size: 0.78rem; font-weight: 700; color: var(--soft); }
+.search-field input { width: 100%; }
+.search-actions-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.search-grid { padding: 4px 0 0; }
+.search-card { position: relative; cursor: pointer; }
+.search-card.match-strong::before { background: var(--good); }
+.search-card.match-possible::before { background: var(--warn); }
+.search-card.match-guess::before { background: var(--line-strong); }
+.search-card.match-guess { opacity: 0.72; }
+.search-card .search-tick {
+  position: absolute; top: 8px; right: 8px; width: 22px; height: 22px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 0.7rem; color: #06121a;
+  background: var(--accent); opacity: 0; transform: scale(0.8); transition: opacity 0.18s ease, transform 0.18s ease; z-index: 3;
+}
+.search-card.picked { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.search-card.picked .search-tick { opacity: 1; transform: none; }
+.search-card .clip-card-state { color: var(--muted); font-size: 0.72rem; line-height: 1.35; }
+.search-empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 0.85rem; }
+.search-footer { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; padding-top: 4px; }
+.search-footer .hint { margin-right: auto; }
+.steps .step.search-step .n { font-size: 0.9rem; }
+@media (max-width: 620px) {
+  .search-bar { grid-template-columns: minmax(0, 1fr); }
+  .search-footer { justify-content: stretch; }
+  .search-footer .hint { width: 100%; margin-right: 0; }
+}

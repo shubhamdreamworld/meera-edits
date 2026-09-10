@@ -812,6 +812,63 @@ export function attachWordsToLines(lines, words) {
   return attached;
 }
 
+// ---------------------------------------------------------------------------
+// Where a sentence ends.
+//
+// This lives here because it is knowledge about recognised words, and because
+// the words are the only evidence that can tell a full stop from a dramatic
+// pause: measured on test/fixtures/sounds/jfk-ask-not-6s.wav, the two silences
+// INSIDE the single sentence "And so my fellow Americans, ask not what your
+// country can do for you" are 0.856 s and 0.824 s, longer than many
+// sentence-final pauses. Silence length alone therefore cannot decide this, and
+// src/speech-cuts.js uses these two tests to place cut points.
+
+// The Latin full-stop family, the Devanagari danda and double danda (Hindi and
+// Marathi write "।" where English writes "."), the Arabic/Urdu question mark,
+// the Khmer stop and the CJK full-width stops. Trailing quotes and brackets are
+// stepped over, so `here."` and `(sonny.)` still count.
+const SENTENCE_FINAL = /[.!?…।॥؟។。！？]+["'”’»)\]]*$/u;
+// A comma-class mark closes a clause, which is a weaker place to cut.
+const CLAUSE_FINAL = /[,;:—–‐‑‒،؛，-]["'”’»)\]]*$/u;
+// A full stop after one of these is an abbreviation, not the end of a sentence.
+// Whisper emits them as whole words, so this is a cheap and complete-enough
+// guard; a decimal point ("3.") is caught by the digit test below.
+const ABBREVIATIONS = new Set(['mr', 'mrs', 'ms', 'dr', 'prof', 'st', 'jr', 'sr', 'vs', 'etc', 'e.g', 'i.e', 'no', 'approx', 'fig']);
+
+export function sentenceEndsWord(text) {
+  const word = String(text ?? '').trim();
+  if (!word || !SENTENCE_FINAL.test(word)) return false;
+  const body = word.replace(SENTENCE_FINAL, '');
+  if (!body) return false;
+  if (/^\d+$/.test(body)) return false;
+  return !ABBREVIATIONS.has(body.toLowerCase());
+}
+
+export function clauseEndsWord(text) {
+  const word = String(text ?? '').trim();
+  if (!word) return false;
+  return sentenceEndsWord(word) || CLAUSE_FINAL.test(word);
+}
+
+// Flatten the words hanging off a set of caption lines into one ordered list.
+// A saved project carries hand-corrected captions and a variant run reuses the
+// transcript from the run before it, so these words are often already paid for
+// by the time the cut points are being chosen.
+export function wordsFromCaptionLines(lines) {
+  const words = [];
+  for (const line of (Array.isArray(lines) ? lines : [])) {
+    if (!Array.isArray(line?.words)) continue;
+    for (const word of line.words) {
+      const start = Number(word?.start);
+      const end = Number(word?.end);
+      const text = String(word?.text ?? '').trim();
+      if (!text || !Number.isFinite(start) || !Number.isFinite(end) || end < start) continue;
+      words.push({ start, end, text });
+    }
+  }
+  return words.sort((a, b) => a.start - b.start);
+}
+
 // Attach word timings to a set of caption lines, or explain in the log why the
 // captions will appear a line at a time instead. Never throws: every failure
 // here just means the ordinary caption look.

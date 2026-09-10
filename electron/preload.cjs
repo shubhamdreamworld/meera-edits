@@ -44,5 +44,19 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   timelineThumbnail: (data) => ipcRenderer.invoke('timeline-thumbnail', data),
   timelineEditUpdate: (data) => ipcRenderer.invoke('timeline-edit-update', data),
   timelineEditConfirm: (data) => ipcRenderer.invoke('timeline-edit-confirm', data),
-  timelineEditCancel: (data) => ipcRenderer.invoke('timeline-edit-cancel', data)
+  timelineEditCancel: (data) => ipcRenderer.invoke('timeline-edit-cancel', data),
+  searchStatus: () => ipcRenderer.invoke('search-status'),
+  searchBuild: (data) => ipcRenderer.invoke('search-build', data),
+  searchCancel: () => ipcRenderer.invoke('search-cancel'),
+  searchQuery: (data) => ipcRenderer.invoke('search-query', data),
+  searchThumbnail: (data) => ipcRenderer.invoke('search-thumbnail', data),
+  searchToJob: (data) => ipcRenderer.invoke('search-to-job', data),
+  searchForget: () => ipcRenderer.invoke('search-forget'),
+  // Returns an unsubscribe function, same as onSamplesProgress: the renderer
+  // adds this listener once and must not stack a new one on every call.
+  onSearchProgress: (fn) => {
+    const listener = (_event, data) => fn(data);
+    ipcRenderer.on('search-progress', listener);
+    return () => ipcRenderer.removeListener('search-progress', listener);
+  }
 });

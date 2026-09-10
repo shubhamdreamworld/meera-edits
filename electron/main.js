@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { checkTools, resolveFfmpegPath, runProcess } from '../src/ffmpeg.js';
+import { checkTools, resolveFfmpegPath, runProcess, setAbortSignal } from '../src/ffmpeg.js';
 import { runConfiguredEdit } from '../src/editor.js';
 import {
   SAMPLE_CLIP_COUNT, SAMPLE_FOLDER_NAME, areSamplesPresent, friendlySampleError,
@@ -13,6 +13,10 @@ import {
 } from '../src/samples.js';
 import { getActiveRunLog } from '../src/runlog.js';
 import { uniqueId, isVideoFile } from '../src/utils.js';
+import { discoverVideos } from '../src/metadata.js';
+import { extractSourceFeatures } from '../src/features.js';
+import { searchFootage, searchAvailability } from '../src/search.js';
+import { setSearchIndexRoot, writeSearchIndex, pruneStaleEntries } from '../src/searchindex.js';
 
 // A crash in the main process would otherwise kill the app silently. Record it
 // in the run log next to the user's footage so there is always evidence.
@@ -44,6 +48,12 @@ const jobs = new Map();
 const jobControls = new Map();
 let pendingTimelineEdit = null;
 const allowedMediaPaths = new Set();
+// Search results are read from the durable index, not from a review session, so
+// they need their own allow-list. rememberTimelineMedia() clears
+// allowedMediaPaths whenever a review opens, which would blank every search
+// thumbnail on screen; keeping these separate means neither can wipe the other.
+const searchSessionPaths = new Set();
+let searchBuildRun = null;
 
 // Settings and recent projects live in the per-user app data folder so the
 // form, the last folders and the last results are remembered between launches.
@@ -1064,6 +1074,212 @@ ipcMain.handle('timeline-preview', async (_event, payload = {}) => {
   return { path: proxyPath, offset: start };
 });
 
+// ── Search across all footage ───────────────────────────────────────────────
+// The index is written as a by-product of every analysis run (src/analyzer.js),
+// so anything already edited is searchable for free. "Look through a folder"
+// below is for footage that has never been through an edit.
+
+function sendSearchProgress(payload) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    try {
+      win.webContents.send('search-progress', payload);
+    } catch {
+      // The window may be closing.
+    }
+  }
+}
+
+ipcMain.handle('search-status', async () => {
+  try {
+    return { ok: true, ...searchAvailability(), building: Boolean(searchBuildRun) };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error).split('\n')[0] };
+  }
+});
+
+ipcMain.handle('search-build', async (_event, payload = {}) => {
+  if (searchBuildRun) return searchBuildRun.promise;
+  const folder = String(payload.folder || '').trim();
+  if (!folder) return { ok: false, error: 'Pick a folder first.' };
+  // The global abort signal is shared with the editing pipeline, so a sweep
+  // must not start on top of a running job or Stop would hit both.
+  if ([...jobs.values()].some((job) => job.status === 'running' || job.status === 'timeline-edit')) {
+    return { ok: false, error: 'Meera is making a video right now. Try again when it has finished.' };
+  }
+
+  const abort = new AbortController();
+  const run = (async () => {
+    let looked = 0;
+    let added = 0;
+    try {
+      const tools = await checkTools();
+      setAbortSignal(abort.signal);
+      const config = { input: folder, recursive: true, sampleFps: 0.5, clipStyle: 'auto' };
+      const videos = await discoverVideos(config, tools, (message) => sendSearchProgress({ message }));
+      if (!videos.length) return { ok: false, error: 'No video files were found in that folder.' };
+      sendSearchProgress({ current: 0, total: videos.length, message: `Looking through ${videos.length} clip${videos.length === 1 ? '' : 's'}.` });
+      for (const video of videos) {
+        if (abort.signal.aborted) break;
+        try {
+          const features = await extractSourceFeatures(video, tools, config, { ai: true, threads: 4 });
+          const report = await writeSearchIndex(video, features, { hasAudio: Boolean(features.audio?.times?.length), namesOnly: true });
+          if (report.written) added += 1;
+        } catch (error) {
+          if (error?.aborted || abort.signal.aborted) break;
+          // One unreadable file must not end the sweep; the rest of the folder
+          // is still worth having.
+          sendSearchProgress({ message: `Could not look through ${video.name}: ${String(error.message || error).split('\n')[0].slice(0, 120)}` });
+        }
+        looked += 1;
+        sendSearchProgress({ current: looked, total: videos.length });
+      }
+      // A cancelled sweep still leaves everything it managed to index in place,
+      // because each file is written on its own as it finishes.
+      return {
+        ok: true,
+        cancelled: abort.signal.aborted,
+        looked,
+        added,
+        total: videos.length,
+        ...searchAvailability()
+      };
+    } catch (error) {
+      if (error?.aborted || abort.signal.aborted) return { ok: true, cancelled: true, looked, added, ...searchAvailability() };
+      return { ok: false, error: String(error?.message || error).split('\n')[0] };
+    } finally {
+      setAbortSignal(null);
+      searchBuildRun = null;
+    }
+  })();
+
+  searchBuildRun = { abort, promise: run, folder };
+  return run;
+});
+
+ipcMain.handle('search-cancel', async () => {
+  if (!searchBuildRun) return { ok: true, running: false };
+  searchBuildRun.abort.abort();
+  return { ok: true, running: true };
+});
+
+ipcMain.handle('search-query', async (_event, payload = {}) => {
+  try {
+    const settings = readSettings();
+    const result = await searchFootage(String(payload.text || ''), {
+      limit: Number(payload.limit) || Number(settings.searchMaxResults) || 60,
+      minZ: Number.isFinite(Number(settings.searchMinZ)) ? Number(settings.searchMinZ) : undefined,
+      visual: payload.visual !== false
+    });
+    // Only what this search actually returned becomes readable, and only for as
+    // long as the next search does not replace it.
+    searchSessionPaths.clear();
+    for (const moment of [...result.moments, ...result.nearest]) searchSessionPaths.add(path.resolve(moment.filePath));
+    return { ok: true, ...result };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error).split('\n')[0] };
+  }
+});
+
+ipcMain.handle('search-thumbnail', async (_event, payload = {}) => {
+  const resolved = path.resolve(String(payload.filePath || ''));
+  const start = Math.max(0, Number(payload.start) || 0);
+  const duration = Math.max(0.1, Number(payload.duration) || 0);
+  if (!searchSessionPaths.has(resolved)) return { error: 'That clip is not in the current search results.' };
+
+  let signature = '0';
+  try {
+    const stat = await fs.promises.stat(resolved);
+    signature = `${Math.round(stat.mtimeMs)}:${stat.size}`;
+  } catch {
+    return { error: 'The source file could not be read.' };
+  }
+
+  const at = start + Math.min(duration / 2, 2.5);
+  const key = crypto.createHash('sha1').update(`thumb|${resolved}|${signature}|${at.toFixed(2)}`).digest('hex');
+  const thumbPath = path.join(previewCacheDir, `${key}.jpg`);
+  if (!fs.existsSync(thumbPath)) {
+    await fs.promises.mkdir(previewCacheDir, { recursive: true });
+    const buildPath = `${thumbPath}.tmp.jpg`;
+    try {
+      await runProcess(resolveFfmpegPath(), [
+        '-hide_banner', '-y', '-v', 'error',
+        '-ss', at.toFixed(3),
+        '-i', resolved,
+        '-frames:v', '1',
+        '-vf', 'scale=360:-2',
+        '-q:v', '5',
+        '-f', 'image2', buildPath
+      ], { timeoutMs: 60_000 });
+      await fs.promises.rename(buildPath, thumbPath);
+    } catch (error) {
+      await fs.promises.unlink(buildPath).catch(() => {});
+      return { error: `Thumbnail could not be generated: ${String(error.message || error).split('\n')[0]}` };
+    }
+  }
+  searchSessionPaths.add(path.resolve(thumbPath));
+  return { path: thumbPath };
+});
+
+// Turn chosen search results into a normal job. timelineOverride is the
+// existing route for "use exactly these pieces", so nothing new happens
+// downstream of here.
+ipcMain.handle('search-to-job', async (_event, payload = {}) => {
+  const moments = Array.isArray(payload.moments) ? payload.moments : [];
+  if (!moments.length) return { ok: false, error: 'Pick at least one moment first.' };
+  const timelineOverride = moments
+    .filter((moment) => moment && moment.filePath && searchSessionPaths.has(path.resolve(moment.filePath)))
+    .map((moment) => ({
+      filePath: path.resolve(moment.filePath),
+      start: Math.max(0, Number(moment.start) || 0),
+      duration: Math.max(0.5, Number(moment.duration) || 0)
+    }));
+  if (!timelineOverride.length) return { ok: false, error: 'Those moments are no longer in the current search results.' };
+
+  // timelineFromOverride matches entries against the videos found under
+  // config.input, so the folder handed to the job has to contain every chosen
+  // clip. Results can come from several folders at once, so the shared parent
+  // is used — but never a drive root, which would mean scanning the whole disk.
+  const folders = [...new Set(timelineOverride.map((item) => path.dirname(item.filePath)))];
+  let input = folders[0];
+  let dropped = 0;
+  if (folders.length > 1) {
+    const parts = folders.map((folder) => path.resolve(folder).split(path.sep));
+    const shared = [];
+    for (let depth = 0; depth < parts[0].length; depth += 1) {
+      const segment = parts[0][depth];
+      if (!parts.every((list) => list[depth] === segment)) break;
+      shared.push(segment);
+    }
+    const ancestor = shared.length >= 2 ? shared.join(path.sep) : null;
+    if (ancestor) {
+      input = ancestor;
+    } else {
+      dropped = timelineOverride.filter((item) => path.dirname(item.filePath) !== input).length;
+    }
+  }
+  const usable = dropped
+    ? timelineOverride.filter((item) => path.dirname(item.filePath) === input)
+    : timelineOverride;
+  const config = {
+    ...(payload.config && typeof payload.config === 'object' ? payload.config : {}),
+    input,
+    timelineOverride: usable
+  };
+  const started = await startJob(config);
+  return dropped
+    ? { ...started, note: `${dropped} moment${dropped === 1 ? '' : 's'} came from a folder too far away to include, so ${dropped === 1 ? 'it was' : 'they were'} left out.` }
+    : started;
+});
+
+ipcMain.handle('search-forget', async () => {
+  try {
+    return { ok: true, ...pruneStaleEntries(), ...searchAvailability() };
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error).split('\n')[0] };
+  }
+});
+
 ipcMain.handle('choose-folder', async () => {
   const result = await dialog.showOpenDialog({
     properties: ['openDirectory']
@@ -1215,6 +1431,10 @@ ipcMain.handle('open-path', async (_event, targetPath) => {
 
 app.whenReady().then(() => {
   markInterruptedJobs();
+  // The search index has to outlive Temp, so it lives beside settings.json in
+  // the per-user app data folder rather than in os.tmpdir() where the analysis
+  // cache sits and Disk Cleanup can take it.
+  setSearchIndexRoot(app.getPath('userData'));
   // Windows routes toast notifications through the app user model id; without
   // it they never show.
   app.setAppUserModelId('com.meera.edits');
@@ -1231,7 +1451,7 @@ app.whenReady().then(() => {
     const filePath = url.searchParams.get('path');
     if (!filePath) return new Response('Missing path', { status: 400 });
     const resolved = path.resolve(filePath);
-    if (!allowedMediaPaths.has(resolved)) {
+    if (!allowedMediaPaths.has(resolved) && !searchSessionPaths.has(resolved)) {
       return new Response('Media path is not available for this edit session', { status: 403 });
     }
 

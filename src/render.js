@@ -9,6 +9,7 @@ import { areCaptionsAvailable, transcribeVideo, writeSrt, burnInCaptions, embedS
 import { KARAOKE_STYLE, normalizeCaptionStyle, karaokeDisplayLines, writeKaraokeAss } from './captions.js';
 import { hasSpeechHint } from './analyzer.js';
 import { isVadAvailable, detectSpeech } from './vad.js';
+import { prepareVoiceOver, VOICE_OVER_SAMPLE_RATE } from './tts.js';
 import { renderSlots, encodeThreads, machineProfile } from './hardware.js';
 import { voiceDenoiseFilter, isDenoiseAvailable } from './denoise.js';
 import { subtitlesFilter } from './captions.js';
@@ -24,6 +25,14 @@ const SEGMENT_CACHE_MAX_AGE_MS = 10 * 24 * 60 * 60 * 1000;
 
 function segmentCacheDir() {
   return path.join(os.tmpdir(), 'meera-edits', 'segment-cache');
+}
+
+// A clip's measured voice gain, or null when it was never measured. Strict
+// about the type on purpose: Number(null) is 0, and a clip with no measurement
+// must not be mistaken for one measured at exactly 0 dB, which would switch its
+// whole audio chain over.
+function measuredGain(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 async function segmentCacheKey(segment, config) {
@@ -61,6 +70,13 @@ async function segmentCacheKey(segment, config) {
     smartZoom: config.smartZoom === true,
     windReduction: config.windReduction === true,
     smartReframe: config.smartReframe === true,
+    // Voice levelling rebuilds the whole per-clip audio chain (the two
+    // level-seeking filters come out and a fixed gain goes in), so a cached
+    // clip from a run with a different gain is the wrong audio, not stale
+    // metadata. Rounded to 0.5 dB by the measurement so that ordinary
+    // measurement jitter does not re-render every clip on every run.
+    voiceLevelling: config.voiceLevelling === true,
+    voiceGainDb: measuredGain(segment.voiceGainDb) === null ? null : measuredGain(segment.voiceGainDb).toFixed(1),
     reframeOffsetX: Number.isFinite(segment.reframeOffsetX) ? Number(segment.reframeOffsetX).toFixed(4) : null
   });
   return crypto.createHash('sha1').update(fingerprint).digest('hex');
@@ -339,11 +355,23 @@ function chunkIndexes(total, size) {
   return chunks;
 }
 
-function voiceFilter(config) {
+// The per-clip audio chain.
+//
+// A word of warning before anyone adds a gain to it. Measured on the bundled
+// ffmpeg over test/fixtures/vad/speech.wav pre-gained by -18, -6 and 0 dB, the
+// chain below (with dynaudnorm and loudnorm in it) returns -16.1, -16.5 and
+// -16.4 LUFS: an 18 dB spread at the input collapses to 0.4 dB at the output.
+// Both filters seek a level, so anything upstream of them is erased. Levelling
+// therefore cannot be an extra filter; it has to replace them, which is what
+// voiceGainDb does here. The delivery-loudness guarantee those two filters used
+// to provide is then re-established once over the whole timeline, in
+// renderTimeline.
+export function voiceFilter(config, voiceGainDb) {
   const baseResample = 'aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS';
   if (config.voiceEnhance === false) {
     return baseResample;
   }
+  const levelled = config.voiceLevelling === true && measuredGain(voiceGainDb) !== null;
 
   const noiseFloor = ensureNumber(config.noiseFloorDb, -25);
   // Wind/rumble reduction pushes the high-pass up to cut low-frequency wind
@@ -361,10 +389,19 @@ function voiceFilter(config) {
     windOn ? 'highpass=f=120' : 'highpass=f=80',
     'lowpass=f=12000',
     `afftdn=nf=${windOn ? noiseFloor - 6 : noiseFloor}`,
-    'dynaudnorm=f=150:g=15:p=0.95'
+    // dynaudnorm re-levels inside the clip AND between clips, so it undoes a
+    // measured gain as surely as loudnorm does. acompressor takes its place
+    // when levelling is on: it tames the loud syllables from a fixed
+    // threshold, which means it never moves one clip relative to another.
+    ...(levelled
+      ? [
+        `volume=${Number(voiceGainDb).toFixed(1)}dB`,
+        'acompressor=threshold=-16dB:ratio=3:attack=12:release=220:detection=rms:makeup=1'
+      ]
+      : ['dynaudnorm=f=150:g=15:p=0.95'])
   ];
 
-  if (config.audioMastering !== false) {
+  if (config.audioMastering !== false && !levelled) {
     filters.push('loudnorm=I=-16:TP=-1.5:LRA=11');
   }
 
@@ -714,8 +751,8 @@ async function prepareKaraokeSubtitles(lines, tempDir, config, onLog) {
   return written;
 }
 
-function segmentAudioFilter(config) {
-  return voiceFilter(config);
+function segmentAudioFilter(config, segment) {
+  return voiceFilter(config, segment?.voiceGainDb);
 }
 
 // Light denoise + gentle sharpen applied to the source before scaling.
@@ -952,7 +989,7 @@ async function renderSegment(segment, index, tempDir, tools, config, onLog) {
         '-vf',
         filter,
         '-af',
-        segmentAudioFilter(activeConfig, durationSeconds),
+        segmentAudioFilter(activeConfig, segment),
         ...buildVideoEncodeArgs(activeConfig),
         '-vsync',
         'cfr',
@@ -1096,12 +1133,26 @@ async function concatSegments(segmentPaths, outputPath, tools, config, onLog) {
   });
 }
 
-async function mixMusic(videoPath, musicPath, outputPath, duration, tools, config, onLog) {
+async function mixMusic(videoPath, musicPath, outputPath, duration, tools, config, onLog, options = {}) {
   const fadeStart = Math.max(0, duration - 2).toFixed(3);
   const placement = Array.isArray(config.autoMusicRanges) && config.autoMusicRanges.length
     ? ` across ${config.autoMusicRanges.length} marked section${config.autoMusicRanges.length === 1 ? '' : 's'}`
     : '';
   onLog(`Mixing background music${placement}.`);
+  const duckBlocks = Array.isArray(options.duckBlocks) ? options.duckBlocks : [];
+  const graph = buildMusicMixGraph({
+    musicPrep: 'aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS',
+    baseVolume: 0.12,
+    fadeIn: '1.2',
+    fadeStart,
+    sidechainRatio: 11,
+    duckBlocks,
+    config,
+    masterLoudness: options.masterLoudness === true
+  });
+  const graphArgs = duckBlocks.length
+    ? await filterComplexArgs(graph, path.dirname(outputPath), 'music-mix.filter')
+    : ['-filter_complex', graph];
   await runProcess(tools.ffmpegPath, [
     '-hide_banner',
     '-y',
@@ -1113,8 +1164,7 @@ async function mixMusic(videoPath, musicPath, outputPath, duration, tools, confi
     '-1',
     '-i',
     musicPath,
-    '-filter_complex',
-    `[0:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=1,asplit=2[speechmix][speechkey];[1:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,${musicVolumeFilter(config, 0.12)},afade=t=in:st=0:d=1.2,afade=t=out:st=${fadeStart}:d=2[music];[music][speechkey]sidechaincompress=threshold=0.02:ratio=11:attack=12:release=250[duck];[speechmix][duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a]`,
+    ...graphArgs,
     '-map',
     '0:v:0',
     '-map',
@@ -1129,6 +1179,41 @@ async function mixMusic(videoPath, musicPath, outputPath, duration, tools, confi
     outputPath
   ], {
     timeoutMs: 14_400_000,
+    onLog: (message) => {
+      if (isReportableFfmpegLine(message)) onLog(message);
+    }
+  });
+}
+
+// The last resort for delivery loudness: an audio-only re-encode of a finished
+// file. Only reached when levelling ran and neither the music mix nor the
+// finishing pass was there to carry the master pass along for free, so it is
+// announced rather than done quietly.
+async function applyMasterLoudness(inputPath, outputPath, tools, config, onLog) {
+  onLog('Matching the finished video to the standard delivery loudness. The picture is copied across untouched, so this is quick.');
+  await runProcess(tools.ffmpegPath, [
+    '-hide_banner',
+    '-y',
+    '-i',
+    inputPath,
+    '-map',
+    '0:v:0',
+    '-map',
+    '0:a:0',
+    '-c:v',
+    'copy',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '192k',
+    '-ar',
+    '48000',
+    '-af',
+    MASTER_LOUDNESS_FILTER,
+    ...commonEncodeTail(config),
+    outputPath
+  ], {
+    timeoutMs: 3_600_000,
     onLog: (message) => {
       if (isReportableFfmpegLine(message)) onLog(message);
     }
@@ -1179,7 +1264,7 @@ export function ambientSourceExpression(config) {
   return `${AMBIENT_DRONE_EXPRESSION}+${kick}+${tick}`;
 }
 
-async function addAmbientAudio(videoPath, outputPath, duration, tools, config, onLog) {
+async function addAmbientAudio(videoPath, outputPath, duration, tools, config, onLog, options = {}) {
   const placement = Array.isArray(config.autoMusicRanges) && config.autoMusicRanges.length
     ? ` for ${config.autoMusicRanges.length} marked section${config.autoMusicRanges.length === 1 ? '' : 's'}`
     : '';
@@ -1194,6 +1279,21 @@ async function addAmbientAudio(videoPath, outputPath, duration, tools, config, o
   // short-form viewer judges the whole reel by — would be inaudible. The
   // beatless drone keeps the long fade, which suits it.
   const fadeIn = bedBpm ? '0.25' : '1.2';
+  const duckBlocks = Array.isArray(options.duckBlocks) ? options.duckBlocks : [];
+  const graph = buildMusicMixGraph({
+    musicPrep: 'aformat=channel_layouts=stereo,lowpass=f=4200,highpass=f=70',
+    baseVolume: 0.16,
+    fadeIn,
+    fadeStart,
+    tail: ',alimiter=limit=0.95,aresample=48000',
+    sidechainRatio: 9,
+    duckBlocks,
+    config,
+    masterLoudness: options.masterLoudness === true
+  });
+  const graphArgs = duckBlocks.length
+    ? await filterComplexArgs(graph, path.dirname(outputPath), 'ambient-mix.filter')
+    : ['-filter_complex', graph];
   await runProcess(tools.ffmpegPath, [
     '-hide_banner',
     '-y',
@@ -1205,8 +1305,7 @@ async function addAmbientAudio(videoPath, outputPath, duration, tools, config, o
     dur,
     '-i',
     `aevalsrc=${ambientSourceExpression(config)}:sample_rate=48000`,
-    '-filter_complex',
-    `[0:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=1,asplit=2[speechmix][speechkey];[1:a]aformat=channel_layouts=stereo,lowpass=f=4200,highpass=f=70,${musicVolumeFilter(config, 0.16)},afade=t=in:st=0:d=${fadeIn},afade=t=out:st=${fadeStart}:d=2[music];[music][speechkey]sidechaincompress=threshold=0.02:ratio=9:attack=12:release=250[duck];[speechmix][duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95,aresample=48000[a]`,
+    ...graphArgs,
     '-map',
     '0:v:0',
     '-map',
@@ -1223,6 +1322,105 @@ async function addAmbientAudio(videoPath, outputPath, duration, tools, config, o
     outputPath
   ], {
     timeoutMs: 14_400_000,
+    onLog: (message) => {
+      if (isReportableFfmpegLine(message)) onLog(message);
+    }
+  });
+}
+
+// How far the whole programme steps aside while a spoken line plays, and how
+// the dip is shaped. The lead matters most: a dip that starts on the word is
+// heard as a stumble, a dip finished before it is not heard at all. The
+// release is shorter than the music ducker's because a narration line ends
+// cleanly, with no trailing syllable to protect.
+export function voiceOverDuckSettings(config = {}) {
+  const duckDb = Math.max(3, Math.min(18, ensureNumber(config.voiceOverDuckDb, 12)));
+  return { lead: 0.35, attack: 0.35, release: 0.6, floor: Math.pow(10, -duckDb / 20) };
+}
+
+// The programme's level under the narration, using the same trapezoid the
+// music ducker builds. Sharing that expression is deliberate: the two dips are
+// the same gesture, and one of them being smoother than the other would be
+// audible on a video that has both.
+export function voiceOverVolumeFilter(config = {}, blocks = []) {
+  const list = Array.isArray(blocks) ? blocks : [];
+  if (!list.length) return 'anull';
+  const { lead, attack, release, floor } = voiceOverDuckSettings(config);
+  const depth = (1 - floor).toFixed(3);
+  return `volume='1-${depth}*${duckEnvelopeExpression(list, { lead, attack, release })}':eval=frame`;
+}
+
+export function buildVoiceOverMixGraph({ blocks = [], config = {} } = {}) {
+  return `[0:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,asetnsamples=n=512:p=0,${voiceOverVolumeFilter(config, blocks)}[programme];`
+    + `[1:a]aresample=48000:async=1[voice];`
+    + `[programme][voice]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95,aresample=48000[a]`;
+}
+
+// One silent bed the length of the video, with each spoken line dropped onto
+// it at its own moment.
+//
+// adelay needs :all=1. Without it adelay delays the first channel and passes
+// the rest through untouched, which a mono narration track hides completely —
+// it would only surface the day this track became stereo, as a line that plays
+// twice, half a second apart.
+export function buildNarrationTrackGraph(lines, { sampleRate = VOICE_OVER_SAMPLE_RATE } = {}) {
+  const list = Array.isArray(lines) ? lines : [];
+  const branches = list.map((line, index) => {
+    const gain = measuredGain(line?.gainDb);
+    const volume = gain === null || gain === 0 ? '' : `,volume=${gain.toFixed(1)}dB`;
+    const delayMs = Math.max(0, Math.round((Number(line?.start) || 0) * 1000));
+    return `[${index + 1}:a]aresample=${sampleRate}${volume},adelay=${delayMs}:all=1[n${index}]`;
+  });
+  const inputs = ['[0:a]', ...list.map((_, index) => `[n${index}]`)].join('');
+  return `${branches.join(';')};${inputs}amix=inputs=${list.length + 1}:duration=first:normalize=0,alimiter=limit=0.95[track]`;
+}
+
+async function buildNarrationTrack(lines, totalDuration, trackPath, tools, config, onLog) {
+  const seconds = Math.max(1, Number(totalDuration) || 0).toFixed(3);
+  const graph = buildNarrationTrackGraph(lines);
+  const args = [
+    '-hide_banner', '-y',
+    '-f', 'lavfi', '-t', seconds, '-i', `anullsrc=r=${VOICE_OVER_SAMPLE_RATE}:cl=mono`
+  ];
+  for (const line of lines) args.push('-i', line.wavPath);
+  args.push(
+    ...(await filterComplexArgs(graph, path.dirname(trackPath), 'narration.filter')),
+    '-map', '[track]',
+    '-c:a', 'pcm_s16le',
+    '-ar', String(VOICE_OVER_SAMPLE_RATE),
+    '-ac', '1',
+    '-t', seconds,
+    trackPath
+  );
+  await runProcess(tools.ffmpegPath, args, {
+    timeoutMs: 1_800_000,
+    onLog: (message) => {
+      if (isReportableFfmpegLine(message)) onLog(message);
+    }
+  });
+}
+
+// Audio-only: the picture is copied across, so this costs seconds even on a
+// long video.
+async function mixVoiceOver(videoPath, trackPath, outputPath, blocks, tools, config, onLog) {
+  const duckDb = Math.max(3, Math.min(18, ensureNumber(config.voiceOverDuckDb, 12)));
+  onLog(`Voice-over: mixing the spoken lines in, with everything else ${duckDb.toFixed(0)} dB down underneath them.`);
+  const graph = buildVoiceOverMixGraph({ blocks, config });
+  await runProcess(tools.ffmpegPath, [
+    '-hide_banner', '-y', '-fflags', '+genpts',
+    '-i', videoPath,
+    '-i', trackPath,
+    ...(await filterComplexArgs(graph, path.dirname(outputPath), 'voice-over.filter')),
+    '-map', '0:v:0',
+    '-map', '[a]',
+    '-c:v', 'copy',
+    '-c:a', 'aac',
+    '-b:a', '192k',
+    '-ar', '48000',
+    ...commonEncodeTail(config, { shortest: true }),
+    outputPath
+  ], {
+    timeoutMs: 3_600_000,
     onLog: (message) => {
       if (isReportableFfmpegLine(message)) onLog(message);
     }
@@ -1316,11 +1514,188 @@ function ffmpegBetweenExpression(ranges) {
   return terms.reduce((previous, term) => previous ? `max(${previous}\\,${term})` : term, '');
 }
 
-function musicVolumeFilter(config, baseVolume = 0.16) {
+// Master delivery loudness. It used to be reached per clip, inside voiceFilter;
+// once levelling takes those level-seeking filters out, it has to be reached
+// once over the finished timeline instead.
+const MASTER_LOUDNESS_FILTER = 'loudnorm=I=-16:TP=-1.5:LRA=11';
+
+export function duckSettings(config = {}) {
+  return {
+    // How far ahead of the first syllable the music is already down. A dip
+    // that starts on the word is heard as a stumble; a dip that is finished
+    // before it is not heard at all.
+    lead: Math.max(0, ensureNumber(config.musicDuckLeadSeconds, 0.25)),
+    attack: Math.max(0.05, ensureNumber(config.musicDuckAttackSeconds, 0.30)),
+    release: Math.max(0.05, ensureNumber(config.musicDuckReleaseSeconds, 0.90)),
+    // What is left of the music while someone speaks, as a fraction.
+    floor: Math.min(0.95, Math.max(0.02, ensureNumber(config.musicDuckFloor, 0.28))),
+    maxBlocks: Math.max(1, Math.floor(ensureNumber(config.musicDuckMaxBlocks, 120)))
+  };
+}
+
+function mergeDuckBlocks(blocks, gapSeconds, minLengthSeconds) {
+  const sorted = [...blocks].sort((a, b) => a.start - b.start);
+  const merged = [];
+  for (const block of sorted) {
+    let start = block.start;
+    let end = block.end;
+    // A one-word answer is too short for the music to get out of the way and
+    // back again, so it is widened symmetrically rather than being ducked in a
+    // shape nobody can hear as intentional.
+    const short = minLengthSeconds - (end - start);
+    if (short > 0) {
+      start = Math.max(0, start - short / 2);
+      end += short / 2;
+    }
+    const last = merged[merged.length - 1];
+    if (last && start - last.end < gapSeconds) {
+      last.end = Math.max(last.end, end);
+      continue;
+    }
+    merged.push({ start, end });
+  }
+  return merged;
+}
+
+// Where the music must step aside, on the finished video's clock.
+//
+// The words are already known: the reviewed transcript says where the
+// sentences are and the voice detector says where the speech is, both in
+// source time. Mapping them the way captionsFromClips does keeps the dip and
+// the caption describing the same moment. Neighbouring sentences are merged so
+// the bed does not bob up for half a second between them.
+export function buildDuckBlocks(segments, renderedDurations, offsets, config = {}) {
+  const { lead, attack, release, maxBlocks } = duckSettings(config);
+  const raw = [];
+  (segments || []).forEach((segment, index) => {
+    const offset = Number(offsets?.[index]);
+    if (!Number.isFinite(offset)) return;
+    const clipStart = Number(segment?.start) || 0;
+    // Probed length, not requested length: the encoder rounds, and a few
+    // milliseconds of drift per clip becomes a visible mismatch between the
+    // dip and the words by the end of a long timeline.
+    const clipDuration = Math.max(0, Number(renderedDurations?.[index]) || Number(segment?.duration) || 0);
+    if (!(clipDuration > 0)) return;
+    const lines = (Array.isArray(segment?.captions) ? segment.captions : [])
+      .filter((line) => String(line?.text || '').trim());
+    const spoken = Array.isArray(segment?.speech?.ranges) ? segment.speech.ranges : [];
+    for (const range of [...lines, ...spoken]) {
+      const relStart = Number(range?.start) - clipStart;
+      const relEnd = Number(range?.end) - clipStart;
+      if (!Number.isFinite(relStart) || !Number.isFinite(relEnd)) continue;
+      const start = Math.max(0, relStart);
+      const end = Math.min(clipDuration, relEnd);
+      if (end - start < 0.2) continue;
+      raw.push({ start: Math.round((offset + start) * 1000) / 1000, end: Math.round((offset + end) * 1000) / 1000 });
+    }
+  });
+  if (!raw.length) return [];
+  const minLength = attack + 0.2;
+  const gap = lead + attack + release + 0.25;
+  return capDuckBlocks(mergeDuckBlocks(raw, gap, minLength), maxBlocks);
+}
+
+// A forty-minute lecture can produce six hundred sentences, and the envelope
+// expression grows with them. Truncating the list is not an option: it would
+// leave the whole tail of the video un-ducked.
+//
+// Widening the merge gap and re-merging is the obvious answer and it is a
+// cliff: measured on 600 sentences spaced three seconds apart, multiplying the
+// gap by 1.6 steps straight from 600 blocks to 1, because the spacing is
+// regular and one step crosses every gap at once. Closing the narrowest pause
+// first, repeatedly, lands exactly on the cap and spends the blocks where the
+// pauses are longest — which is where a listener would notice the music
+// returning.
+function capDuckBlocks(blocks, maxBlocks) {
+  const list = blocks.map((block) => ({ ...block }));
+  while (list.length > maxBlocks) {
+    let narrowest = 1;
+    let smallest = Infinity;
+    for (let index = 1; index < list.length; index += 1) {
+      const gap = list[index].start - list[index - 1].end;
+      if (gap < smallest) {
+        smallest = gap;
+        narrowest = index;
+      }
+    }
+    list[narrowest - 1].end = Math.max(list[narrowest - 1].end, list[narrowest].end);
+    list.splice(narrowest, 1);
+  }
+  return list;
+}
+
+// One trapezoid per block, 0 outside it and 1 while it is being spoken over.
+// The blocks are disjoint by construction, so the terms can simply be summed;
+// the outer min(1, ...) is there so that a future change to the merge rule
+// cannot quietly break that invariant and drive the music negative.
+//
+// Commas are escaped exactly as ffmpegBetweenExpression escapes them: the
+// filtergraph parser splits on unescaped commas, and spawn() runs ffmpeg with
+// no shell, so its parser is the only one this text has to survive.
+export function duckEnvelopeExpression(blocks, { lead = 0.25, attack = 0.3, release = 0.9 } = {}) {
+  const list = Array.isArray(blocks) ? blocks : [];
+  if (!list.length) return '0';
+  const attackSeconds = Math.max(0.05, attack);
+  const releaseSeconds = Math.max(0.05, release);
+  const terms = list.map((block) => {
+    const rampStart = Math.max(0, Number(block.start) - lead - attackSeconds).toFixed(3);
+    const rampEnd = (Number(block.end) + releaseSeconds).toFixed(3);
+    return `min(clip((t-${rampStart})/${attackSeconds.toFixed(3)}\\,0\\,1)\\,clip((${rampEnd}-t)/${releaseSeconds.toFixed(3)}\\,0\\,1))`;
+  });
+  // asetnsamples, which both duck graphs put in front of this expression to pin
+  // it to a 10.7 ms step, emits one flush frame carrying no timestamp. `t` then
+  // arrives as NaN, every clip() below it collapses to NaN, and the volume
+  // filter answers by muting that block outright and printing
+  // "Invalid value NaN for volume" into a progress log the user reads. Reading
+  // an unknown time as "nobody is speaking" holds the bed at the level it was
+  // already at on either side of that block.
+  return `if(isnan(t)\\,0\\,min(1\\,${terms.join('+')}))`;
+}
+
+export function musicVolumeFilter(config, baseVolume = 0.16, duckBlocks = []) {
   const ranges = Array.isArray(config.autoMusicRanges) ? config.autoMusicRanges : [];
-  if (!config.autoMusic || !ranges.length) return `volume=${baseVolume}`;
-  const expression = ffmpegBetweenExpression(ranges);
-  return `volume='${baseVolume}*${expression}':eval=frame`;
+  const gated = Boolean(config.autoMusic) && ranges.length > 0;
+  const blocks = Array.isArray(duckBlocks) ? duckBlocks : [];
+  if (!blocks.length) {
+    if (!gated) return `volume=${baseVolume}`;
+    return `volume='${baseVolume}*${ffmpegBetweenExpression(ranges)}':eval=frame`;
+  }
+  const { lead, attack, release, floor } = duckSettings(config);
+  const gate = gated ? ffmpegBetweenExpression(ranges) : '1';
+  const envelope = duckEnvelopeExpression(blocks, { lead, attack, release });
+  const depth = (1 - floor).toFixed(3);
+  return `volume='${baseVolume}*(${gate})*(1-${depth}*${envelope})':eval=frame`;
+}
+
+// One graph for both music sources. With no speech to work from it is today's
+// sidechain graph, character for character; with speech blocks the sidechain
+// compressor and its key split disappear and the envelope above drives the
+// music level directly.
+export function buildMusicMixGraph({ musicPrep, baseVolume, fadeIn, fadeStart, tail = '', sidechainRatio, duckBlocks = [], config, masterLoudness = false }) {
+  const master = masterLoudness ? `,${MASTER_LOUDNESS_FILTER}` : '';
+  const blocks = Array.isArray(duckBlocks) ? duckBlocks : [];
+  if (!blocks.length) {
+    return `[0:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=1,asplit=2[speechmix][speechkey];`
+      + `[1:a]${musicPrep},${musicVolumeFilter(config, baseVolume)},afade=t=in:st=0:d=${fadeIn},afade=t=out:st=${fadeStart}:d=2[music];`
+      + `[music][speechkey]sidechaincompress=threshold=0.02:ratio=${sidechainRatio}:attack=12:release=250[duck];`
+      + `[speechmix][duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0${tail}${master}[a]`;
+  }
+  // asetnsamples pins the volume expression to a 10.7 ms step (about 0.4 dB
+  // per step on a 12 dB dip) instead of the default frame. Going below 512
+  // costs real time: measured +6 s per 10 minutes of audio at n=256.
+  return `[0:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=1[speech];`
+    + `[1:a]${musicPrep},asetnsamples=n=512:p=0,${musicVolumeFilter(config, baseVolume, blocks)},afade=t=in:st=0:d=${fadeIn},afade=t=out:st=${fadeStart}:d=2[music];`
+    + `[speech][music]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95${master},aresample=48000[a]`;
+}
+
+// A long timeline makes a long graph. The bundled ffmpeg reads one from a
+// file, which removes the argument-length ceiling entirely; the file lives in
+// the render's own temp folder under os.tmpdir(), well clear of the deep
+// OneDrive install paths that Windows refuses.
+async function filterComplexArgs(graph, tempDir, name) {
+  const scriptPath = path.join(tempDir, name);
+  await fs.writeFile(scriptPath, graph, 'utf8');
+  return ['-filter_complex_script', scriptPath];
 }
 
 async function assembleTransitionBatch(segmentPaths, segmentDurations, outputPath, tools, config, onLog, label = '') {
@@ -1726,6 +2101,24 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
   }
   const renderSegments = usableItems.map((item) => item.segment);
   const renderedSegments = usableItems.map((item) => item.renderedPath);
+  // True only if a clip was actually rendered with a fixed gain, which is the
+  // only case in which the per-clip loudnorm was dropped.
+  const levellingActive = config.voiceLevelling === true
+    && config.voiceEnhance !== false
+    && renderSegments.some((segment) => measuredGain(segment?.voiceGainDb) !== null);
+  // Someone who turned "Even out loudness" off is asking for their own levels
+  // to stand, and today that already means no loudnorm anywhere. Levelling
+  // must not smuggle one back in over the whole timeline.
+  const needsMasterLoudness = levellingActive && config.audioMastering !== false;
+  let masterLoudnessApplied = false;
+  if (levellingActive) {
+    const gains = renderSegments
+      .map((segment) => measuredGain(segment?.voiceGainDb))
+      .filter((gain) => gain !== null);
+    const loudest = Math.min(...gains);
+    const quietest = Math.max(...gains);
+    onLog(`Voice levels: matched ${gains.length} clip${gains.length === 1 ? '' : 's'} to the same speaking level (quietest lifted by ${quietest.toFixed(1)} dB, loudest moved by ${loudest.toFixed(1)} dB).`);
+  }
 
   const sourceDuration = renderSegments.reduce((sum, segment) => sum + segment.duration, 0);
   // Durations were probed once when each clip was rendered; no second pass.
@@ -1779,6 +2172,20 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
     }
   }
 
+  // Built for any music, not only the generated bed: a track the user chose
+  // needs to get out of the way of the words just as much.
+  const duckBlocks = config.music && config.musicDuckSpeech === true
+    ? buildDuckBlocks(renderSegments, renderedDurations, timelineOffsets(renderedDurations, config, requestedTransition), config)
+    : [];
+  if (config.music && config.musicDuckSpeech === true) {
+    if (duckBlocks.length) {
+      const spoken = duckBlocks.reduce((sum, block) => sum + (block.end - block.start), 0);
+      onLog(`Music ducking: ${duckBlocks.length} speech block${duckBlocks.length === 1 ? '' : 's'} from the transcript, covering ${spoken.toFixed(1)}s.`);
+    } else {
+      onLog('Music ducking: no recognised speech to work from, so the music follows the voices the way it always has.');
+    }
+  }
+
   if (config.music) {
     emitProgress(onProgress, {
       id: 'audio-mix',
@@ -1789,6 +2196,9 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
       status: 'running'
     });
     const mixedPath = path.join(tempDir, 'mixed.mp4');
+    // The mix re-encodes the audio anyway, so the master loudness pass rides
+    // along inside it for nothing.
+    const mixOptions = { duckBlocks, masterLoudness: needsMasterLoudness };
     try {
       if (config.music === '__auto_ambient__') {
         // Offline by default: the generated ambient bed never touches the
@@ -1797,18 +2207,19 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
         if (config.musicSource === 'internet') {
           try {
             const downloadedMusic = await downloadPublicDomainAmbientMusic(onLog);
-            await mixMusic(currentPath, downloadedMusic, mixedPath, totalDuration, tools, config, onLog);
+            await mixMusic(currentPath, downloadedMusic, mixedPath, totalDuration, tools, config, onLog, mixOptions);
           } catch (error) {
             onLog(`Online public-domain music unavailable; using local ambient fallback. ${error.message}`);
-            await addAmbientAudio(currentPath, mixedPath, totalDuration, tools, config, onLog);
+            await addAmbientAudio(currentPath, mixedPath, totalDuration, tools, config, onLog, mixOptions);
           }
         } else {
-          await addAmbientAudio(currentPath, mixedPath, totalDuration, tools, config, onLog);
+          await addAmbientAudio(currentPath, mixedPath, totalDuration, tools, config, onLog, mixOptions);
         }
       } else {
-        await mixMusic(currentPath, path.resolve(config.music), mixedPath, totalDuration, tools, config, onLog);
+        await mixMusic(currentPath, path.resolve(config.music), mixedPath, totalDuration, tools, config, onLog, mixOptions);
       }
       currentPath = mixedPath;
+      masterLoudnessApplied = needsMasterLoudness;
     } catch (error) {
       onLog(`Music mixing failed (${summarizeRenderError(error)}); exporting without background music.`);
     }
@@ -1896,6 +2307,67 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
       onLog(`Captions: the word-by-word look could not be prepared (${summarizeRenderError(error)}); using the ordinary caption look.`);
     }
   }
+  // Spoken chapter names go in HERE, and not one line earlier.
+  //
+  // The obvious home for them is beside the music mix above, where the other
+  // audio passes live. It cannot go there: the captions block between the two
+  // runs speech recognition on currentPath, so a narration mixed in earlier
+  // would be transcribed and Meera's own voice would appear in the user's
+  // .srt. Below this point nothing listens to the audio again, and the
+  // finishing pass carries it through with -c:a copy.
+  if (config.voiceOver === true) {
+    try {
+      const offsets = timelineOffsets(renderedDurations, config, requestedTransition);
+      // The same speech positions the music ducker uses, for the opposite
+      // reason: it moves the music out of the way of people talking, this
+      // keeps the narration out of the way of them entirely.
+      const narration = await prepareVoiceOver({
+        chapters: chaptersFromSegments(renderSegments, offsets),
+        segments: renderSegments,
+        offsets,
+        speechBlocks: buildDuckBlocks(renderSegments, renderedDurations, offsets, config),
+        totalDuration,
+        tempDir,
+        tools,
+        config,
+        onLog
+      });
+      if (narration?.lines?.length) {
+        emitProgress(onProgress, {
+          id: 'audio-mix',
+          label: 'Audio mix',
+          detail: 'adding the voice',
+          current: 0,
+          total: 1,
+          status: 'running'
+        });
+        const trackPath = path.join(tempDir, 'narration.wav');
+        await buildNarrationTrack(narration.lines, totalDuration, trackPath, tools, config, onLog);
+        const narratedPath = path.join(tempDir, 'narrated.mp4');
+        const blocks = narration.lines.map((line) => ({ start: line.start, end: line.start + line.seconds }));
+        await mixVoiceOver(currentPath, trackPath, narratedPath, blocks, tools, config, onLog);
+        currentPath = narratedPath;
+        // This pass re-encoded the audio, so a delivery-loudness pass that has
+        // already run no longer describes the file. Handing the flag back
+        // makes whichever pass comes next re-establish the level instead of
+        // shipping whatever the sum happened to reach.
+        masterLoudnessApplied = false;
+        emitProgress(onProgress, {
+          id: 'audio-mix',
+          label: 'Audio mix',
+          detail: 'voice added',
+          current: 1,
+          total: 1,
+          status: 'done'
+        });
+      }
+    } catch (error) {
+      if (error?.aborted) throw error;
+      // A voice-over failure must never cost someone their render.
+      onLog(`Voice-over failed (${summarizeRenderError(error)}); exporting without the spoken lines.`);
+    }
+  }
+
   const staged = await stageFinishingInputs(tempDir, config, captionsInfo && config.captionsBurnIn === true ? { srtPath, assPath: karaokeAssPath } : null);
   const overlay = buildOverlayDrawtext(config, staged.overlayFile);
   const burn = staged.subtitleFile ? subtitlesFilter(staged.subtitleFile, config) : null;
@@ -1915,10 +2387,15 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
   });
   if (finishingFilters.length) {
     const finishedPath = path.join(tempDir, 'finished.mp4');
+    // This pass re-encodes the picture regardless, so when the master loudness
+    // pass still owes the timeline a level it is cheaper to re-encode the audio
+    // here than to remux the whole file again afterwards.
+    const masterHere = needsMasterLoudness && !masterLoudnessApplied;
     onLog(`Finishing pass: ${[
       overlay ? 'text overlay' : null,
       chapterCards.length ? 'chapter title cards' : null,
-      burn ? (karaokeBurn ? 'word-by-word captions' : 'burned-in captions') : null
+      burn ? (karaokeBurn ? 'word-by-word captions' : 'burned-in captions') : null,
+      masterHere ? 'delivery loudness' : null
     ].filter(Boolean).join(' + ')} in one encode.`);
     try {
       await runVideoEncode(tools, (activeConfig) => [
@@ -1928,7 +2405,9 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
         '-map', '0:v:0', '-map', '0:a:0?',
         ...buildVideoEncodeArgs(activeConfig),
         '-vsync', 'cfr',
-        '-c:a', 'copy',
+        ...(masterHere
+          ? ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-af', MASTER_LOUDNESS_FILTER]
+          : ['-c:a', 'copy']),
         ...commonEncodeTail(activeConfig),
         finishedPath
       ], config, onLog, {
@@ -1940,6 +2419,7 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
         }
       });
       currentPath = finishedPath;
+      if (masterHere) masterLoudnessApplied = true;
       if (burn && captionsInfo) {
         captionsInfo.burnedIn = true;
         captionsInfo.karaoke = karaokeBurn;
@@ -1947,6 +2427,20 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
     } catch (error) {
       // The pre-finish video is intact; ship it rather than lose the render.
       onLog(`Finishing pass failed (${summarizeRenderError(error)}); exporting without ${burn ? 'burned-in captions' : ''}${burn && overlay ? ' and ' : ''}${overlay ? 'the text overlay' : ''}.`);
+    }
+  }
+  // Neither the mix nor the finishing pass ran, so nothing has carried the
+  // master pass yet and it has to be paid for on its own. Without it the file
+  // would ship at whatever level the fixed per-clip gains happened to produce.
+  if (needsMasterLoudness && !masterLoudnessApplied) {
+    const masteredPath = path.join(tempDir, 'mastered.mp4');
+    try {
+      await applyMasterLoudness(currentPath, masteredPath, tools, config, onLog);
+      currentPath = masteredPath;
+      masterLoudnessApplied = true;
+    } catch (error) {
+      if (error?.aborted) throw error;
+      onLog(`Delivery loudness pass failed (${summarizeRenderError(error)}); the video is exported at the level the clips were matched to.`);
     }
   }
   if (ensureNumber(config.maxFileMB, 0) > 0) {

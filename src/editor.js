@@ -1,10 +1,13 @@
 import path from 'node:path';
 import { checkTools, resolveFfmpegPath, resolveFfprobePath, killActiveProcesses } from './ffmpeg.js';
 import { discoverVideos } from './metadata.js';
+import { applyCameraMerge } from './multicam.js';
 import { renderTimeline, transitionOverlapSeconds } from './render.js';
 import { normalizeCaptionLanguage, normalizeCaptionStyle, areCaptionsAvailable, transcribeClip } from './captions.js';
 import { areWordTimestampsAvailable, KARAOKE_STYLE, KARAOKE_FALLBACK_STYLE } from './captions.js';
+import { attachTranscript } from './searchindex.js';
 import { scoreCandidates, selectSegmentsFromCandidates, describeSelection, explainRejections, hasSpeechHint } from './analyzer.js';
+import { runTalkPass } from './talk.js';
 import { runProcess, setAbortSignal, isAborted, abortError } from './ffmpeg.js';
 import { detectVideoRotation } from './ai.js';
 import { extractFeatures, recordExamples, trainTasteModel, loadTasteModel, isTasteReady } from './taste.js';
@@ -93,7 +96,10 @@ export function alignTimelineToBeats(timeline, beats, options = {}) {
     let chosen = duration;
     if (duration > 0 && !(isLast && skipLast)) {
       const wantedStartOfNext = start + duration - overlapAfter(duration);
-      for (const beat of beatCandidates(wantedStartOfNext, beats, maxShift, oneSidedFirst && index === 0)) {
+      // A cut moved to the end of a sentence must not be nudged back into the
+      // last word; 0.12 s is under a syllable.
+      const beatShift = segment.speechSnapped ? Math.min(maxShift, 0.12) : maxShift;
+      for (const beat of beatCandidates(wantedStartOfNext, beats, beatShift, oneSidedFirst && index === 0)) {
         // One refinement is enough: the overlap is at its cap for any clip
         // longer than requested/0.35 (0.34 s for a reel), so it stops moving.
         let candidate = beat - start + overlapAfter(duration);
@@ -297,7 +303,8 @@ import { computeReframeOffsetX } from './reframe.js';
 import { scoreReframeWindowsForPeople, isClipAvailable, objectTagIds } from './clip.js';
 import { createRunLog } from './runlog.js';
 import { renderSlots, decodeSlots } from './hardware.js';
-import { isVadAvailable, detectSpeech, findPauseNear } from './vad.js';
+import { isVadAvailable, detectSpeech, findPauseNear, buildDecodeArgs, pcm16ToFloat32, SAMPLE_RATE } from './vad.js';
+import { snapTimelineToSentences } from './speech-cuts.js';
 import { isFaceDetectorAvailable, analyzeFacesInClip } from './faces.js';
 import { detectBeats, synthBeatGrid, fitTempoToClips } from './beats.js';
 import { clamp, ensureNumber, formatSeconds, mapLimit, orientationResolution, parseResolution, resolutionToString, tierForSourceLongEdge, toAbsolutePath } from './utils.js';
@@ -381,6 +388,16 @@ export const DEFAULT_CONFIG = {
   // default run never touches the network. 'internet' opts in to fetching a
   // public-domain track from Internet Archive.
   musicSource: 'generated',
+  // Two cameras at one event: group the clips by camera, then use the sound
+  // they both recorded to reconcile their clocks. The search bound is set by
+  // measurement, not taste - see the comment on DEFAULT_MERGE_OPTIONS in
+  // src/multicam.js. Widening it does not find more matches, it finds more
+  // wrong ones.
+  mergeCameras: true,
+  mergeCameraAudioSync: true,
+  mergeCameraMinOverlapSeconds: 6,
+  mergeCameraMinConfidence: 2.0,
+  mergeCameraSearchSeconds: 300,
   maxSimilarVideos: 3,
   videoSimilarityThreshold: 0.85,
   qualityEnhance: true,
@@ -458,6 +475,28 @@ export const DEFAULT_CONFIG = {
   maxFileMB: 0,
   // Draw a short title card (the chapter's scene) at the start of each chapter.
   chapterTitleCards: false,
+  // Say the chapter's scene out loud at the start of each chapter, using a
+  // voice this PC already has. Nothing is downloaded and nothing leaves the
+  // machine. English only: the voices Windows ships write a silent file for
+  // any other script.
+  voiceOver: false,
+  // 'auto' takes the best English voice on the PC (Indian English first);
+  // 'female' and 'male' ask for one of those; anything else is matched against
+  // the installed voice names.
+  voiceOverVoice: 'auto',
+  // SAPI's rate, where each step is about 0.895x the length of the last.
+  voiceOverRate: 0,
+  // An opening line naming the trip ("Three days at the beach").
+  voiceOverIntro: true,
+  // How far everything else steps aside while a line is spoken. 12 dB rather
+  // than a gentler dip because these voices cannot be made loud: measured,
+  // a synthesised line peaks out at about -19 LUFS against a video mastered
+  // to -16, so the room for the voice has to come from underneath it.
+  voiceOverDuckDb: 12,
+  // Where a spoken line sits, in LUFS. About 2 dB above the delivery level of
+  // the video it plays over, so it leads without shouting.
+  voiceOverLevelDb: -14,
+  voiceOverMaxLines: 24,
   // Captions in the spoken language with an English line under each caption.
   captionsBilingual: false,
   // Scene tags the user asked for ("the beach parts"); matching moments get a
@@ -471,6 +510,12 @@ export const DEFAULT_CONFIG = {
   // A saved project: [{ filePath, start, duration, captions? }]. When present
   // the analysis is skipped and exactly these cuts are rendered.
   timelineOverride: null,
+  // Search across all footage. The index is written as a by-product of the
+  // analysis pass, so switching this off only stops the write, never the edit.
+  searchIndexEnabled: true,
+  searchMinZ: 2,
+  searchMaxResults: 60,
+  searchIndexTranscripts: true,
   captionMaxChars: 42,
   captionFontSize: 18,
   minSharpnessScore: 0.22,
@@ -478,7 +523,33 @@ export const DEFAULT_CONFIG = {
   minStabilityScore: 0.30,
   voiceEnhance: true,
   audioMastering: true,
+  // Opt-in, both of them. Levelling replaces two filters that have been
+  // shipping for months, and ducking replaces the sidechain compressor, so
+  // neither should change what an existing user gets without being asked for.
+  voiceLevelling: false,
+  // Where a matched voice lands, in dB relative to full scale, measured in the
+  // voice band. Grounded in the shipped speech fixture, whose voice band
+  // measures about -25 dB.
+  voiceTargetDb: -24,
+  musicDuckSpeech: false,
+  // What is left of the music while someone is speaking: about 11 dB down,
+  // quiet enough to hear every word over and loud enough to still be music.
+  musicDuckFloor: 0.28,
+  musicDuckLeadSeconds: 0.25,
+  musicDuckAttackSeconds: 0.30,
+  musicDuckReleaseSeconds: 0.90,
+  musicDuckMaxBlocks: 120,
   snapToSpeech: true,
+  // Talk mode: for a lecture, an interview or a wedding speech, where the
+  // picture barely changes for forty minutes and what matters is what was
+  // said. 'auto' decides from the footage, true forces it on, false off.
+  talkMode: 'auto',
+  talkWindowSeconds: 20,
+  talkMaxSources: 6,
+  talkMinTotalSeconds: 480,
+  talkMinSpeechRatio: 0.55,
+  talkReactionShortlist: 40,
+  talkWeight: 0.72,
   maxSpeechTailExtendSeconds: 12,
   silenceNoiseDb: -30,
   silenceMinDuration: 0.35,
@@ -688,6 +759,13 @@ export function normalizeConfig(rawConfig = {}) {
   config.speechDenoise = config.speechDenoise === true || config.speechDenoise === 'true';
   config.speechDenoiseStrength = Math.max(0, Math.min(1, ensureNumber(config.speechDenoiseStrength, 0.7)));
   config.shotDetection = config.shotDetection === true || config.shotDetection === 'true';
+  config.mergeCameras = config.mergeCameras !== false && config.mergeCameras !== 'false';
+  config.mergeCameraAudioSync = config.mergeCameraAudioSync !== false
+    && config.mergeCameraAudioSync !== 'false'
+    && config.mergeCameraAudioSync !== 'off';
+  config.mergeCameraMinOverlapSeconds = Math.max(3, ensureNumber(config.mergeCameraMinOverlapSeconds, 6));
+  config.mergeCameraMinConfidence = Math.max(1.2, ensureNumber(config.mergeCameraMinConfidence, 2));
+  config.mergeCameraSearchSeconds = Math.max(30, Math.min(600, ensureNumber(config.mergeCameraSearchSeconds, 300)));
 
   const allowedQualities = new Set(['1080p', '1440p', '4k', 'source']);
   if (!allowedQualities.has(String(config.outputQuality))) config.outputQuality = DEFAULT_CONFIG.outputQuality;
@@ -765,6 +843,14 @@ export function normalizeConfig(rawConfig = {}) {
   config.rejectGarbage = config.rejectGarbage !== false && config.rejectGarbage !== 'false';
   config.voiceEnhance = config.voiceEnhance !== false && config.voiceEnhance !== 'false';
   config.audioMastering = config.audioMastering !== false && config.audioMastering !== 'false';
+  config.voiceLevelling = config.voiceLevelling === true || config.voiceLevelling === 'true';
+  config.voiceTargetDb = Math.max(-40, Math.min(-10, ensureNumber(config.voiceTargetDb, -24)));
+  config.musicDuckSpeech = config.musicDuckSpeech === true || config.musicDuckSpeech === 'true';
+  config.musicDuckFloor = Math.max(0.02, Math.min(0.95, ensureNumber(config.musicDuckFloor, 0.28)));
+  config.musicDuckLeadSeconds = Math.max(0, Math.min(2, ensureNumber(config.musicDuckLeadSeconds, 0.25)));
+  config.musicDuckAttackSeconds = Math.max(0.05, Math.min(2, ensureNumber(config.musicDuckAttackSeconds, 0.30)));
+  config.musicDuckReleaseSeconds = Math.max(0.05, Math.min(4, ensureNumber(config.musicDuckReleaseSeconds, 0.90)));
+  config.musicDuckMaxBlocks = Math.max(1, Math.min(400, Math.floor(ensureNumber(config.musicDuckMaxBlocks, 120))));
   config.qualityEnhance = config.qualityEnhance !== false && config.qualityEnhance !== 'false';
   // Visual finishing (opt-in): default off unless explicitly turned on.
   config.colorGrade = config.colorGrade === true || config.colorGrade === 'true';
@@ -796,6 +882,13 @@ export function normalizeConfig(rawConfig = {}) {
   if (!new Set(['none', 'warm', 'cool', 'film', 'vivid', 'mono']).has(config.colorLook)) config.colorLook = 'none';
   config.maxFileMB = Math.max(0, ensureNumber(config.maxFileMB, 0));
   config.chapterTitleCards = config.chapterTitleCards === true || config.chapterTitleCards === 'true';
+  config.voiceOver = config.voiceOver === true || config.voiceOver === 'true';
+  config.voiceOverVoice = String(config.voiceOverVoice || 'auto').trim() || 'auto';
+  config.voiceOverIntro = config.voiceOverIntro !== false && config.voiceOverIntro !== 'false';
+  config.voiceOverRate = clamp(Math.round(ensureNumber(config.voiceOverRate, 0)), -3, 3);
+  config.voiceOverDuckDb = clamp(ensureNumber(config.voiceOverDuckDb, 12), 3, 18);
+  config.voiceOverLevelDb = clamp(ensureNumber(config.voiceOverLevelDb, -14), -24, -8);
+  config.voiceOverMaxLines = clamp(Math.floor(ensureNumber(config.voiceOverMaxLines, 24)), 1, 60);
   config.captionsBilingual = config.captionsBilingual === true || config.captionsBilingual === 'true';
   config.preferTags = Array.isArray(config.preferTags)
     ? config.preferTags.map((tag) => String(tag || '').trim().toLowerCase()).filter(Boolean).slice(0, 12)
@@ -1690,9 +1783,18 @@ export function removeDuplicateTimelineFootage(timeline, onLog = () => {}) {
       continue;
     }
 
-    const sourceKey = segment.filePath || segment.sourceName || String(segment.sourceIndex ?? '');
+    // Two cameras merged into one timeline can cover the same moment twice,
+    // once from each angle. Keying on the merge group rather than the file,
+    // and comparing wall-clock rather than source-relative seconds, is what
+    // lets that be seen at all. Footage from one camera carries no
+    // mergeGroupId and takes the original path, unchanged.
+    const merged = Boolean(segment.mergeGroupId);
+    const sourceKey = merged
+      ? segment.mergeGroupId
+      : (segment.filePath || segment.sourceName || String(segment.sourceIndex ?? ''));
+    const clockBase = merged ? Number(segment.createdAt || 0) / 1000 : 0;
     const kept = keptBySource.get(sourceKey) || [];
-    let start = Number(segment.start || 0);
+    let start = clockBase + Number(segment.start || 0);
     let end = start + Number(segment.duration || 0);
     let next = segment;
     let changed = false;
@@ -1724,14 +1826,14 @@ export function removeDuplicateTimelineFootage(timeline, onLog = () => {}) {
     if (changed) {
       next = {
         ...segment,
-        start,
+        start: start - clockBase,
         duration: end - start,
-        id: `${segment.id || `${sourceKey}:${segment.start}`}:dedup`
+        id: `${segment.id || `${segment.filePath || sourceKey}:${segment.start}`}:dedup`
       };
       trimmed += 1;
     }
 
-    kept.push({ start: next.start, end: next.start + next.duration });
+    kept.push({ start: clockBase + next.start, end: clockBase + next.start + next.duration });
     keptBySource.set(sourceKey, kept);
     normalized.push(next);
   }
@@ -1783,6 +1885,12 @@ export function removeConsecutiveSimilar(timeline, config, onLog = () => {}) {
       const veryClose = sameSource
         && current.start < prev.start + prev.duration - 0.05
         && current.start + current.duration > prev.start + 0.05;
+      // Worth knowing before anyone tries cutting between two angles of one
+      // moment: refineClustersWithEmbeddings in analyzer.js deliberately merges
+      // the same subject shot from a different angle into ONE similarityCluster,
+      // so this branch is what deletes a second camera's view of it. That is
+      // wanted here - one angle per moment - but angle cutting would have to
+      // carve an explicit exemption through machinery built to do the opposite.
       if (sameCluster || veryClose) {
         // Never drop a source video entirely: keep it if this is its last segment.
         if (current.score <= prev.score) {
@@ -1935,6 +2043,8 @@ function publicSegment(segment) {
     id: segment.id,
     sourceName: segment.sourceName,
     filePath: segment.filePath,
+    cameraLabel: segment.cameraLabel,
+    mergeGroupId: segment.mergeGroupId,
     orientation: segment.orientation,
     start: segment.start,
     duration: segment.duration,
@@ -1967,6 +2077,224 @@ function publicSegment(segment) {
 // same window recognised for one export variant is not listened to again.
 function transcriptKey(segment) {
   return `${String(segment.filePath).toLowerCase()}|${ensureNumber(segment.start, 0).toFixed(2)}|${ensureNumber(segment.duration, 0).toFixed(2)}`;
+}
+
+// Everything below measures how loud the VOICE is in a clip, which is not the
+// same question as how loud the clip is. A phone clip of a quiet aunt in a hall
+// with a loud speaker system is a loud clip containing a quiet voice, and a
+// loudness meter cannot tell the two apart: measured through the shipping
+// chain, adding a music bed under the same speech left the voice 8 dB quieter
+// while the file measured the same. Hence the high-pass and the subtraction.
+
+// Most music energy sits below the voice band, so rolling off everything under
+// 150 Hz is what turns a measurement of the programme into a measurement of the
+// person talking. Handling rumble and wind go with it.
+const VOICE_BAND_HIGHPASS_HZ = 150;
+// Anything shorter than this is a cough or one word: too little to set a
+// clip's level by.
+const VOICE_LEVEL_MIN_SPEECH_SECONDS = 0.4;
+
+function mergeSampleRanges(ranges) {
+  const sorted = [...ranges].sort((a, b) => a.from - b.from);
+  const merged = [];
+  for (const range of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && range.from <= last.to) {
+      last.to = Math.max(last.to, range.to);
+      continue;
+    }
+    merged.push({ ...range });
+  }
+  return merged;
+}
+
+// Voice level of one clip, in dB relative to full scale, from samples already
+// in memory and the speech ranges the voice detector found.
+//
+// Pure on purpose: no model, no ffmpeg, no clock, so the arithmetic can be
+// tested against a signal whose level is known exactly.
+//
+// `ranges` are in the same clock as `offset` (file seconds); `offset` is where
+// the decoded window starts in the file.
+export function voiceLevel(samples, ranges, options = {}) {
+  const sampleRate = Math.max(1, ensureNumber(options.sampleRate, SAMPLE_RATE));
+  const offset = ensureNumber(options.offset, 0);
+  const total = samples?.length || 0;
+  if (!total) return null;
+  const spans = mergeSampleRanges((Array.isArray(ranges) ? ranges : [])
+    .map((range) => ({
+      from: Math.max(0, Math.round((Number(range?.start) - offset) * sampleRate)),
+      to: Math.min(total, Math.round((Number(range?.end) - offset) * sampleRate))
+    }))
+    .filter((span) => Number.isFinite(span.from) && Number.isFinite(span.to) && span.to > span.from));
+  if (!spans.length) return null;
+
+  // One-pole high-pass, the cheapest thing that does the job on a Float32Array
+  // that is already in RAM: one multiply-add per sample.
+  const dt = 1 / sampleRate;
+  const rc = 1 / (2 * Math.PI * VOICE_BAND_HIGHPASS_HZ);
+  const alpha = rc / (rc + dt);
+  let previousIn = 0;
+  let previousOut = 0;
+  let speechEnergy = 0;
+  let speechCount = 0;
+  let floorEnergy = 0;
+  let floorCount = 0;
+  let cursor = 0;
+  for (let index = 0; index < total; index += 1) {
+    const input = samples[index];
+    const output = alpha * (previousOut + input - previousIn);
+    previousIn = input;
+    previousOut = output;
+    while (cursor < spans.length && index >= spans[cursor].to) cursor += 1;
+    if (cursor < spans.length && index >= spans[cursor].from) {
+      speechEnergy += output * output;
+      speechCount += 1;
+    } else {
+      floorEnergy += output * output;
+      floorCount += 1;
+    }
+  }
+  if (!speechCount) return null;
+  const speechPower = speechEnergy / speechCount;
+  if (!(speechPower > 0)) return null;
+  const floorPower = floorCount ? floorEnergy / floorCount : 0;
+  // What is heard between the sentences is also playing underneath them, so
+  // taking it off in the power domain leaves an estimate of the voice alone.
+  // The 15% floor is what stops a clip whose music is louder than its speaker
+  // producing a negative power and an absurd gain; on such a clip the estimate
+  // becomes a guess, which is why the gain is clamped where it is applied.
+  const voicePower = Math.max(speechPower - floorPower, speechPower * 0.15);
+  const decibels = (power) => Math.round(10 * Math.log10(power) * 100) / 100;
+  return {
+    speechDb: decibels(speechPower),
+    floorDb: floorPower > 0 ? decibels(floorPower) : null,
+    voiceDb: decibels(voicePower),
+    speechSeconds: Math.round((speechCount / sampleRate) * 100) / 100
+  };
+}
+
+// Gain that brings a measured voice to the target, rounded to half a decibel.
+// The target is absolute rather than the timeline's median on purpose: with a
+// median, every clip's gain depends on every other clip, so deleting one clip
+// on the review screen would change all of them and throw away the whole
+// segment cache. Half a decibel is finer than anyone can hear and coarse
+// enough that measurement jitter does not re-render the timeline.
+// How far one clip's voice may be moved. Beyond this a level change stops
+// sounding like a level change and starts sounding like a different recording,
+// so the correction is capped rather than followed. Naming the bounds here is
+// what lets measureClipVoices report when the cap actually bit.
+export const VOICE_GAIN_MIN_DB = -6;
+export const VOICE_GAIN_MAX_DB = 12;
+
+export function voiceGainForLevel(voiceDb, config = {}) {
+  // Number(null) is 0, so a clip that was never measured would otherwise be
+  // handed a confident gain of -6 dB.
+  if (typeof voiceDb !== 'number' || !Number.isFinite(voiceDb)) return null;
+  const target = ensureNumber(config.voiceTargetDb, -24);
+  const gain = clamp(target - Number(voiceDb), VOICE_GAIN_MIN_DB, VOICE_GAIN_MAX_DB);
+  const rounded = Math.round(gain * 2) / 2;
+  // Rounding a gain just below the target lands on negative zero, which
+  // toFixed would render into the filter chain as "volume=-0.0dB".
+  return rounded === 0 ? 0 : rounded;
+}
+
+function speechRangesOf(segment) {
+  return Array.isArray(segment?.speech?.ranges) ? segment.speech.ranges : null;
+}
+
+// Measure every clip once: where the speech is (for the music ducker) and how
+// loud the voice is inside it (for levelling). Best-effort throughout — a clip
+// that cannot be measured simply keeps today's behaviour.
+export async function measureClipVoices(timeline, tools, config, onLog = () => {}) {
+  const wantsLevels = config.voiceLevelling === true;
+  const wantsDucking = config.musicDuckSpeech === true && Boolean(config.music);
+  if (!wantsLevels && !wantsDucking) return;
+  if (!isVadAvailable() || config.useVad === false) {
+    onLog('Voice levels: the voice detector is not installed, so clip levels and music ducking are left as they are.');
+    return;
+  }
+  const candidates = timeline.filter((segment) => segment?.hasAudio && !segment?.isRecap);
+  if (!candidates.length) {
+    onLog('Voice levels: none of the chosen clips has a sound track, so there is nothing to measure.');
+    return;
+  }
+
+  let measured = 0;
+  let silent = 0;
+  let failed = 0;
+  await mapLimit(candidates, 3, async (segment) => {
+    throwIfAborted();
+    try {
+      let ranges = speechRangesOf(segment);
+      if (!ranges) {
+        const detected = await detectSpeech(segment.filePath, tools, {
+          start: segment.start,
+          duration: segment.duration,
+          onLog: () => {}
+        });
+        ranges = detected?.ranges || [];
+        segment.speech = { ranges, speechRatio: detected?.speechRatio ?? 0 };
+      }
+      if (!wantsLevels) return;
+      if (!ranges.length) {
+        silent += 1;
+        return;
+      }
+      const decoded = await runProcess(tools.ffmpegPath, buildDecodeArgs(segment.filePath, {
+        start: segment.start,
+        duration: segment.duration
+      }), { collectStderr: true, timeoutMs: 600_000 });
+      const levels = voiceLevel(pcm16ToFloat32(decoded.stdout), ranges, {
+        sampleRate: SAMPLE_RATE,
+        offset: segment.start
+      });
+      if (!levels || levels.speechSeconds < VOICE_LEVEL_MIN_SPEECH_SECONDS) {
+        silent += 1;
+        return;
+      }
+      segment.speech = { ...(segment.speech || { ranges }), ...levels };
+      segment.voiceGainDb = voiceGainForLevel(levels.voiceDb, config);
+      measured += 1;
+    } catch (error) {
+      if (error?.aborted || isAborted()) throw error;
+      failed += 1;
+    }
+  });
+
+  if (!wantsLevels) return;
+  if (measured) {
+    const gains = candidates
+      .map((segment) => segment.voiceGainDb)
+      .filter((gain) => typeof gain === 'number' && Number.isFinite(gain));
+    const quietest = Math.max(...gains);
+    const extras = [
+      silent ? `${silent} had too little speech to measure` : null,
+      failed ? `${failed} could not be read` : null
+    ].filter(Boolean);
+    onLog(`Voice levels: measured ${measured} clip${measured === 1 ? '' : 's'}, quietest voice lifted by ${quietest.toFixed(1)} dB${extras.length ? ` (${extras.join(', ')})` : ''}.`);
+    // The cap in voiceGainForLevel is silent by itself, and across a wide
+    // spread most of the correction a clip asked for can vanish into it. Say
+    // so here, or the "matched to the same speaking level" line the render
+    // writes later claims work that was never done.
+    const target = ensureNumber(config.voiceTargetDb, -24);
+    const shortfalls = candidates
+      .map((segment) => {
+        const voiceDb = segment?.speech?.voiceDb;
+        if (typeof segment.voiceGainDb !== 'number' || typeof voiceDb !== 'number' || !Number.isFinite(voiceDb)) return 0;
+        const wanted = target - voiceDb;
+        if (wanted > VOICE_GAIN_MAX_DB) return wanted - VOICE_GAIN_MAX_DB;
+        if (wanted < VOICE_GAIN_MIN_DB) return VOICE_GAIN_MIN_DB - wanted;
+        return 0;
+      })
+      .filter((shortfall) => shortfall >= 0.05);
+    if (shortfalls.length) {
+      const worst = Math.max(...shortfalls);
+      onLog(`Voice levels: ${shortfalls.length} clip${shortfalls.length === 1 ? '' : 's'} needed more than the ${VOICE_GAIN_MIN_DB} to +${VOICE_GAIN_MAX_DB} dB one clip may be moved, so ${shortfalls.length === 1 ? 'it is' : 'they are'} still up to ${worst.toFixed(1)} dB away from the rest.`);
+    }
+  } else {
+    onLog('Voice levels: no clip carried enough speech to measure, so the clips keep their own levels.');
+  }
 }
 
 // Before the review screen opens, recognise the speech in every kept clip so
@@ -2006,6 +2334,10 @@ async function attachClipTranscripts(timeline, tools, config, onLog, memo = null
     if (!useVad) return hasSpeechHint(segment) ? segment : null;
     try {
       const result = await detectSpeech(segment.filePath, tools, { start: segment.start, duration: segment.duration, onLog: () => {} });
+      // Keep what was found rather than throwing it away: the music ducker and
+      // the level measurement both want these ranges, and this is the only
+      // place they are already being paid for.
+      if (result) segment.speech = { ranges: result.ranges, speechRatio: result.speechRatio };
       return result && result.speechRatio >= 0.08 ? segment : null;
     } catch {
       return hasSpeechHint(segment) ? segment : null;
@@ -2035,6 +2367,21 @@ async function attachClipTranscripts(timeline, tools, config, onLog, memo = null
       segment.captions = [];
     }
   });
+  // The transcript this pass just made is expensive (a Whisper decode) and
+  // would otherwise die with the job. Persisting it into the search index is
+  // what makes spoken-word search free for footage somebody has already cut.
+  if (config.searchIndexTranscripts !== false) {
+    const byFile = new Map();
+    for (const segment of timeline) {
+      if (!segment?.filePath || !Array.isArray(segment.captions) || !segment.captions.length) continue;
+      const list = byFile.get(segment.filePath) || [];
+      for (const line of segment.captions) {
+        list.push({ start: Number(segment.start || 0) + Number(line.start || 0), end: Number(segment.start || 0) + Number(line.end ?? line.start ?? 0), text: line.text });
+      }
+      byFile.set(segment.filePath, list);
+    }
+    for (const [filePath, lines2] of byFile) await attachTranscript(filePath, lines2);
+  }
   onLog(`Captions: ${lines} line${lines === 1 ? '' : 's'} ready to review.`);
 }
 
@@ -2101,6 +2448,12 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
     onLog(`Note: ${fileTimeCount} video${fileTimeCount === 1 ? ' has' : 's have'} no embedded or filename timestamp, so file time was used. If those clips look out of order, that is why.`);
   }
 
+  // Two phones filming the same event land in one folder with clocks that
+  // disagree. Reconcile them before anything sorts on createdAt, and before
+  // the gap report below, which would otherwise describe a clock offset as a
+  // different day.
+  await applyCameraMerge(videos, tools, tunedConfig, onLog);
+
   reportTimelineGaps(videos, onLog);
 
   const orientationCounts = videos.reduce((summary, video) => {
@@ -2126,6 +2479,25 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
     selected = override;
     emitProgress(onProgress, { id: 'analysis', label: 'Analysis', detail: 'saved project, analysis skipped', current: 1, total: 1, status: 'done' });
   } else {
+    // Listen before looking, when this is a talk. runTalkPass attaches
+    // video.talkWindows and changes nothing else; scoreCandidates then builds
+    // its candidates from those windows instead of from the time grid. In
+    // 'auto' it settles the source-count and duration rules from the file list
+    // alone, so an ordinary folder pays nothing for this call.
+    const talk = await runTalkPass(videos, tools, tunedConfig, {
+      onLog,
+      isAborted,
+      abortError,
+      onProgress: (event) => emitProgress(onProgress, {
+        ...event,
+        status: 'running',
+        detail: `${formatSeconds(event.current)} of ${formatSeconds(event.total)} heard`
+      })
+    });
+    if (talk.applied) {
+      tunedConfig.talkMode = true;
+      emitProgress(onProgress, { id: 'transcript', label: 'Listening', current: 1, total: 1, status: 'done' });
+    }
     candidates = await scoreCandidates(videos, tools, tunedConfig, onLog);
     throwIfAborted();
     emitProgress(onProgress, {
@@ -2160,7 +2532,7 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
   if (override) {
     onLog('Saved project: cut points kept exactly as saved.');
   } else {
-    timeline = await snapTimelineToSpeechEnds(timeline, tools, tunedConfig, onLog);
+    timeline = await snapTimelineToSentences(timeline, tools, tunedConfig, onLog);
     timeline = removeDuplicateTimelineFootage(timeline, onLog);
     timeline = removeConsecutiveSimilar(timeline, tunedConfig, onLog);
     // Beat alignment goes last. The two steps above drop and trim clips, and
@@ -2329,6 +2701,20 @@ export async function runAutoEdit(rawConfig, callbacks = {}) {
       if (!tunedConfig.music) tunedConfig.music = '__auto_ambient__';
     } else if (!tunedConfig.music) {
       onLog('Auto-music: no section needed background music.');
+    }
+  }
+
+  // After the review, so a clip trimmed by hand is measured over the part that
+  // will actually be heard and a clip deleted there is never measured at all;
+  // and after the auto-music decision, because whether there is music decides
+  // whether the speech positions are needed for ducking. A dry run renders
+  // nothing, so it needs neither measurement.
+  if (!tunedConfig.dryRun) {
+    try {
+      await measureClipVoices(timeline, tools, tunedConfig, onLog);
+    } catch (error) {
+      if (error?.aborted || isAborted()) throw error;
+      onLog(`Voice levels could not be measured (${String(error.message || error).split('\n')[0]}); the clips keep their own levels.`);
     }
   }
 
@@ -2660,6 +3046,8 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
   });
 
   baseConfig = tuneLargeJourneyRuntime(resolveAutoTarget(baseConfig, videos, onLog), videos.length, rawConfig, onLog);
+
+  await applyCameraMerge(videos, tools, baseConfig, onLog);
   const outputs = deriveVariantOutputs(baseConfig.output);
   const variants = variantConfigs(baseConfig, outputs);
   if (!variants.length) {
@@ -2691,6 +3079,22 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     // best-of picks trim to the peak inside a window, so the short windows serve
     // the long variants too (they grow across strong neighbours), while 12 s
     // windows cannot be turned into good 3 s beats.
+    const talk = await runTalkPass(videos, tools, baseConfig, {
+      onLog,
+      isAborted,
+      abortError,
+      onProgress: (event) => emitProgress(onProgress, {
+        ...event,
+        status: 'running',
+        detail: `${formatSeconds(event.current)} of ${formatSeconds(event.total)} heard`
+      })
+    });
+    if (talk.applied) {
+      baseConfig.talkMode = true;
+      emitProgress(onProgress, { id: 'transcript', label: 'Listening', current: 1, total: 1, status: 'done' });
+    }
+    throwIfAborted();
+
     const wantsShortForm = variants.some((variant) => variant.config.clipStyle === 'short');
     analysisConfig = wantsShortForm && baseConfig.clipStyle !== 'short'
       ? { ...baseConfig, clipStyle: 'short', shortClipSeconds: Math.max(3.2, ensureNumber(baseConfig.shortClipSeconds, 3.2)), selectionStyle: 'best' }
@@ -2772,7 +3176,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
       // Saved cuts are the point of a project: nothing below may move them.
       onLog('Saved project: cut points kept exactly as saved.');
     } else {
-      timeline = await snapTimelineToSpeechEnds(timeline, tools, config, onLog);
+      timeline = await snapTimelineToSentences(timeline, tools, config, onLog);
       timeline = removeDuplicateTimelineFootage(timeline, onLog);
       timeline = removeConsecutiveSimilar(timeline, config, onLog);
       // Beat alignment goes last, as in a single export: the two steps above
@@ -2824,6 +3228,14 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     // there is nothing for the words to go into.
     if (config.captions === true && !config.dryRun) {
       await attachClipTranscripts(timeline, tools, config, onLog, transcriptMemo);
+    }
+    if (!config.dryRun) {
+      try {
+        await measureClipVoices(timeline, tools, config, onLog);
+      } catch (error) {
+        if (error?.aborted || isAborted()) throw error;
+        onLog(`Voice levels could not be measured (${String(error.message || error).split('\n')[0]}); the clips keep their own levels.`);
+      }
     }
 
     let render = null;

@@ -49,6 +49,8 @@ Options:
   --quality-enhance             true or false (light denoise + sharpen pass)
   --orientation-fix             true or false (flip upside-down footage upright)
   --color-grade                 true or false (match colour across different cameras)
+  --merge-cameras               true or false (combine two cameras filmed at the same event)
+  --merge-camera-audio-sync     true or false (use the sound to line up the cameras' clocks)
   --wind-reduction              true or false (cut low-frequency wind roar in audio)
   --smart-zoom                  true or false (subtle Ken Burns push-in on scenic shots)
   --representativeness          true or false (keep the most typical shot of each repeated scene)
@@ -63,6 +65,15 @@ Options:
   --captions-translate          true or false (default false; true writes English captions for any language)
   --caption-style               classic (default), social, minimal, or karaoke (each word lights up as it is said;
                                 needs the extra speech model, English speech only, and paints the captions into the picture)
+  --voice-over                  true or false (default false; says the chapter name out loud at the start of
+                                each chapter, using a voice this PC already has; English only, nothing downloaded)
+  --voice-over-voice            auto (default), female, male, or part of an installed voice's name
+  --voice-over-rate             -3 to 3, how fast the lines are read (default 0)
+  --voice-over-intro            true or false (default true; an opening line such as "Three days at the beach")
+  --voice-levelling             true or false (default false; measures how loud each person's voice is and
+                                matches the clips, so a quiet speaker comes out as clear as a loud one)
+  --music-duck-speech           true or false (default false; turns the music down just before someone speaks
+                                and brings it back when they finish, using the words already recognised)
   --transition-enabled        true or false
   --transition-seconds        transition duration seconds
   --transition-style          fade, fadeblack, fadewhite, wipeleft, smoothleft
@@ -144,6 +155,8 @@ function withCliValues(config, values) {
     'quality-enhance': 'qualityEnhance',
     'orientation-fix': 'orientationFix',
     'color-grade': 'colorGrade',
+    'merge-cameras': 'mergeCameras',
+    'merge-camera-audio-sync': 'mergeCameraAudioSync',
     'wind-reduction': 'windReduction',
     'smart-zoom': 'smartZoom',
     'representativeness': 'representativeness',
@@ -157,6 +170,12 @@ function withCliValues(config, values) {
     'captions-language': 'captionsLanguage',
     'captions-translate': 'captionsTranslate',
     'caption-style': 'captionStyle',
+    'voice-over': 'voiceOver',
+    'voice-over-voice': 'voiceOverVoice',
+    'voice-over-rate': 'voiceOverRate',
+    'voice-over-intro': 'voiceOverIntro',
+    'voice-levelling': 'voiceLevelling',
+    'music-duck-speech': 'musicDuckSpeech',
     'timeline-edit': 'timelineEdit',
     'gpu-mode': 'gpuMode'
   };
@@ -236,6 +255,8 @@ async function main() {
       'quality-enhance': { type: 'string' },
       'orientation-fix': { type: 'string' },
       'color-grade': { type: 'string' },
+      'merge-cameras': { type: 'string' },
+      'merge-camera-audio-sync': { type: 'string' },
       'wind-reduction': { type: 'string' },
       'smart-zoom': { type: 'string' },
       'representativeness': { type: 'string' },
@@ -249,6 +270,12 @@ async function main() {
       'captions-language': { type: 'string' },
       'captions-translate': { type: 'string' },
       'caption-style': { type: 'string' },
+      'voice-over': { type: 'string' },
+      'voice-over-voice': { type: 'string' },
+      'voice-over-rate': { type: 'string' },
+      'voice-over-intro': { type: 'string' },
+      'voice-levelling': { type: 'string' },
+      'music-duck-speech': { type: 'string' },
       'transition-enabled': { type: 'string' },
       'transition-seconds': { type: 'string' },
       'transition-style': { type: 'string' },

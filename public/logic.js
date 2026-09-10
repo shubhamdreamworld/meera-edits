@@ -9,6 +9,12 @@ export const GOALS = {
     targetLength: 'auto', outputPreset: 'full', performanceMode: 'balanced',
     recapEnabled: false, snapToSpeech: true, transitionEnabled: true, musicMode: 'smart', captions: false
   },
+  talk: {
+    label: 'Talk or lecture',
+    hint: 'For a long recording of someone speaking. Listens to the whole thing first, then keeps the moments worth hearing. This takes a few extra minutes.',
+    targetLength: '300', outputPreset: 'full', performanceMode: 'balanced',
+    recapEnabled: false, snapToSpeech: true, transitionEnabled: true, musicMode: 'off', captions: true, talkMode: true
+  },
   travel: {
     label: 'Travel vlog',
     hint: 'Scenic, steady, well-lit moments, colour matched across cameras, about three minutes.',
@@ -57,7 +63,7 @@ export const VARIANT_PACKS = {
 };
 
 // Keys a preset is allowed to write. Anything else the user set stays put.
-export const PRESET_KEYS = ['targetLength', 'outputPreset', 'performanceMode', 'recapEnabled', 'snapToSpeech', 'transitionEnabled', 'musicMode', 'captions', 'smartReframe', 'colorGrade', 'audioExcitement'];
+export const PRESET_KEYS = ['targetLength', 'outputPreset', 'performanceMode', 'recapEnabled', 'snapToSpeech', 'transitionEnabled', 'musicMode', 'captions', 'smartReframe', 'colorGrade', 'audioExcitement', 'talkMode'];
 
 export function applyGoal(values, goal) {
   const preset = GOALS[goal] || GOALS.highlights;
@@ -65,6 +71,11 @@ export function applyGoal(values, goal) {
   for (const key of PRESET_KEYS) {
     if (preset[key] !== undefined) next[key] = preset[key];
   }
+  // talkMode is the one preset key with no control of its own, so a user who
+  // tried Talk or lecture and then chose another goal could neither see that
+  // it was still on nor switch it off. Every other goal hands it back to
+  // 'auto', which lets the footage decide as it always has.
+  if (preset.talkMode === undefined) next.talkMode = 'auto';
   const pack = VARIANT_PACKS[preset.outputPreset] || VARIANT_PACKS.full;
   next.variantYoutube = pack.youtube;
   next.variantShorts = pack.shorts;
@@ -143,6 +154,13 @@ export function buildJobConfig(values, { desktop = false } = {}) {
     musicSource: on(values.musicInternet) ? 'internet' : 'generated',
     gpuMode: values.gpuMode || 'auto',
     snapToSpeech: on(values.snapToSpeech),
+    // Three states, not two: 'auto' lets src/talk.js decide from the footage,
+    // which is what the hidden talkMode field carries until a goal card sets
+    // it. on() only knows true and false, so 'auto' has to pass straight
+    // through or choosing any other goal would switch talk mode off outright.
+    talkMode: values.talkMode === undefined || values.talkMode === '' || values.talkMode === 'auto'
+      ? 'auto'
+      : on(values.talkMode),
     recapEnabled: on(values.recapEnabled),
     recapSeconds: num(values.recapSeconds, 25),
     transitionEnabled: on(values.transitionEnabled),
@@ -164,6 +182,7 @@ export function buildJobConfig(values, { desktop = false } = {}) {
     rejectGarbage: on(values.rejectGarbage),
     orientationFix: on(values.orientationFix),
     colorGrade: on(values.colorGrade),
+    mergeCameras: values.mergeCameras === undefined ? true : on(values.mergeCameras),
     windReduction: on(values.windReduction),
     smartZoom: on(values.smartZoom),
     representativeness: on(values.representativeness),
@@ -184,6 +203,9 @@ export function buildJobConfig(values, { desktop = false } = {}) {
     colorLook: values.colorLook || 'none',
     maxFileMB: num(values.maxFileMB, 0),
     chapterTitleCards: on(values.chapterTitleCards),
+    voiceOver: on(values.voiceOver),
+    voiceOverVoice: values.voiceOverVoice || 'auto',
+    voiceOverRate: num(values.voiceOverRate, 0),
     ...(values.orderStyle ? { orderStyle: values.orderStyle } : {}),
     preferTags: String(values.preferTags || '').split(/[,\s]+/).map((tag) => tag.trim().toLowerCase()).filter(Boolean),
     avoidTags: String(values.avoidTags || '').split(/[,\s]+/).map((tag) => tag.trim().toLowerCase()).filter(Boolean),
@@ -191,6 +213,8 @@ export function buildJobConfig(values, { desktop = false } = {}) {
     diversityMode: on(values.diversityMode) ? 'on' : 'off',
     voiceEnhance: on(values.voiceEnhance),
     audioMastering: on(values.audioMastering),
+    voiceLevelling: on(values.voiceLevelling),
+    musicDuckSpeech: on(values.musicDuckSpeech),
     musicMode: values.musicMode || 'smart',
     // Review needs the desktop bridge for previews and thumbnails, and it can
     // only show one timeline, so a run that exports several files skips it.
@@ -218,8 +242,13 @@ export function buildJobConfig(values, { desktop = false } = {}) {
 // Rough shares of wall time per stage, so the overall bar and the estimate do
 // not leap to "almost done" after the quick scan.
 export const STAGE_WEIGHTS = { scan: 3, analysis: 37, 'render-segments': 40, transitions: 10, 'audio-mix': 3, finalize: 7 };
+// Talk mode listens to the whole recording before it chooses anything, and
+// that listening is most of the wait: measured, 7 min 25 s of a 7 min 33 s
+// pass over a 40-minute talk.
+export const TALK_STAGE_WEIGHTS = { scan: 2, transcript: 45, analysis: 13, 'render-segments': 25, transitions: 7, 'audio-mix': 2, finalize: 6 };
 export const STAGE_WORDS = {
   scan: 'Looking through your folder',
+  transcript: 'Listening to what is said',
   analysis: 'Finding the best moments',
   'timeline-edit': 'Waiting for your review',
   'draft-preview': 'Making a quick preview',
@@ -234,14 +263,19 @@ export function overallPercent(job) {
   let weightSum = 0;
   let acc = 0;
   const seen = new Set();
-  for (const item of job?.progress || []) {
-    const weight = STAGE_WEIGHTS[item.id];
+  // A 'transcript' item only ever appears on a talk run, and it is the one
+  // stage the ordinary table has no weight for at all — so on that table it
+  // would be skipped entirely and the bar would freeze.
+  const items = job?.progress || [];
+  const weights = items.some((item) => item.id === 'transcript') ? TALK_STAGE_WEIGHTS : STAGE_WEIGHTS;
+  for (const item of items) {
+    const weight = weights[item.id];
     if (!weight) continue;
     seen.add(item.id);
     weightSum += weight;
     acc += weight * (item.status === 'done' ? 100 : Math.max(0, Math.min(100, Number(item.percent) || 0)));
   }
-  for (const [id, weight] of Object.entries(STAGE_WEIGHTS)) if (!seen.has(id)) weightSum += weight;
+  for (const [id, weight] of Object.entries(weights)) if (!seen.has(id)) weightSum += weight;
   return weightSum ? acc / weightSum / 100 : 0;
 }
 
@@ -545,6 +579,7 @@ stabilise stabilize stabilised stabilized stabilisation shaky steady smooth
 black white monochrome mono warm golden cinematic filmic film look vivid punchy colourful colorful colour color
 whatsapp size mb file
 chapters chapter title cards card
+narrate narrated narration voiceover narrator spoken speak speaking aloud out
 build builds arc crescendo
 make making made want need like please thanks thank nice good great something anything nothing none some more less few lots lot
 the a an of in on at with and or but to for from my our their his her it its this that these those is are am be been into out
@@ -862,7 +897,12 @@ export function parseBrief(input) {
       touched.add('colorLook');
     }
 
-    if (/\b(chapters|title cards)\b/.test(span.text)) set('chapterTitleCards', !span.negated);
+    // "read the chapters out loud" and "no narration" both land here. Asking
+    // to hear the chapter names is not the same as asking to read them, so a
+    // spoken request does not also switch the printed cards on.
+    const spokenChapters = /\b(narrat\w*|voice ?over|voiceover|narrator|spoken|say(s|ing)? (the )?(chapter )?(names?|chapters?)|read (the )?(chapter )?(names?|chapters?) (out|aloud))\b/.test(span.text);
+    if (spokenChapters) set('voiceOver', !span.negated);
+    if (!spokenChapters && /\b(chapters|title cards)\b/.test(span.text)) set('chapterTitleCards', !span.negated);
   }
 
   for (const [name, code] of Object.entries(CAPTION_LANGUAGES)) {
@@ -912,6 +952,8 @@ export function parseBrief(input) {
   if (values.stabilize === false) parts.push('not stabilised');
   if (values.chapterTitleCards === true) parts.push('title cards');
   if (values.chapterTitleCards === false) parts.push('no title cards');
+  if (values.voiceOver === true) parts.push('spoken chapter names');
+  if (values.voiceOver === false) parts.push('no spoken chapter names');
   if (values.maxFileMB) parts.push(`under ${values.maxFileMB} MB`);
   const summary = parts.length ? `Understood: ${parts.join(', ')}.` : GUIDANCE;
 

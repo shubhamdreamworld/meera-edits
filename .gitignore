@@ -30,6 +30,10 @@ CLAUDE_HANDOFF.md
 # bundled into the installer at build time. prompts.json IS committed.
 models/builtin/clip/vision_model_int8.onnx
 
+# CLIP text tower (~64MB) — fetched by scripts/fetch-clip-text-model.cjs, needed
+# only for searching footage by description. Bundled at build time like the rest.
+models/builtin/clip/Xenova/
+
 # Large Whisper caption model (~42MB) — fetched by scripts/fetch-whisper-model.cjs
 models/builtin/whisper/**/*.onnx
 models/builtin/whisper/**/tokenizer.json

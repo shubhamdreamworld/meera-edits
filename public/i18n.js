@@ -21,7 +21,10 @@ const ATTRIBUTES = ['placeholder', 'title', 'aria-label'];
 // copy is meant to be pasted into a social post, and the clip caption and file
 // name come straight out of the footage. Their title attributes repeat the same
 // text, so the whole element is passed over, not just its text.
-const USER_CONTENT = '#copy-title, #copy-description, #copy-hashtags, .clip-caption, .clip-card-title, .why-side-name';
+// .clip-camera is the camera's own name out of the file's metadata, so it
+// belongs here with the other text that came from the footage rather than
+// from us.
+const USER_CONTENT = '#copy-title, #copy-description, #copy-hashtags, .clip-caption, .clip-card-title, .why-side-name, .clip-camera';
 const BLOCKED = `script, style, pre, code, textarea, noscript, svg, video, [translate="no"], #uiLanguage, ${USER_CONTENT}`;
 
 // English → Hindi. Product names and formats (Meera Edits, Reel, MP4, GPU…)
@@ -154,6 +157,8 @@ export const DICTIONARY = {
   'not stabilised': 'स्थिर नहीं किया गया',
   'title cards': 'टाइटल कार्ड',
   'no title cards': 'टाइटल कार्ड नहीं',
+  'spoken chapter names': 'बोले गए अध्याय नाम',
+  'no spoken chapter names': 'बोले गए अध्याय नाम नहीं',
   'English captions': 'अंग्रेज़ी कैप्शन',
   '{0} captions': '{0} कैप्शन',
   'captions': 'कैप्शन',
@@ -164,6 +169,9 @@ export const DICTIONARY = {
   'under {0} MB': '{0} MB से कम',
   'Video type': 'वीडियो का प्रकार',
   'Best moments': 'बेहतरीन पल',
+  'Talk or lecture': 'भाषण या लेक्चर',
+  'Listening to what is said': 'सुन रहे हैं कि क्या कहा गया',
+  'For a long recording of someone speaking. Listens to the whole thing first, then keeps the moments worth hearing. This takes a few extra minutes.': 'किसी के बोलने की लंबी रिकॉर्डिंग के लिए। पहले पूरी रिकॉर्डिंग सुनता है, फिर सुनने लायक पल रखता है। इसमें कुछ मिनट ज़्यादा लगते हैं।',
   'Travel vlog': 'ट्रैवल व्लॉग',
   'Family & friends': 'परिवार और दोस्त',
   'Event': 'इवेंट',
@@ -291,6 +299,19 @@ export const DICTIONARY = {
   'Fix upside-down clips': 'उल्टी क्लिप सीधी करें',
   'A short title (the scene: Beach, Mountains, Food) fades in at the start of each chapter.': 'हर अध्याय की शुरुआत में एक छोटा शीर्षक (दृश्य: समुद्र तट, पहाड़, खाना) फ़ेड-इन होता है।',
   'Chapter title cards': 'अध्याय शीर्षक कार्ड',
+  'A short spoken line at the start of each chapter, read by a voice this PC already has. Nothing is downloaded and nothing leaves your computer. The lines are spoken in English.': 'हर अध्याय की शुरुआत में एक छोटी बोली गई पंक्ति, जो इस PC में पहले से मौजूद आवाज़ पढ़ती है। कुछ भी डाउनलोड नहीं होता और कुछ भी आपके कंप्यूटर से बाहर नहीं जाता। ये पंक्तियाँ केवल अंग्रेज़ी में बोली जाती हैं।',
+  'Say the chapter names out loud': 'अध्याय के नाम बोलकर सुनाएँ',
+  'These are the voices Windows already has, so they sound a little robotic. They read one short line per chapter, in English, and never over someone who is speaking.': 'ये वही आवाज़ें हैं जो Windows में पहले से होती हैं, इसलिए वे थोड़ी मशीनी लगती हैं। हर अध्याय पर वे अंग्रेज़ी में एक छोटी पंक्ति पढ़ती हैं, और जब कोई बोल रहा हो तब कभी नहीं।',
+  'Which of the voices already on this PC reads the lines. Auto picks the clearest English voice it finds.': 'इस PC में मौजूद कौन सी आवाज़ पंक्तियाँ पढ़ेगी। ऑटो सबसे साफ़ अंग्रेज़ी आवाज़ चुन लेता है।',
+  'Speaking voice': 'बोलने वाली आवाज़',
+  'Whichever this PC has': 'जो भी इस PC में हो',
+  "A woman's voice": 'स्त्री की आवाज़',
+  "A man's voice": 'पुरुष की आवाज़',
+  'How quickly the spoken lines are read.': 'बोली गई पंक्तियाँ कितनी तेज़ी से पढ़ी जाएं।',
+  'Reading speed': 'पढ़ने की रफ़्तार',
+  'Slower': 'धीमी',
+  'Normal': 'सामान्य',
+  'Faster': 'तेज़',
   'A gentle grade applied to every clip after camera matching.': 'कैमरा मिलान के बाद हर क्लिप पर लगाया जाने वाला हल्का कलर ग्रेड।',
   'Colour look': 'रंग का लुक',
   'As shot': 'जैसा शूट हुआ',
@@ -342,9 +363,13 @@ export const DICTIONARY = {
 
   // Advanced · Sound
   'Sound': 'ध्वनि',
-  'Finish sentences before cutting': 'कट से पहले वाक्य पूरा करें',
+  'Start and finish sentences before cutting': 'कट से पहले वाक्य शुरू और पूरा करें',
   'Clean up voices': 'आवाज़ें साफ़ करें',
   'Even out loudness': 'आवाज़ का स्तर बराबर करें',
+  'Match voice levels between clips': 'क्लिप के बीच आवाज़ का स्तर मिलाएँ',
+  'Measures how loud each person\'s voice is and matches them, so a quiet speaker comes out as clear as a loud one. Measured on your computer, nothing is uploaded.': 'हर व्यक्ति की आवाज़ कितनी तेज़ है यह मापकर उन्हें आपस में मिलाता है, ताकि धीमे बोलने वाला भी तेज़ बोलने वाले जितना साफ़ सुनाई दे। माप आपके कंप्यूटर पर ही होती है, कुछ भी अपलोड नहीं होता।',
+  'Turn music down while someone speaks': 'जब कोई बोल रहा हो तब म्यूज़िक धीमा करें',
+  'Turns the music down just before someone starts speaking and brings it back when they finish, using the words the app has already recognised.': 'किसी के बोलना शुरू करने से ठीक पहले म्यूज़िक धीमा कर देता है और बात पूरी होने पर वापस तेज़ कर देता है, उन्हीं शब्दों की मदद से जो ऐप पहले ही पहचान चुका है।',
   'Cuts low-frequency wind roar common on action-cam and drone audio.': 'एक्शन-कैम और ड्रोन ऑडियो में आम कम-आवृत्ति वाली हवा की गर्जना कम करता है।',
   'Reduce wind noise': 'हवा का शोर कम करें',
   'Neural noise removal tuned for voices. Off by default because it also strips music and ambience.': 'आवाज़ों के लिए ट्यून किया गया न्यूरल शोर निवारण। डिफ़ॉल्ट रूप से बंद, क्योंकि यह म्यूज़िक और परिवेश की ध्वनि भी हटा देता है।',
@@ -615,6 +640,12 @@ export const DICTIONARY = {
   // Why a clip was picked: the chips on each review card and the Why column on
   // the Done screen, written by describeSelection in src/analyzer.js.
   'asked for': 'आपने माँगा था',
+  'answers a question': 'एक सवाल का जवाब देता है',
+  'laughter after': 'इसके बाद हँसी',
+  'applause after': 'इसके बाद तालियाँ',
+  'key point': 'मुख्य बात',
+  'about {0}': '{0} के बारे में',
+  'names {0}': '{0} का नाम लेता है',
   'asked to leave out': 'आपने छोड़ने को कहा था',
   '1 face': '1 चेहरा',
   '{0} faces': '{0} चेहरे',
@@ -744,6 +775,77 @@ export const DICTIONARY = {
   'english': 'अंग्रेज़ी', 'hindi': 'हिन्दी', 'marathi': 'मराठी', 'gujarati': 'गुजराती', 'punjabi': 'पंजाबी',
   'bengali': 'बांग्ला', 'tamil': 'तमिल', 'telugu': 'तेलुगु', 'urdu': 'उर्दू', 'spanish': 'स्पेनिश',
   'french': 'फ़्रेंच', 'german': 'जर्मन', 'portuguese': 'पुर्तगाली', 'arabic': 'अरबी', 'chinese': 'चीनी', 'japanese': 'जापानी',
+
+  // ── Search: find a moment across everything already looked through ──────
+  'Search': 'खोज',
+  'Find a moment': 'कोई पल खोजें',
+  'the bit where we are eating by the sea': 'वो हिस्सा जहाँ हम समुद्र किनारे खाना खा रहे हैं',
+  'Checking what is searchable': 'देख रहे हैं कि क्या खोजा जा सकता है',
+  'Look through a folder…': 'कोई फ़ोल्डर देखें…',
+  'Stop looking': 'देखना रोकें',
+  'Nothing picked': 'कुछ नहीं चुना',
+  'Copy the timecodes': 'टाइमकोड कॉपी करें',
+  'Make a video from these': 'इनसे वीडियो बनाएँ',
+  'Nothing has been looked through yet. Pick a folder and I will go through it once; after that you can search it in an instant.':
+    'अभी तक कुछ नहीं देखा गया है। एक फ़ोल्डर चुनें, मैं उसे एक बार देख लूँगी; उसके बाद आप उसे पल भर में खोज सकेंगे।',
+  'The search index could not be read.': 'खोज सूची पढ़ी नहीं जा सकी।',
+  'Type what you remember about the moment.': 'उस पल के बारे में जो याद है वह लिखें।',
+  'Looking…': 'देख रहे हैं…',
+  'Looking through your footage. This happens once per clip; after that searching is instant.':
+    'आपकी फ़ुटेज देखी जा रही है। यह हर क्लिप के लिए एक ही बार होता है; उसके बाद खोज तुरंत होती है।',
+  'That folder could not be looked through.': 'वह फ़ोल्डर देखा नहीं जा सका।',
+  'That search could not be run.': 'वह खोज चलाई नहीं जा सकी।',
+  'The timecodes could not be copied.': 'टाइमकोड कॉपी नहीं हो सके।',
+  'Starting the video…': 'वीडियो शुरू किया जा रहा है…',
+  'The video could not be started.': 'वीडियो शुरू नहीं किया जा सका।',
+  'Searching your footage is only available in the desktop app.': 'अपनी फ़ुटेज खोजना केवल डेस्कटॉप ऐप में उपलब्ध है।',
+  'Searching your footage is not switched on in this copy of the app yet.': 'इस ऐप में अभी आपकी फ़ुटेज की खोज चालू नहीं है।',
+  'Pick a folder first.': 'पहले एक फ़ोल्डर चुनें।',
+  'Pick at least one moment first.': 'पहले कम से कम एक पल चुनें।',
+  'Meera is making a video right now. Try again when it has finished.': 'Meera अभी एक वीडियो बना रही है। उसके पूरा होने पर दोबारा कोशिश करें।',
+  'No video files were found in that folder.': 'उस फ़ोल्डर में कोई वीडियो फ़ाइल नहीं मिली।',
+  'That clip is not in the current search results.': 'वह क्लिप मौजूदा खोज परिणामों में नहीं है।',
+  'Those moments are no longer in the current search results.': 'वे पल अब मौजूदा खोज परिणामों में नहीं हैं।',
+  'The source file could not be read.': 'स्रोत फ़ाइल पढ़ी नहीं जा सकी।',
+  'Nothing to show yet.': 'अभी दिखाने को कुछ नहीं है।',
+  'Nothing yet.': 'अभी कुछ नहीं।',
+  'Only the footage this app has already looked through.': 'केवल वही फ़ुटेज जो यह ऐप पहले ही देख चुका है।',
+  'Searching by description needs the extra language pack, so I am matching on labels, names and anything spoken instead.':
+    'ब्यौरे से खोजने के लिए अतिरिक्त भाषा पैक चाहिए, इसलिए मैं लेबल, नाम और जो कुछ बोला गया उसी से मिलान कर रही हूँ।',
+  'The language pack could not be loaded, so I am matching on labels, names and anything spoken instead.':
+    'भाषा पैक लोड नहीं हो सका, इसलिए मैं लेबल, नाम और जो कुछ बोला गया उसी से मिलान कर रही हूँ।',
+  'searching by description needs the extra language pack, so for now I match on labels, names and anything spoken':
+    'ब्यौरे से खोजने के लिए अतिरिक्त भाषा पैक चाहिए, इसलिए फ़िलहाल मैं लेबल, नाम और जो कुछ बोला गया उसी से मिलान करती हूँ',
+  'Strong match': 'पक्का मेल',
+  'Possible match': 'संभावित मेल',
+  'Closest I could find': 'जो सबसे नज़दीक मिला',
+  'similar to what you asked for': 'जो आपने माँगा उससे मिलता-जुलता',
+  'the picture looks like what you asked for': 'तस्वीर वैसी दिखती है जैसी आपने माँगी',
+  'the file or folder name matches': 'फ़ाइल या फ़ोल्डर का नाम मेल खाता है',
+  'labelled {0+}': '{0} लेबल किया गया',
+  'someone says "{0+}"': 'कोई कहता है "{0}"',
+  '{0} hours': '{0} घंटे',
+  '{0} minutes': '{0} मिनट',
+  '{0+} of footage across {1} clips can be searched.': '{1} क्लिप में फैली {0} की फ़ुटेज खोजी जा सकती है।',
+  '{0+} of footage across 1 clip can be searched.': '1 क्लिप में फैली {0} की फ़ुटेज खोजी जा सकती है।',
+  'Nothing in the {0} clips I have looked through matches that.': 'मैंने जो {0} क्लिप देखी हैं उनमें से कोई भी उससे मेल नहीं खाती।',
+  'Nothing in the 1 clip I have looked through matches that.': 'मैंने जो 1 क्लिप देखी है वह उससे मेल नहीं खाती।',
+  'Looking through {0} clips.': '{0} क्लिप देखी जा रही हैं।',
+  'Looking through your footage: {0} of {1} clips.': 'आपकी फ़ुटेज देखी जा रही है: {1} में से {0} क्लिप।',
+  'Done. {0} clips added to the search.': 'हो गया। खोज में {0} क्लिप जोड़ी गईं।',
+  'Done. 1 clip added to the search.': 'हो गया। खोज में 1 क्लिप जोड़ी गई।',
+  'Stopped. The {0} clips already looked through are searchable.': 'रुक गया। पहले से देखी गई {0} क्लिप खोजी जा सकती हैं।',
+  'Stopped. The 1 clip already looked through is searchable.': 'रुक गया। पहले से देखी गई 1 क्लिप खोजी जा सकती है।',
+  '{0} moments found in {1} seconds.': '{1} सेकंड में {0} पल मिले।',
+  '{0} moments picked': '{0} पल चुने गए',
+  '{0} timecodes copied.': '{0} टाइमकोड कॉपी हो गए।',
+  '{0} moments came from a folder too far away to include, so they were left out.':
+    '{0} पल ऐसे फ़ोल्डर से थे जो शामिल करने के लिए बहुत दूर है, इसलिए उन्हें छोड़ दिया गया।',
+
+  // ── Two cameras at one event ────────────────────────────────────────────
+  'Combine clips from two cameras': 'दो कैमरों की क्लिप एक साथ जोड़ें',
+  'When two phones filmed the same event, put both into one timeline and use the sound they both recorded to line up their clocks.':
+    'जब दो फ़ोन ने एक ही कार्यक्रम रिकॉर्ड किया हो, तो दोनों को एक ही टाइमलाइन में रखें और दोनों में रिकॉर्ड हुई आवाज़ से उनकी घड़ियाँ मिलाएँ।',
 
   // Generic shapes, tried last: "0:04 · Strong pick", "beach (4)".
   '{0} · {1+}': '{0} · {1}',

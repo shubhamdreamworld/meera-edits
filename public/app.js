@@ -139,6 +139,7 @@ function persistFormSoon() {
 // One line-drawn glyph per video type. Inline SVG so nothing is fetched.
 const GOAL_ICONS = {
   highlights: '<svg viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg>',
+  talk: '<svg viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>',
   travel: '<svg viewBox="0 0 24 24"><path d="M3 18h18M5 18l4-9 3 5 3-3 4 7"/><circle cx="17" cy="6" r="2"/></svg>',
   family: '<svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="3"/><circle cx="16.5" cy="9" r="2.5"/><path d="M2.5 20v-1a5.5 5.5 0 0 1 11 0v1M13.5 20v-1a4 4 0 0 1 8 0v1"/></svg>',
   event: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
@@ -1373,7 +1374,7 @@ const te = {
         <div class="clip-card-top"><img alt="" data-thumb="${index}"><span class="clip-order">${index + 1}</span><span class="clip-play">${removed ? '&#10005;' : '&#9654;'}</span></div>
         <div class="clip-card-body">
           <div class="clip-card-title" title="${escapeHtml(segment.sourceName || 'clip')}">${escapeHtml(segment.sourceName || 'clip')}</div>
-          <div class="clip-card-meta"><span>${formatClock(segment.editStart)}&ndash;${formatClock(segment.editStart + segment.editDuration)}</span><span class="clip-bucket">${bucketLabel}</span></div>
+          <div class="clip-card-meta"><span>${formatClock(segment.editStart)}&ndash;${formatClock(segment.editStart + segment.editDuration)}</span><span class="clip-bucket">${bucketLabel}</span>${segment.cameraLabel ? `<span class="clip-camera">${escapeHtml(segment.cameraLabel)}</span>` : ''}</div>
           <div class="clip-chips">${chips}${flags}</div>
           ${caption}
           <div class="clip-card-state">${stateText}</div>
@@ -2066,6 +2067,329 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+// ── Search across all footage ───────────────────────────────────────────────
+// The screen is built here rather than being written into index.html because a
+// search result IS a clip you are about to keep: it reuses the review grid's
+// .clip-grid and .clip-card markup exactly, and the only thing that differs is
+// what the coloured band along the top of a card means.
+const SEARCH_PLACEHOLDER = 'the bit where we are eating by the sea';
+const SEARCH_BANDS = { strong: 'Strong match', possible: 'Possible match', guess: 'Closest I could find' };
+
+const search = {
+  built: false,
+  busy: false,
+  building: false,
+  moments: [],
+  selected: new Set(),
+  thumbCache: new Map(),
+  lastQuery: ''
+};
+
+function searchSupported() {
+  return Boolean(desktop && desktop.searchQuery && desktop.searchStatus);
+}
+
+function setSearchNote(text) {
+  const note = $('#search-note');
+  if (note) note.textContent = text || '';
+}
+
+function mountSearchScreen() {
+  if (search.built) return;
+  const main = $('#main');
+  const form = $('#job-form');
+  const nav = document.querySelector('.steps');
+  if (!main || !form || !nav) return;
+
+  const step = document.createElement('button');
+  step.className = 'step search-step';
+  step.type = 'button';
+  step.dataset.step = 'search';
+  step.innerHTML = '<span class="n">&#9906;</span>Search';
+  nav.appendChild(step);
+  step.addEventListener('click', () => {
+    showScreen('search');
+    void refreshSearchStatus();
+  });
+
+  const section = document.createElement('section');
+  section.className = 'screen';
+  section.dataset.for = 'search';
+  section.innerHTML = `
+    <div class="panel search-panel">
+      <div class="search-bar">
+        <label class="search-field">
+          <span class="label">Find a moment</span>
+          <input id="search-text" type="search" placeholder="${escapeHtml(SEARCH_PLACEHOLDER)}" autocomplete="off" spellcheck="false">
+        </label>
+        <button id="search-go" class="btn primary" type="button">Search</button>
+      </div>
+      <p id="search-status" class="hint">Checking what is searchable</p>
+      <div class="search-actions-row">
+        <button id="search-build" class="btn" type="button">Look through a folder&hellip;</button>
+        <button id="search-stop" class="btn quiet" type="button" hidden>Stop looking</button>
+      </div>
+      <p id="search-note" class="hint"></p>
+      <div id="search-grid" class="clip-grid search-grid"></div>
+      <div class="search-footer">
+        <span id="search-selected" class="hint">Nothing picked</span>
+        <button id="search-copy" class="btn" type="button" disabled>Copy the timecodes</button>
+        <button id="search-make" class="btn primary" type="button" disabled>Make a video from these</button>
+      </div>
+    </div>`;
+  form.appendChild(section);
+  search.built = true;
+
+  $('#search-go').addEventListener('click', () => { void runSearch(); });
+  $('#search-text').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); void runSearch(); }
+  });
+  $('#search-build').addEventListener('click', () => { void buildSearchIndex(); });
+  $('#search-stop').addEventListener('click', () => { void desktop?.searchCancel?.(); });
+  $('#search-copy').addEventListener('click', () => copySearchTimecodes());
+  $('#search-make').addEventListener('click', () => { void makeVideoFromSearch(); });
+
+  desktop?.onSearchProgress?.((event) => {
+    if (!search.building || !event) return;
+    if (Number.isFinite(Number(event.total)) && Number(event.total) > 0) {
+      setSearchNote(`Looking through your footage: ${Number(event.current) || 0} of ${event.total} clips.`);
+    } else if (event.message) {
+      setSearchNote(event.message);
+    }
+  });
+
+  if (!searchSupported()) {
+    $('#search-status').textContent = desktop
+      ? 'Searching your footage is not switched on in this copy of the app yet.'
+      : 'Searching your footage is only available in the desktop app.';
+    $('#search-go').disabled = true;
+    $('#search-build').disabled = true;
+    return;
+  }
+  void refreshSearchStatus();
+}
+
+function describeSearchStatus(status) {
+  if (!status?.ok) return 'The search index could not be read.';
+  if (!status.files) {
+    return 'Nothing has been looked through yet. Pick a folder and I will go through it once; after that you can search it in an instant.';
+  }
+  const hours = status.hours >= 1
+    ? `${status.hours.toFixed(1)} hours`
+    : `${Math.max(1, Math.round(status.seconds / 60))} minutes`;
+  const parts = [`${hours} of footage across ${status.files} clip${status.files === 1 ? '' : 's'} can be searched`];
+  if (!status.textModel) {
+    parts.push('searching by description needs the extra language pack, so for now I match on labels, names and anything spoken');
+  }
+  return `${parts.join(' — ')}.`;
+}
+
+async function refreshSearchStatus() {
+  if (!searchSupported()) return null;
+  try {
+    const status = await desktop.searchStatus();
+    const line = $('#search-status');
+    if (line) line.textContent = describeSearchStatus(status);
+    return status;
+  } catch {
+    return null;
+  }
+}
+
+async function buildSearchIndex() {
+  if (!searchSupported() || search.building) return;
+  const folder = await desktop.chooseFolder?.();
+  if (!folder) return;
+  search.building = true;
+  $('#search-build').disabled = true;
+  $('#search-stop').hidden = false;
+  setSearchNote('Looking through your footage. This happens once per clip; after that searching is instant.');
+  try {
+    const result = await desktop.searchBuild({ folder });
+    if (!result?.ok) {
+      setSearchNote(result?.error || 'That folder could not be looked through.');
+    } else if (result.cancelled) {
+      setSearchNote(`Stopped. The ${result.added} clip${result.added === 1 ? '' : 's'} already looked through ${result.added === 1 ? 'is' : 'are'} searchable.`);
+    } else {
+      setSearchNote(`Done. ${result.added} clip${result.added === 1 ? '' : 's'} added to the search.`);
+    }
+  } catch (error) {
+    setSearchNote(String(error?.message || error));
+  } finally {
+    search.building = false;
+    $('#search-build').disabled = false;
+    $('#search-stop').hidden = true;
+    await refreshSearchStatus();
+  }
+}
+
+async function runSearch() {
+  if (!searchSupported() || search.busy) return;
+  const text = String($('#search-text')?.value || '').trim();
+  if (!text) {
+    setSearchNote('Type what you remember about the moment.');
+    return;
+  }
+  search.busy = true;
+  search.lastQuery = text;
+  $('#search-go').disabled = true;
+  setSearchNote('Looking…');
+  try {
+    const result = await desktop.searchQuery({ text });
+    if (!result?.ok) {
+      setSearchNote(result?.error || 'That search could not be run.');
+      return;
+    }
+    search.moments = [...(result.moments || []), ...(result.nearest || [])];
+    search.selected.clear();
+    renderSearchGrid();
+    const found = result.moments?.length || 0;
+    const took = Number(result.timings?.totalMs) || 0;
+    setSearchNote(result.notice
+      ? result.notice
+      : `${found} moment${found === 1 ? '' : 's'} found in ${(took / 1000).toFixed(took < 100 ? 2 : 1)} seconds.`);
+  } catch (error) {
+    setSearchNote(String(error?.message || error));
+  } finally {
+    search.busy = false;
+    $('#search-go').disabled = false;
+    updateSearchFooter();
+  }
+}
+
+function renderSearchGrid() {
+  const grid = $('#search-grid');
+  if (!grid) return;
+  if (!search.moments.length) {
+    grid.innerHTML = '<div class="search-empty">Nothing to show yet.</div>';
+    updateSearchFooter();
+    return;
+  }
+  grid.innerHTML = search.moments.map((moment, index) => {
+    const band = SEARCH_BANDS[moment.strength] || SEARCH_BANDS.possible;
+    const end = Number(moment.start) + Number(moment.duration);
+    const why = Array.isArray(moment.reasons) && moment.reasons.length ? moment.reasons.join('; ') : 'similar to what you asked for';
+    return `<button class="clip-card search-card match-${escapeHtml(moment.strength || 'possible')}" data-search-index="${index}" type="button">
+      <div class="clip-card-top"><img alt="" data-search-thumb="${index}"><span class="clip-order">${index + 1}</span><span class="search-tick">&#10003;</span></div>
+      <div class="clip-card-body">
+        <div class="clip-card-title" title="${escapeHtml(moment.name || moment.filePath)}">${escapeHtml(moment.name || fileName(moment.filePath))}</div>
+        <div class="clip-card-meta"><span>${formatClock(moment.start)}&ndash;${formatClock(end)}</span><span class="clip-bucket">${band}</span></div>
+        <div class="clip-card-state">${escapeHtml(why)}</div>
+      </div>
+    </button>`;
+  }).join('');
+  grid.querySelectorAll('.search-card').forEach((card) => card.addEventListener('click', () => {
+    const index = Number(card.dataset.searchIndex);
+    if (search.selected.has(index)) search.selected.delete(index);
+    else search.selected.add(index);
+    card.classList.toggle('picked', search.selected.has(index));
+    updateSearchFooter();
+  }));
+  updateSearchFooter();
+  void loadSearchThumbs();
+}
+
+function updateSearchFooter() {
+  const count = search.selected.size;
+  const label = $('#search-selected');
+  if (label) label.textContent = count ? `${count} moment${count === 1 ? '' : 's'} picked` : 'Nothing picked';
+  const make = $('#search-make');
+  const copy = $('#search-copy');
+  if (make) make.disabled = !count;
+  if (copy) copy.disabled = !count;
+}
+
+function selectedMoments() {
+  return [...search.selected]
+    .sort((a, b) => a - b)
+    .map((index) => search.moments[index])
+    .filter(Boolean);
+}
+
+function copySearchTimecodes() {
+  const lines = selectedMoments().map((moment) => {
+    const end = Number(moment.start) + Number(moment.duration);
+    return `${moment.name || fileName(moment.filePath)}  ${formatClock(moment.start)}-${formatClock(end)}`;
+  });
+  if (!lines.length) return;
+  navigator.clipboard?.writeText(lines.join('\n'))
+    .then(() => setSearchNote(`${lines.length} timecode${lines.length === 1 ? '' : 's'} copied.`))
+    .catch(() => setSearchNote('The timecodes could not be copied.'));
+}
+
+async function makeVideoFromSearch() {
+  const moments = selectedMoments();
+  if (!moments.length || !desktop?.searchToJob) return;
+  const config = buildJobConfig(collectForm(), { desktop: Boolean(desktop) });
+  setSearchNote('Starting the video…');
+  try {
+    const job = await desktop.searchToJob({
+      moments: moments.map((moment) => ({ filePath: moment.filePath, start: moment.start, duration: moment.duration })),
+      config
+    });
+    if (!job?.id) {
+      setSearchNote(job?.error || 'The video could not be started.');
+      return;
+    }
+    if (job.note) setSearchNote(job.note);
+    state.jobId = job.id;
+    state.runConfig = config;
+    state.startedAt = Date.now();
+    state.stopRequested = false;
+    state.reviewSubmittedFor = null;
+    state.lastResult = null;
+    clearInterval(state.pollTimer);
+    showScreen('working');
+    state.pollTimer = setInterval(() => pollJob(job.id), 500);
+    await pollJob(job.id);
+  } catch (error) {
+    setSearchNote(String(error?.message || error));
+  }
+}
+
+// One ffmpeg extraction per distinct frame, three at a time — the same shape as
+// the review grid's loader, for the same reason: several cards can point at the
+// same moment of the same file.
+async function loadSearchThumbs() {
+  if (!desktop?.searchThumbnail) return;
+  const wanted = new Map();
+  $$('#search-grid img[data-search-thumb]').forEach((img) => {
+    const moment = search.moments[Number(img.dataset.searchThumb)];
+    if (!moment?.filePath) return;
+    const start = Number(moment.peakTime ?? moment.start) || 0;
+    const key = `${moment.filePath}|${start.toFixed(2)}`;
+    const entry = wanted.get(key);
+    if (entry) { entry.images.push(img); return; }
+    wanted.set(key, { key, filePath: moment.filePath, start, duration: Number(moment.duration) || 0, images: [img] });
+  });
+  const queue = [...wanted.values()];
+  const worker = async () => {
+    const next = queue.shift();
+    if (!next) return;
+    try {
+      let mediaPath = search.thumbCache.get(next.key);
+      if (!mediaPath) {
+        const response = await desktop.searchThumbnail({ filePath: next.filePath, start: next.start, duration: next.duration });
+        if (response?.path) {
+          mediaPath = response.path;
+          search.thumbCache.set(next.key, mediaPath);
+        }
+      }
+      if (mediaPath) {
+        for (const img of next.images) {
+          if (!img.isConnected) continue;
+          img.src = `local-media://media?path=${encodeURIComponent(mediaPath)}`;
+          img.classList.add('ready');
+        }
+      }
+    } catch {
+      // A missing picture is fine; the card still works.
+    }
+    await worker();
+  };
+  await Promise.all(Array.from({ length: 3 }, () => worker()));
+}
+
 // The main process nudges the page when the review timeline is ready.
 window.__meera = {
   poll: (id) => { if (id === state.jobId) pollJob(id); },
@@ -2090,6 +2414,7 @@ window.__meera = {
   renderQueue();
   syncDenoiseDetail();
   mountSamplesButton();
+  mountSearchScreen();
   if (settings.watchFolder && $('#watchFolder')) {
     $('#watchFolder').checked = true;
     if (!$('#input').value) $('#input').value = settings.watchFolder;

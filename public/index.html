@@ -128,6 +128,7 @@
                   <div id="goal-cards" class="goal-cards" role="radiogroup" aria-label="Video type"></div>
                   <select id="editGoal" name="editGoal" hidden aria-hidden="true">
                     <option value="highlights">Best moments</option>
+                    <option value="talk">Talk or lecture</option>
                     <option value="travel">Travel vlog</option>
                     <option value="family">Family &amp; friends</option>
                     <option value="event">Event</option>
@@ -135,6 +136,12 @@
                     <option value="reel">Reel / Short</option>
                     <option value="fast">Quick draft</option>
                   </select>
+                  <!-- Talk mode has three states, so it cannot ride on a
+                       checkbox: 'auto' lets the footage decide, and only the
+                       Talk or lecture goal card sets it outright. The value
+                       still has to live in the form, because every preset is
+                       written to the form and read back from it. -->
+                  <input id="talkMode" name="talkMode" type="hidden" value="auto">
 
                   <div class="grid-3">
                     <div class="field">
@@ -287,11 +294,30 @@
                           <label class="check"><input id="recapEnabled" name="recapEnabled" type="checkbox"> Add a recap intro</label>
                           <label class="check"><input id="transitionEnabled" name="transitionEnabled" type="checkbox" checked> Smooth transitions</label>
                           <label class="check" title="Colour-matches clips from different cameras toward one consistent look."><input id="colorGrade" name="colorGrade" type="checkbox"> Colour-match cameras</label>
+                          <label class="check" title="When two phones filmed the same event, put both into one timeline and use the sound they both recorded to line up their clocks."><input id="mergeCameras" name="mergeCameras" type="checkbox" checked> Combine clips from two cameras</label>
                           <label class="check" title="Subtle slow push-in on long scenic shots."><input id="smartZoom" name="smartZoom" type="checkbox"> Subtle push-in on static shots</label>
                           <label class="check" title="Detects footage shot upside-down and flips it. Off by default because it can misread blue objects as sky."><input id="orientationFix" name="orientationFix" type="checkbox"> Fix upside-down clips</label>
                           <label class="check" title="A short title (the scene: Beach, Mountains, Food) fades in at the start of each chapter."><input id="chapterTitleCards" name="chapterTitleCards" type="checkbox"> Chapter title cards</label>
+                          <label class="check" title="A short spoken line at the start of each chapter, read by a voice this PC already has. Nothing is downloaded and nothing leaves your computer. The lines are spoken in English."><input id="voiceOver" name="voiceOver" type="checkbox"> Say the chapter names out loud</label>
                         </div>
+                        <p class="hint">These are the voices Windows already has, so they sound a little robotic. They read one short line per chapter, in English, and never over someone who is speaking.</p>
                         <div class="grid-3">
+                          <div class="field">
+                            <label for="voiceOverVoice" title="Which of the voices already on this PC reads the lines. Auto picks the clearest English voice it finds.">Speaking voice</label>
+                            <select id="voiceOverVoice" name="voiceOverVoice">
+                              <option value="auto">Whichever this PC has</option>
+                              <option value="female">A woman's voice</option>
+                              <option value="male">A man's voice</option>
+                            </select>
+                          </div>
+                          <div class="field">
+                            <label for="voiceOverRate" title="How quickly the spoken lines are read.">Reading speed</label>
+                            <select id="voiceOverRate" name="voiceOverRate">
+                              <option value="-1">Slower</option>
+                              <option value="0" selected>Normal</option>
+                              <option value="1">Faster</option>
+                            </select>
+                          </div>
                           <div class="field">
                             <label for="colorLook" title="A gentle grade applied to every clip after camera matching.">Colour look</label>
                             <select id="colorLook" name="colorLook">
@@ -384,9 +410,11 @@
                       <div class="adv-section">
                         <h3>Sound</h3>
                         <div class="checks">
-                          <label class="check"><input id="snapToSpeech" name="snapToSpeech" type="checkbox" checked> Finish sentences before cutting</label>
+                          <label class="check"><input id="snapToSpeech" name="snapToSpeech" type="checkbox" checked> Start and finish sentences before cutting</label>
                           <label class="check"><input id="voiceEnhance" name="voiceEnhance" type="checkbox" checked> Clean up voices</label>
                           <label class="check"><input id="audioMastering" name="audioMastering" type="checkbox" checked> Even out loudness</label>
+                          <label class="check" title="Measures how loud each person's voice is and matches them, so a quiet speaker comes out as clear as a loud one. Measured on your computer, nothing is uploaded."><input id="voiceLevelling" name="voiceLevelling" type="checkbox"> Match voice levels between clips</label>
+                          <label class="check" title="Turns the music down just before someone starts speaking and brings it back when they finish, using the words the app has already recognised."><input id="musicDuckSpeech" name="musicDuckSpeech" type="checkbox"> Turn music down while someone speaks</label>
                           <label class="check" title="Cuts low-frequency wind roar common on action-cam and drone audio."><input id="windReduction" name="windReduction" type="checkbox"> Reduce wind noise</label>
                           <label class="check" title="Neural noise removal tuned for voices. Off by default because it also strips music and ambience."><input id="speechDenoise" name="speechDenoise" type="checkbox"> Neural voice denoise (removes background sound)</label>
                           <label class="check" title="Smooths camera shake using two analysis passes per clip, so the render takes about twice as long. Steady footage is left looking the same."><input id="stabilize" name="stabilize" type="checkbox"> Stabilise camera shake (slower)</label>
