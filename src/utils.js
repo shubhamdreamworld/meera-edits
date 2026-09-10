@@ -134,8 +134,13 @@ export async function ensureDirectory(dirPath) {
   await fs.mkdir(dirPath, { recursive: true });
 }
 
+// For ffmpeg's CONCAT DEMUXER list file. Its parser copies bytes verbatim
+// inside a single-quoted run, so a backslash is not an escape there: an
+// apostrophe has to close the quote, appear escaped outside it, and reopen.
+// This is deliberately NOT the same as escapeFilterPath in render.js, which
+// serves the filtergraph parser; the two conventions must not be merged.
 export function concatFilePath(filePath) {
-  return filePath.replace(/\\/g, '/').replace(/'/g, "\\'");
+  return filePath.replace(/\\/g, '/').replace(/'/g, "'\\''");
 }
 
 export function uniqueId(prefix = 'job') {

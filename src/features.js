@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { runProcess, isAborted, abortError, probeJson } from './ffmpeg.js';
+import { runProcess, isAborted, abortError, probeJson, trackChild } from './ffmpeg.js';
 import { frameStats, frameDelta, computeHashFromFrame, FRAME_WIDTH, FRAME_HEIGHT, FRAME_SIZE } from './analyzer.js';
 import { embedClipFrames, isClipAvailable } from './clip.js';
 import { openAnalysisCache } from './cache.js';
@@ -109,6 +109,13 @@ async function decodeChunk(video, tools, plan, chunk, options) {
   if (isAborted()) throw abortError();
   const result = await new Promise((resolve, reject) => {
     const child = spawn(tools.ffmpegPath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Without this, Stop could not kill the decode: it kept running to the end.
+    const untrack = trackChild(child);
+    const abortPoll = setInterval(() => {
+      if (isAborted()) {
+        try { child.kill(); } catch { /* already gone */ }
+      }
+    }, 250);
     const stdout = [];
     let stderr = '';
     const timer = setTimeout(() => {
@@ -120,9 +127,11 @@ async function decodeChunk(video, tools, plan, chunk, options) {
       // cannot grow memory on hour-long inputs.
       if (stderr.length < 64 * 1024 * 1024) stderr += data.toString('utf8');
     });
-    child.on('error', (error) => { clearTimeout(timer); reject(error); });
+    child.on('error', (error) => { clearTimeout(timer); clearInterval(abortPoll); untrack(); reject(error); });
     child.on('close', (code) => {
       clearTimeout(timer);
+      clearInterval(abortPoll);
+      untrack();
       if (isAborted()) return reject(abortError());
       if (code !== 0) return reject(new Error(`ffmpeg feature pass failed (exit ${code}): ${stderr.split('\n').filter((line) => /error|invalid|fail/i.test(line)).slice(-3).join(' | ').slice(0, 300)}`));
       resolve({ gray: Buffer.concat(stdout), stderr });

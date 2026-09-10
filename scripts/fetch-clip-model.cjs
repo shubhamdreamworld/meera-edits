@@ -15,7 +15,7 @@ const crypto = require('node:crypto');
 const https = require('node:https');
 
 const DEST = path.resolve(__dirname, '..', 'models', 'builtin', 'clip', 'vision_model_int8.onnx');
-const URL = 'https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_int8.onnx';
+const MODEL_URL = 'https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_int8.onnx';
 const SHA256 = '0ab0c1b3ace708e539633af1744d5a95247fe4e14d3e08ff197ef82a6cb9bd93';
 const BYTES = 88648877;
 
@@ -61,7 +61,7 @@ function download(url, dest, redirects = 0) {
     return;
   }
   console.log('Fetching CLIP vision model (~85 MB)…');
-  await download(URL, DEST);
+  await download(MODEL_URL, DEST);
   const size = fs.statSync(DEST).size;
   const digest = sha256(DEST);
   if (size !== BYTES || digest !== SHA256) {

@@ -28,10 +28,10 @@ export function createRunLog(inputPath, config = {}) {
     const stat = fs.existsSync(resolved) ? fs.statSync(resolved) : null;
     const dir = stat && stat.isFile() ? path.dirname(resolved) : resolved;
     // Never create a folder for a path the user mistyped: the run is about to
-  // fail with "no videos found", and an empty folder with a log in it is worse
-  // than no log.
-  if (!fs.existsSync(dir)) return null;
-    target = path.join(dir, LOG_FILE_NAME);
+    // fail with a readable "no videos found", and an empty folder with a log
+    // inside it is worse than no log. Fall through with target = null, which
+    // makes logging a no-op; returning null here would crash every caller.
+    target = fs.existsSync(dir) ? path.join(dir, LOG_FILE_NAME) : null;
   } catch {
     target = null;
   }

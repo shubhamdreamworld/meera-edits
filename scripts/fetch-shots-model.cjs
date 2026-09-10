@@ -19,7 +19,7 @@ const https = require('node:https');
 
 const FILE_NAME = 'transnetv2.onnx';
 const DEST = path.resolve(__dirname, '..', 'models', 'builtin', 'shots', FILE_NAME);
-const URL = `https://huggingface.co/elya5/transnetv2/resolve/main/${FILE_NAME}`;
+const MODEL_URL = `https://huggingface.co/elya5/transnetv2/resolve/main/${FILE_NAME}`;
 const SHA256 = 'c4d54a682bace32f25136ef83ca2c9d403e8f8193775efeb995172a0d95a8e0c';
 const BYTES = 31250929;
 const ATTEMPTS = 4;
@@ -86,7 +86,7 @@ async function downloadWithRetries(url, dest) {
     return;
   }
   console.log(`Fetching TransNetV2 shot model ${FILE_NAME} (~${Math.round(BYTES / 1e6)} MB)…`);
-  await downloadWithRetries(URL, DEST);
+  await downloadWithRetries(MODEL_URL, DEST);
   const size = fs.statSync(DEST).size;
   const digest = sha256(DEST);
   if (size !== BYTES || digest !== SHA256) {

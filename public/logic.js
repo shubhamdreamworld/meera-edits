@@ -98,6 +98,11 @@ const on = (value) => value === true || value === 'on' || value === 'true';
 
 // Form values (name -> string | boolean) to the job config the pipeline takes.
 // How many separate files a run will export.
+export function reviewWillHappen(values = {}, { desktop = false } = {}) {
+  const on = (value) => value === true || value === 'on' || value === 'true';
+  return Boolean(desktop) && on(values.timelineEdit) && enabledVariantCount(values) < 2;
+}
+
 export function enabledVariantCount(values = {}) {
   return ['variantYoutube', 'variantShorts', 'variantSquare', 'variantInstagram', 'variantTeaser', 'variantBroll']
     .filter((key) => values[key] === true || values[key] === 'on' || values[key] === 'true').length;
@@ -444,10 +449,13 @@ export function parseBrief(input) {
   let seconds = null;
   const secondsMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:-|\s)?\s*(sec|secs|second|seconds|s)\b/);
   const minutesMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:-|\s)?\s*(min|mins|minute|minutes)\b/);
-  // "2 minutes 30 seconds" is both, not either.
-  if (minutesMatch || secondsMatch) {
-    seconds = (minutesMatch ? Number(minutesMatch[1]) * 60 : 0) + (secondsMatch ? Number(secondsMatch[1]) : 0);
-  }
+  // "2 minutes 30 seconds" is one length, so add them only when they appear
+  // together in that order; otherwise a minutes figure that describes the
+  // FOOTAGE would be added to the requested length.
+  const combined = text.match(/(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes)\s*(?:and\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b/);
+  if (combined) seconds = Number(combined[1]) * 60 + Number(combined[2]);
+  else if (secondsMatch) seconds = Number(secondsMatch[1]);
+  else if (minutesMatch) seconds = Number(minutesMatch[1]) * 60;
   else if (/half a minute/.test(text)) seconds = 30;
   else if (/(one|a) minute\b/.test(text)) seconds = 60;
   else if (/under a minute|less than a minute/.test(text)) seconds = 60;

@@ -489,10 +489,17 @@ function mergeTimelineEdits(baseTimeline = [], editTimeline = [], rejected = [])
     };
   });
 
+  // Drop the tombstones of clips the user added back and then undid. Keeping
+  // them made this list longer than the review screen's, so the next restored
+  // clip's edits landed on a tombstone: the undone clip came back and the new
+  // one vanished.
+  const withoutTombstones = result.filter((segment) => !(segment.restored && segment.editRemoved));
+  const compacted = withoutTombstones.map((segment, index) => ({ ...segment, editIndex: index }));
+
   // Dragging clips on the review screen changes their order; keep it.
-  const ordered = result.some((segment) => Number.isFinite(Number(segment.editOrder)));
-  if (!ordered) return result;
-  return result
+  const ordered = compacted.some((segment) => Number.isFinite(Number(segment.editOrder)));
+  if (!ordered) return compacted;
+  return compacted
     .map((segment, position) => ({ segment, position }))
     .sort((a, b) => {
       const orderA = Number.isFinite(Number(a.segment.editOrder)) ? Number(a.segment.editOrder) : a.position;

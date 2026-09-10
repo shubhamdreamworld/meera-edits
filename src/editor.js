@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { checkTools, resolveFfmpegPath, resolveFfprobePath } from './ffmpeg.js';
+import { checkTools, resolveFfmpegPath, resolveFfprobePath, killActiveProcesses } from './ffmpeg.js';
 import { discoverVideos } from './metadata.js';
 import { renderTimeline } from './render.js';
 import { normalizeCaptionLanguage, normalizeCaptionStyle, areCaptionsAvailable, transcribeClip } from './captions.js';
@@ -860,7 +860,11 @@ function resolveAutoTarget(config, videos, onLog) {
   // targetMode becomes 'fixed': the length is now decided, and a second pass
   // through normalizeConfig (every variant of a multi-export run) must not
   // reset it to the default.
-  return { ...config, durationMode: 'target', targetMode: 'fixed', targetDuration: target };
+  // targetMinutes must go too: it is the raw key normalizeConfig re-reads,
+  // and leaving it as 'auto' put every variant back to the 90 s default.
+  const resolved = { ...config, durationMode: 'target', targetMode: 'fixed', targetDuration: target };
+  delete resolved.targetMinutes;
+  return resolved;
 }
 
 function throwIfAborted() {
@@ -1687,8 +1691,13 @@ export function timelineFromOverride(config, videos, onLog = () => {}) {
       fromProject: true
     });
   }
+  if (!timeline.length) {
+    // Falling through would quietly render a completely different automatic
+    // edit and hand it to the user as their project.
+    throw new Error(`None of this project's ${entries.length} clip${entries.length === 1 ? '' : 's'} could be found in ${config.input}. Point Meera at the folder that holds them.`);
+  }
   onLog(`Saved project: ${timeline.length} clip${timeline.length === 1 ? '' : 's'} restored${missing ? `, ${missing} skipped because the source file is no longer in the folder` : ''}.`);
-  return timeline.length ? timeline : null;
+  return timeline;
 }
 
 function publicSegment(segment) {
@@ -1727,7 +1736,9 @@ function publicSegment(segment) {
 // here means the render transcribes the mixed cut as before.
 async function attachClipTranscripts(timeline, tools, config, onLog) {
   if (!areCaptionsAvailable()) return;
-  const candidates = timeline.filter((segment) => segment.hasAudio && !segment.isRecap);
+  // A segment that already carries a transcript keeps it: it was either
+  // recognised earlier in this run, or hand-corrected and saved in a project.
+  const candidates = timeline.filter((segment) => segment.hasAudio && !segment.isRecap && !Array.isArray(segment.captions));
   if (!candidates.length) return;
   const useVad = isVadAvailable() && config.useVad !== false;
   let checked = 0;
@@ -2300,6 +2311,14 @@ export async function runConfiguredEdit(rawConfig, callbacks = {}) {
     runLog.finish('failed', error?.message || '');
     throw error;
   } finally {
+    // Give the stages that are unwinding a moment to see the abort before the
+    // flag is cleared; otherwise their next runProcess call passes the guard
+    // and starts a fresh ffmpeg after the job has reported it stopped.
+    if (isAborted()) {
+      killActiveProcesses();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      killActiveProcesses();
+    }
     setAbortSignal(null);
   }
 }
@@ -2454,6 +2473,7 @@ export async function runAutoEditMulti(rawConfig, callbacks = {}) {
     }
     if (!overrideTimeline) timeline = await snapTimelineToSpeechEnds(timeline, tools, config, onLog);
     if (config.captions === true) await attachClipTranscripts(timeline, tools, config, onLog);
+    if (overrideTimeline) onLog('Saved project: cut points kept exactly as saved.');
     timeline = await alignReelToMusic(timeline, tools, config, onLog);
     timeline = removeDuplicateTimelineFootage(timeline, onLog);
     timeline = removeConsecutiveSimilar(timeline, config, onLog);

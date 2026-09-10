@@ -5,7 +5,7 @@ import {
   overallPercent, friendlyStatus, etaText, screenForJob,
   bucketFor, BUCKET_LABELS, outputsOf, primaryResult,
   fileName, folderName, formatClock, formatPrecise, escapeHtml,
-  defaultOutputFor, suggestCaptionCopy, parseBrief
+  defaultOutputFor, suggestCaptionCopy, parseBrief, reviewWillHappen
 } from './logic.js';
 import { initI18n } from './i18n.js';
 
@@ -61,7 +61,15 @@ function showScreen(name) {
     button.classList.toggle('current', button.dataset.step === name);
     button.classList.toggle('done', index < currentIndex);
     // Start and Brief are always reachable; the job screens only while relevant.
-    const reachable = index <= 1 || (index === 2 && state.jobId && state.screen !== 'done') || (index === 3 && name === 'review') || (index === 4 && state.lastResult);
+    // Review stays reachable for as long as the job is actually waiting for
+    // it, not just while it happens to be on screen: the main process blocks
+    // until the review is confirmed, so a user who wandered off must be able
+    // to walk back.
+    const reviewPending = Boolean(state.jobId) && state.lastJobStatus === 'timeline-edit' && state.reviewSubmittedFor !== state.jobId;
+    const reachable = index <= 1
+      || (index === 2 && state.jobId && state.screen !== 'done')
+      || (index === 3 && (name === 'review' || reviewPending))
+      || (index === 4 && state.lastResult);
     button.disabled = !reachable;
   });
   main.scrollTop = 0;
@@ -193,7 +201,9 @@ function updateContract() {
     youtube: values.variantYoutube, shorts: values.variantShorts, square: values.variantSquare, instagram: values.variantInstagram, teaser: values.variantTeaser, broll: values.variantBroll
   } : {}).filter(([, on]) => on).length || 1;
   const target = values.output ? fileName(values.output) : 'a file next to your footage';
-  const review = desktop && values.timelineEdit ? ', with a review before rendering' : '';
+  // Must match buildJobConfig exactly: a run that exports several files has
+  // no review, and saying otherwise twice was simply untrue.
+  const review = reviewWillHappen(values, { desktop: Boolean(desktop) }) ? ', with a review before rendering' : '';
   $('#contract').textContent = `${goal.label}, ${length}, ${outputs > 1 ? `${outputs} files` : 'one file'} saved as ${target}${review}.`;
   $('#start-folder').textContent = values.input ? `Folder: ${values.input}` : '';
   $('#start-continue').textContent = values.input ? `Continue with ${folderName(values.input)}` : 'Continue without a folder';
@@ -592,7 +602,7 @@ function renderRunSummary(values) {
     ['Saves as', values.output],
     ['Music', values.musicMode === 'off' ? 'None' : values.musicMode === 'full' ? 'Throughout' : 'Quiet parts only'],
     ['Captions', values.captions ? (values.captionsTranslate ? 'English, translated from speech' : values.captionsLanguage && values.captionsLanguage !== 'auto' ? `When there is ${captionLanguageName(values.captionsLanguage)} speech` : 'When there is speech') : 'Off'],
-    ['Review first', desktop && values.timelineEdit ? 'Yes' : 'No']
+    ['Review first', reviewWillHappen(values, { desktop: Boolean(desktop) }) ? 'Yes' : values.timelineEdit ? 'No, several files are being exported' : 'No']
   ];
   $('#run-summary').innerHTML = rows.map(([key, value]) => `<div class="kv"><span>${escapeHtml(key)}</span><strong>${escapeHtml(value)}</strong></div>`).join('');
 }
@@ -632,7 +642,9 @@ function updateLogs(job) {
 }
 
 function rememberJobStatus(job) {
+  const previous = state.lastJobStatus;
   state.lastJobStatus = job?.status || null;
+  if (previous !== state.lastJobStatus) showScreen(state.screen);
 }
 
 function updateProgress(job) {
@@ -719,19 +731,29 @@ function showStopped(title, message) {
 
 // ── Done ───────────────────────────────────────────────────────────────────
 function showDone(result) {
-  const outputs = outputsOf(result);
   const primary = primaryResult(result);
+  const failed = Array.isArray(result?.variants) ? result.variants.filter((variant) => variant?.error) : [];
+  // A failed variant still carries the path it was going to write, so filter
+  // by what actually rendered; otherwise the screen offers a missing file.
+  const outputs = outputsOf(result).filter((file, index) => {
+    if (!Array.isArray(result?.variants)) return true;
+    const variant = result.variants[index];
+    return !variant || !variant.error;
+  });
   state.lastOutputs = outputs;
-  $('#done-title').textContent = outputs.length ? 'Your video is ready' : 'Plan finished';
-  $('#done-sub').textContent = outputs.length
-    ? `${primary?.selected?.length || 0} clips · ${primary?.selectedDurationLabel || ''}${outputs.length > 1 ? ` · ${outputs.length} files` : ''} · ${outputs[0]}`
-    : 'Nothing was rendered because "Plan only" is on. Turn it off in Advanced settings to make the video.';
+  const everythingFailed = failed.length > 0 && outputs.length === 0;
+  $('#done-title').textContent = everythingFailed
+    ? (failed.length === 1 ? 'The export failed' : 'Every export failed')
+    : outputs.length ? 'Your video is ready' : 'Plan finished';
+  $('#done-sub').textContent = everythingFailed
+    ? `${failed.map((variant) => variant.name || variant.key).join(', ')} could not be rendered. Open Details on the working screen for the reason.`
+    : outputs.length
+      ? `${primary?.selected?.length || 0} clips · ${primary?.selectedDurationLabel || ''}${outputs.length > 1 ? ` · ${outputs.length} files` : ''} · ${outputs[0]}`
+      : 'Nothing was rendered because "Plan only" is on. Turn it off in Advanced settings to make the video.';
   const canOpen = Boolean(desktop) && outputs.length > 0;
   $('#open-video').hidden = !canOpen;
   $('#show-folder').hidden = !canOpen;
-
-  const failed = Array.isArray(result?.variants) ? result.variants.filter((variant) => variant?.error) : [];
-  if (failed.length) {
+  if (failed.length && outputs.length) {
     $('#done-sub').textContent += ` · ${failed.length} export${failed.length === 1 ? '' : 's'} failed: ${failed.map((variant) => variant.name || variant.key).join(', ')}`;
   }
   const selected = primary?.selected || [];
@@ -1303,6 +1325,8 @@ const te = {
   },
   transcriptEdits(segment) {
     if (!Array.isArray(segment.captions)) return null;
+    // $ returns every line; $ returns one element, so this used to discard
+    // every corrected word and throw on a clip with no recognised speech.
     const inputs = $('#trim-transcript-lines input[data-line]');
     if (!inputs.length) return segment.captions;
     return segment.captions.map((line, index) => {

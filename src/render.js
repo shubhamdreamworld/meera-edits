@@ -63,6 +63,28 @@ async function segmentCacheKey(segment, config) {
   return crypto.createHash('sha1').update(fingerprint).digest('hex');
 }
 
+// Renders that fail or are stopped never reach their own cleanup, so their
+// folders (every encoded clip, plus the assembled and mixed files) pile up.
+// Sweep anything older than a day; a folder in use is newer than that.
+async function pruneStaleRenderDirs(tempRoot) {
+  try {
+    const now = Date.now();
+    const entries = await fs.readdir(tempRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith('render-')) continue;
+      const full = path.join(tempRoot, entry.name);
+      try {
+        const stat = await fs.stat(full);
+        if (now - stat.mtimeMs > 24 * 60 * 60 * 1000) await fs.rm(full, { recursive: true, force: true });
+      } catch {
+        // Another run may be using it; leave it alone.
+      }
+    }
+  } catch {
+    // No temp root yet.
+  }
+}
+
 async function pruneSegmentCache() {
   try {
     const dir = segmentCacheDir();
@@ -257,7 +279,10 @@ async function runVideoEncode(tools, createArgs, config, onLog, options = {}) {
     // Only an encoder problem justifies giving up the GPU for the whole job;
     // a bad filter string would fail on the CPU too.
     const reason = String(error?.stderrText || error?.message || '');
-    if (!/nvenc|qsv|amf|cannot load|no capable devices|device creation failed|openencodesessionex/i.test(reason)) throw error;
+    // A filter problem would fail on the CPU too, and ffmpeg prints the
+    // encoder name in its stream tag, so a bare name is not evidence.
+    if (/error parsing filterchain|error initializing (a simple )?filtergraph|no such filter/i.test(reason)) throw error;
+    if (!/cannot load|no capable devices|device creation failed|openencodesessionex|initializeencoder failed|error initializing output stream|driver does not support/i.test(reason)) throw error;
     onLog(`GPU encoder ${encoder} failed, switching to CPU libx264 fallback.`);
     config.videoEncoder = 'libx264';
     config.gpuActive = false;
@@ -657,7 +682,7 @@ function smartZoomFilter(config, durationSeconds, fps) {
   const maxZoom = 1.04;
   const step = (maxZoom - 1) / frames;
   const res = parseResolution(config.resolution);
-  return `,zoompan=z='min(zoom+${step.toFixed(6)}\\,${maxZoom})':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${res.width}x${res.height}:fps=${fps}`;
+  return `,zoompan=z='min(pzoom+${step.toFixed(6)}\\,${maxZoom})':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${res.width}x${res.height}:fps=${fps}`;
 }
 
 // Content-aware reframe: crop a target-shaped window at the salient horizontal
@@ -675,27 +700,20 @@ function reframeCropFilter(config, reframeOffsetX, resolution) {
 
 // vidstab reads its transforms file as a filter option, so the path needs the
 // same escaping as the subtitles filter: forward slashes and an escaped colon.
-function escapeFilterPath(filePath) {
-  return String(filePath)
-    .replace(/\\/g, '/')
-    .replace(/:/g, '\\:')
-    // The value is wrapped in single quotes, so an apostrophe in a folder name
-    // ("D:\Shubham's edits") has to close and reopen the quoted run.
-    .replace(/'/g, "'\\\\''");
-}
-
 // Pass 2 of ffmpeg's vidstab: apply the camera-motion transforms measured in
 // pass 1, smoothing over 15 frames, cropping the wobble edge away with a light
 // zoom, and restoring a little sharpness lost to the resampling.
-function stabilizeFilter(transformsPath) {
-  if (!transformsPath) return '';
-  // The path must be quoted: the graph parser unescapes "\:" before the
-  // option parser splits on ":", so an unquoted "C:/..." ends at the drive.
-  return `vidstabtransform=input='${escapeFilterPath(transformsPath)}':zoom=1:optzoom=1:smoothing=15:interpol=bicubic,unsharp=5:5:0.6:3:3:0.3,`;
+// `transformsName` is a BARE FILE NAME inside the render's temp folder, and
+// the caller must run ffmpeg with that folder as its working directory. A full
+// path cannot be used: ffmpeg silently drops an apostrophe from a vidstab
+// option under every escaping that was measured.
+function stabilizeFilter(transformsName) {
+  if (!transformsName) return '';
+  return `vidstabtransform=input=${transformsName}:zoom=1:optzoom=1:smoothing=15:interpol=bicubic,unsharp=5:5:0.6:3:3:0.3,`;
 }
 
 // Pass 1: measure the shake. Runs on the clip's window only.
-async function detectStabilizeTransforms(segment, transformsPath, tools) {
+async function detectStabilizeTransforms(segment, tempDir, transformsName, tools) {
   await runProcess(tools.ffmpegPath, [
     '-hide_banner',
     '-v',
@@ -710,12 +728,16 @@ async function detectStabilizeTransforms(segment, transformsPath, tools) {
     '-vf',
     // fileformat=ascii: the binary transforms file this build writes cannot be
     // read back by vidstabtransform ("Cannot parse localmotion").
-    `${orientationFixFilter(segment.correctionRotation)}vidstabdetect=shakiness=6:accuracy=9:stepsize=6:fileformat=ascii:result='${escapeFilterPath(transformsPath)}'`,
+    `${orientationFixFilter(segment.correctionRotation)}vidstabdetect=shakiness=6:accuracy=9:stepsize=6:fileformat=ascii:result=${transformsName}`,
     '-f',
     'null',
     '-'
-  ], { collectStdout: false, collectStderr: true, timeoutMs: 1_800_000 });
-  return transformsPath;
+  ], { collectStdout: false, collectStderr: true, timeoutMs: 1_800_000, cwd: tempDir });
+  // Written where the working directory points, so confirm it really arrived.
+  if (!existsSync(path.join(tempDir, transformsName))) {
+    throw new Error('vidstab did not write its transforms file.');
+  }
+  return transformsName;
 }
 
 // Only clips that actually shake are stabilised: steady footage gains nothing
@@ -815,7 +837,7 @@ async function renderSegment(segment, index, tempDir, tools, config, onLog) {
   let stabilizeTransforms = null;
   if (segmentWantsStabilize(segment, config)) {
     try {
-      stabilizeTransforms = await detectStabilizeTransforms(segment, path.join(tempDir, `${String(index + 1).padStart(4, '0')}.trf`), tools);
+      stabilizeTransforms = await detectStabilizeTransforms(segment, tempDir, `${String(index + 1).padStart(4, '0')}.trf`, tools);
     } catch (error) {
       if (error?.aborted) throw error;
       onLog(`Stabilisation skipped for clip ${index + 1} (${summarizeRenderError(error)}).`);
@@ -913,6 +935,8 @@ async function renderSegment(segment, index, tempDir, tools, config, onLog) {
 
   await runVideoEncode(tools, args, config, onLog, {
     timeoutMs: 1_800_000,
+    // The stabilisation transforms file is referenced by bare name.
+    cwd: tempDir,
     onLog: (message) => {
       if (isReportableFfmpegLine(message)) onLog(message);
     }
@@ -1014,7 +1038,7 @@ async function mixMusic(videoPath, musicPath, outputPath, duration, tools, confi
     '-i',
     musicPath,
     '-filter_complex',
-    `[0:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=1,asplit=2[speechmix][speechkey];[1:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,${musicVolumeFilter(config, 0.12)},afade=t=in:st=0:d=1.2,afade=t=out:st=${fadeStart}:d=2[music];[music][speechkey]sidechaincompress=threshold=0.02:ratio=11:attack=12:release=250[duck];[speechmix][duck]amix=inputs=2:duration=first:dropout_transition=2[a]`,
+    `[0:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=1,asplit=2[speechmix][speechkey];[1:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,${musicVolumeFilter(config, 0.12)},afade=t=in:st=0:d=1.2,afade=t=out:st=${fadeStart}:d=2[music];[music][speechkey]sidechaincompress=threshold=0.02:ratio=11:attack=12:release=250[duck];[speechmix][duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a]`,
     '-map',
     '0:v:0',
     '-map',
@@ -1054,7 +1078,7 @@ async function addAmbientAudio(videoPath, outputPath, duration, tools, config, o
     '-i',
     'aevalsrc=(sin(2*PI*196*t)*0.055+sin(2*PI*246.94*t)*0.045+sin(2*PI*293.66*t)*0.035+sin(2*PI*392*t)*0.025)*(0.72+0.28*sin(2*PI*0.07*t)):sample_rate=48000',
     '-filter_complex',
-    `[0:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=1,asplit=2[speechmix][speechkey];[1:a]aformat=channel_layouts=stereo,lowpass=f=4200,highpass=f=70,${musicVolumeFilter(config, 0.16)},afade=t=in:st=0:d=1.2,afade=t=out:st=${fadeStart}:d=2[music];[music][speechkey]sidechaincompress=threshold=0.02:ratio=9:attack=12:release=250[duck];[speechmix][duck]amix=inputs=2:duration=first:dropout_transition=2,alimiter=limit=0.95,aresample=48000[a]`,
+    `[0:a]aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS,volume=1,asplit=2[speechmix][speechkey];[1:a]aformat=channel_layouts=stereo,lowpass=f=4200,highpass=f=70,${musicVolumeFilter(config, 0.16)},afade=t=in:st=0:d=1.2,afade=t=out:st=${fadeStart}:d=2[music];[music][speechkey]sidechaincompress=threshold=0.02:ratio=9:attack=12:release=250[duck];[speechmix][duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95,aresample=48000[a]`,
     '-map',
     '0:v:0',
     '-map',
@@ -1128,7 +1152,7 @@ function mergeRanges(ranges, gapSeconds = 1.5) {
   return merged;
 }
 
-function detectAutoMusicRanges(selectedSegments, renderedDurations, config, totalDuration) {
+function detectAutoMusicRanges(selectedSegments, renderedDurations, config, totalDuration, offsets = null) {
   if (!config.autoMusic) return [];
   // "Full video" mode: gentle music under the entire timeline (still ducked
   // beneath speech by the side-chain compressor in the mix step).
@@ -1137,18 +1161,23 @@ function detectAutoMusicRanges(selectedSegments, renderedDurations, config, tota
     return total > 0 ? [{ start: 0, end: total }] : [];
   }
   const pad = Math.max(0.4, ensureNumber(config.autoMusicPadSeconds, 1.2));
-  let cursor = 0;
+  // Where each clip really starts in the finished video. Transitions overlap
+  // the clips, so adding their lengths drifts later and later until a range
+  // falls past the end and is dropped, taking the music with it.
+  const starts = Array.isArray(offsets) && offsets.length === selectedSegments.length
+    ? offsets
+    : selectedSegments.map((_, index) => renderedDurations.slice(0, index).reduce((sum, value) => sum + (Number(value) || 0), 0));
   const ranges = [];
   for (let index = 0; index < selectedSegments.length; index += 1) {
     const segment = selectedSegments[index];
     const duration = Math.max(0, Number(renderedDurations[index] || segment.duration || 0));
+    const cursor = Number(starts[index]) || 0;
     if (segment.musicNeeded) {
       ranges.push({
         start: Math.max(0, cursor - pad),
         end: Math.min(totalDuration || cursor + duration + pad, cursor + duration + pad)
       });
     }
-    cursor += duration;
   }
   return mergeRanges(ranges).slice(0, 80);
 }
@@ -1416,6 +1445,7 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
 
   const outputPath = path.resolve(config.output || path.join(process.cwd(), 'output', 'meera-edits.mp4'));
   const tempRoot = path.resolve(config.tempDir || path.join(os.tmpdir(), 'meera-edits'));
+  await pruneStaleRenderDirs(tempRoot);
   const tempDir = path.join(tempRoot, uniqueId('render'));
   await ensureDirectory(tempDir);
 
@@ -1560,7 +1590,7 @@ export async function renderTimeline(selectedSegments, tools, config, callbacksO
 
   let currentPath = assembledPath;
   if (config.autoMusic) {
-    const autoMusicRanges = detectAutoMusicRanges(renderSegments, renderedDurations, config, totalDuration);
+    const autoMusicRanges = detectAutoMusicRanges(renderSegments, renderedDurations, config, totalDuration, timelineOffsets(renderedDurations, config, requestedTransition));
     config.autoMusicRanges = autoMusicRanges;
     if (autoMusicRanges.length) {
       const seconds = autoMusicRanges.reduce((sum, range) => sum + (range.end - range.start), 0);

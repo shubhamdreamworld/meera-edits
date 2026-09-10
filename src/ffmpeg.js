@@ -62,6 +62,14 @@ export function isAborted() {
   return Boolean(activeAbortSignal?.aborted);
 }
 
+// Modules that spawn ffmpeg themselves (the analysis decode) register their
+// child here, so Stop can actually kill it.
+export function trackChild(child) {
+  if (!child) return () => {};
+  activeChildren.add(child);
+  return () => activeChildren.delete(child);
+}
+
 export function killActiveProcesses() {
   for (const child of activeChildren) {
     try {
