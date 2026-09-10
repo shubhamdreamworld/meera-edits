@@ -1,6 +1,6 @@
 {
   "name": "meera-edits",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Meera Edits is an offline desktop video editor that sorts footage by recorded time, filters weak clips, and exports polished variants with ffmpeg.",
   "author": {
     "name": "Shubham Dreamworld"
