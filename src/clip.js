@@ -1,4 +1,5 @@
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runProcess } from './ffmpeg.js';
@@ -33,6 +34,7 @@ const STD = [0.26862954, 0.26130258, 0.27577711];
 
 let sessionPromise = null;
 let promptsCache = null;
+let tagBankSignatureCache;
 
 function assetPath(...parts) {
   const sourceDir = path.dirname(fileURLToPath(import.meta.url));
@@ -79,15 +81,21 @@ async function loadSession() {
 
 // Batched embedding of many 224x224 rgb24 frames: one session.run per batch of
 // 16 (dynamic batch dimension). Measured 6.6 ms/frame batched vs 10.6 ms at
-// batch 1 on the i7-14700. Returns per-frame embeddings, quality, people and
-// scene tags.
+// batch 1 on the i7-14700. Returns per-frame embeddings, quality and people.
+//
+// Tags are deliberately NOT computed here. They are a softmax over a bank of
+// text prompts that is edited far more often than this model is, and whatever
+// this function returns gets cached alongside a full decode of the source. Any
+// tag computed at this point would still be served, unchanged, months after the
+// prompt bank moved on. The embedding is the expensive, prompt-independent
+// part; labels are derived from it at load time instead (see features.js).
 export const EMBED_BATCH = 16;
 export async function embedClipFrames(frames, options = {}) {
   const { ort, session } = await loadSession();
   const prompts = loadPrompts();
   const inputName = session.inputNames[0];
   const outputName = session.outputNames[0];
-  const out = { embeddings: [], quality: [], people: [], tags: [] };
+  const out = { embeddings: [], quality: [], people: [] };
   for (let offset = 0; offset < frames.length; offset += EMBED_BATCH) {
     const batch = frames.slice(offset, offset + EMBED_BATCH);
     const data = new Float32Array(batch.length * MODEL_BYTES);
@@ -103,7 +111,6 @@ export async function embedClipFrames(frames, options = {}) {
       out.quality.push(Number.isFinite(q) ? Math.round(q * 1000) / 1000 : null);
       const p = peopleScore(emb, prompts);
       out.people.push(Number.isFinite(p) ? Math.round(p * 1000) / 1000 : null);
-      out.tags.push(sceneTagScores(emb, prompts, 3).map((tag) => ({ ...tag, score: Math.round(tag.score * 1000) / 1000 })));
     }
     if (options.onProgress) options.onProgress(Math.min(frames.length, offset + batch.length), frames.length);
   }
@@ -206,6 +213,114 @@ export function hasSceneTags() {
   }
 }
 
+// Object tags: what is actually in the shot — a dog, a plate of food, a cow, an
+// auto rickshaw. A SECOND softmax, entirely separate from the scene one above.
+//
+// Two reasons for a separate bank rather than more scene labels. A softmax is
+// zero-sum, so every label added to the scene bank takes probability from the
+// 42 already there and pushes them below the thresholds chapters and titles are
+// tuned against. And these labels answer a different question: "beach" belongs
+// on a chapter card, "dog" does not.
+//
+// The bank includes SINK prompts that carry no label ("a photo of the inside of
+// a car", "a blurry dark photo"). They never appear in the result; they exist
+// so a frame holding none of these objects has somewhere for its probability to
+// go. Without them the softmax must hand every frame to whichever label is
+// least wrong, which is how "food" lands on a bonfire.
+//
+// Only labels that clear their OWN `min` are returned. The labels are not
+// equally trustworthy and a single global threshold would either let the weak
+// ones through or silence the strong ones.
+export function objectTagScores(embedding, prompts, options = {}) {
+  const objects = Array.isArray(prompts?.objects) ? prompts.objects : [];
+  if (!objects.length) return [];
+  const sinks = Array.isArray(prompts.objectSinks) ? prompts.objectSinks : [];
+  const scale = Number(prompts.logitScale) || 100;
+  const logits = objects.map((object) => scale * cosine(embedding, object.emb));
+  for (const sink of sinks) logits.push(scale * cosine(embedding, sink.emb));
+  const max = Math.max(...logits);
+  const exps = logits.map((value) => Math.exp(value - max));
+  const sum = exps.reduce((s, v) => s + v, 0) || 1;
+  // A caller that wants the whole distribution (calibration, tests) asks for it;
+  // everything in the app wants only what it is allowed to say out loud.
+  const everything = options.all === true;
+  return objects
+    .map((object, index) => {
+      const min = Number.isFinite(Number(object.min)) ? Number(object.min) : 0.45;
+      const entry = { id: object.id, score: Math.round((exps[index] / sum) * 1000) / 1000, min };
+      if (object.provisional === true) entry.provisional = true;
+      return entry;
+    })
+    .filter((entry) => everything || entry.score >= entry.min)
+    .sort((a, b) => b.score - a.score);
+}
+
+export function hasObjectTags() {
+  try {
+    const objects = loadPrompts().objects;
+    return Array.isArray(objects) && objects.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+// The object label ids, for the few places that have to tell an object apart
+// from a scene by id alone -- a clip restored from the skipped list carries
+// plain strings with no `group` to go on. Empty when the bank is missing,
+// which leaves those callers exactly as they behaved before it existed.
+export function objectTagIds() {
+  try {
+    const objects = loadPrompts().objects;
+    return Array.isArray(objects) ? objects.map((object) => String(object.id)) : [];
+  } catch {
+    return [];
+  }
+}
+
+// The one place both pipeline paths turn an embedding into labels, so the
+// single-pass and the fallback path can never disagree about what a frame is.
+export function tagsForEmbedding(embedding, prompts = null) {
+  let bank = prompts;
+  if (!bank) {
+    try {
+      bank = loadPrompts();
+    } catch {
+      return { scenes: [], objects: [] };
+    }
+  }
+  return {
+    scenes: sceneTagScores(embedding, bank, 3).map((tag) => ({ ...tag, score: Math.round(tag.score * 1000) / 1000 })),
+    objects: objectTagScores(embedding, bank)
+  };
+}
+
+// A short digest of the tag banks, for the analysis cache to store beside the
+// values it derived from them. prompts.json is a developer-editable input:
+// without this, editing a label and re-running quietly serves labels scored
+// against the previous bank and the edit looks like it did nothing.
+export function tagBankSignature() {
+  if (tagBankSignatureCache !== undefined) return tagBankSignatureCache;
+  try {
+    const prompts = loadPrompts();
+    const hash = crypto.createHash('sha1');
+    hash.update(String(prompts.promptsVersion ?? 1));
+    for (const key of ['scenes', 'objects', 'objectSinks']) {
+      const bank = Array.isArray(prompts[key]) ? prompts[key] : [];
+      hash.update(`|${key}:${bank.length}`);
+      for (const item of bank) {
+        hash.update(`|${item.id ?? item.text ?? ''}|${item.min ?? ''}|${item.provisional ? 'p' : ''}|`);
+        hash.update(Buffer.from(Float64Array.from(Array.isArray(item.emb) ? item.emb : []).buffer));
+      }
+    }
+    tagBankSignatureCache = hash.digest('hex').slice(0, 16);
+  } catch {
+    // No prompt file (Lite build, or a stripped install): nothing derives from
+    // a bank that is not there, so there is nothing to invalidate.
+    tagBankSignatureCache = null;
+  }
+  return tagBankSignatureCache;
+}
+
 // Same signature/return shape as scoreLocalAiCandidate in ai.js, so the analyzer
 // can swap backbones transparently. `score` is the CLIP quality score; the
 // 512-d image embedding replaces the MobileNet fingerprint for similarity.
@@ -272,7 +387,7 @@ export async function scoreClipCandidate(candidate, tools) {
     : null;
   // Tags from the averaged embedding: stable across the three frames, and one
   // softmax instead of three.
-  const tags = sceneTagScores(embedding, prompts, 3).map((tag) => ({ ...tag, score: Math.round(tag.score * 1000) / 1000 }));
+  const { scenes: tags, objects } = tagsForEmbedding(embedding, prompts);
 
   return {
     score,
@@ -280,6 +395,7 @@ export async function scoreClipCandidate(candidate, tools) {
     content,
     people,
     tags,
+    objects,
     confidence: quality,
     margin: 0,
     frames: frameCount,

@@ -1,7 +1,7 @@
 // Meera Edits renderer. Five screens (Start, Brief, Working, Review, Done) over
 // one form; all mapping and wording logic lives in logic.js so it is testable.
 import {
-  GOALS, applyGoal, applyVariantPack, buildJobConfig,
+  GOALS, PRESET_KEYS, applyGoal, applyVariantPack, buildJobConfig,
   overallPercent, friendlyStatus, etaText, screenForJob,
   bucketFor, BUCKET_LABELS, outputsOf, primaryResult,
   fileName, folderName, formatClock, formatPrecise, escapeHtml,
@@ -160,19 +160,57 @@ function renderGoalCards() {
 }
 
 // Plain words become settings: "a 30 second reel of the beach parts with the
-// kids, hindi captions" picks the Reel type, 30 s, the beach and kids scenes,
-// people first and Hindi captions. Applied on top of the current form.
+// kids, hindi captions, no drone shots" picks the Reel type, 30 s, the beach
+// and kids scenes, people first, Hindi captions and pushes aerial shots down.
+// Applied on top of the current form.
+//
+// The settings the form had before the brief was first applied, and the keys
+// the last applied brief spoke about. Between them, taking words back OUT of
+// the brief undoes what they set: without this, deleting "no music" leaves the
+// music switched off for good while the summary stops mentioning it, which is
+// the worst of both — a setting the user cannot see and cannot undo.
+let briefBaseline = null;
+let briefTouched = [];
+
+function showBriefLine(id, sentence) {
+  const element = $(id);
+  if (!element) return;
+  element.textContent = sentence;
+  element.hidden = !sentence;
+}
+
 function applyBrief(commit) {
   const text = $('#brief-text')?.value || '';
   const parsed = parseBrief(text);
   $('#brief-summary').textContent = parsed.summary;
-  if (!commit || !text.trim()) return;
+  showBriefLine('#brief-ignored', parsed.ignoredLine);
+  showBriefLine('#brief-missing', parsed.missingLine);
+  if (!commit) return;
   const current = collectForm();
+  if (!briefBaseline) briefBaseline = { ...current };
   let next = { ...current };
-  if (parsed.values.editGoal) next = applyGoal(next, parsed.values.editGoal);
+  // A goal the brief no longer names goes back to the one the form started
+  // with, preset and all; anything else goes back value by value.
+  let goalApplied = false;
+  if (parsed.values.editGoal) { next = applyGoal(next, parsed.values.editGoal); goalApplied = true; }
+  else if (briefTouched.includes('editGoal') && briefBaseline.editGoal) { next = applyGoal(next, briefBaseline.editGoal); goalApplied = true; }
+  for (const key of briefTouched) {
+    if (key in parsed.values || !(key in briefBaseline)) continue;
+    // Delete "no music" from "a reel, no music" and the Reel's own music
+    // setting should come back, not whatever the form held before the brief
+    // was ever typed. The preset has just written those keys.
+    if (goalApplied && PRESET_KEYS.includes(key)) continue;
+    next[key] = briefBaseline[key];
+  }
   next = { ...next, ...parsed.values };
   if (parsed.values.peoplePriority !== undefined) next.peoplePriority = parsed.values.peoplePriority ? 'on' : '';
+  // Written every time, empty included, so an exclusion the user deletes from
+  // the brief really does stop being applied.
+  next.preferTags = parsed.preferTags.join(', ');
+  next.avoidTags = parsed.avoidTags.join(', ');
   applyForm(next);
+  briefTouched = parsed.touched;
+  if (!text.trim()) { briefTouched = []; briefBaseline = null; }
   renderGoalCards();
   updateContract();
   persistFormSoon();
@@ -1414,7 +1452,9 @@ const te = {
   },
 
   segmentHasTag(segment, tag) {
-    return Array.isArray(segment?.tags) && segment.tags.some((item) => (typeof item === 'string' ? item : item?.id) === tag);
+    const idOf = (item) => (typeof item === 'string' ? item : item?.id);
+    const all = [...(Array.isArray(segment?.tags) ? segment.tags : []), ...(Array.isArray(segment?.objects) ? segment.objects : [])];
+    return all.some((item) => idOf(item) === tag);
   },
   isFilteredOut(index) {
     return Boolean(this.filterTag) && !this.segmentHasTag(this.segments[index], this.filterTag);
@@ -1430,7 +1470,8 @@ const te = {
     if (!box) return;
     const counts = new Map();
     for (const segment of this.segments) {
-      for (const tag of Array.isArray(segment.tags) ? segment.tags : []) {
+      const all = [...(Array.isArray(segment.tags) ? segment.tags : []), ...(Array.isArray(segment.objects) ? segment.objects : [])];
+      for (const tag of all) {
         const id = typeof tag === 'string' ? tag : tag?.id;
         if (id) counts.set(id, (counts.get(id) || 0) + 1);
       }

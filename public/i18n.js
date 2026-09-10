@@ -119,6 +119,8 @@ export const DICTIONARY = {
   'Apply': 'लागू करें',
   'Length, format, what to favour, captions and music are read from your words and set below. Nothing is sent anywhere.':
     'आपके शब्दों से लंबाई, फ़ॉर्मैट, किसे प्राथमिकता देनी है, कैप्शन और म्यूज़िक समझकर नीचे सेट कर दिए जाते हैं। कुछ भी कहीं नहीं भेजा जाता।',
+  'Length, format, what to favour or leave out, captions and music are read from your words and set below. Nothing is sent anywhere.':
+    'आपके शब्दों से लंबाई, फ़ॉर्मैट, किसे प्राथमिकता देनी है या किसे छोड़ना है, कैप्शन और म्यूज़िक समझकर नीचे सेट कर दिए जाते हैं। कुछ भी कहीं नहीं भेजा जाता।',
   'Tell me the length, the format (Reel, full video), what to favour (beach, kids, food) and whether you want captions or music.':
     'मुझे लंबाई, फ़ॉर्मैट (Reel, पूरा वीडियो), किसे प्राथमिकता देनी है (समुद्र तट, बच्चे, खाना) और क्या आप कैप्शन या म्यूज़िक चाहते हैं, यह बताएँ।',
   'Understood: {0+}.': 'समझ गए: {0}।',
@@ -134,7 +136,24 @@ export const DICTIONARY = {
   'about {0} minutes': 'लगभग {0} मिनट',
   'about {0} minute': 'लगभग {0} मिनट',
   'favouring {0+}': '{0} को प्राथमिकता',
+  // "fewer", never "none": the scene reader keeps only its three strongest
+  // guesses per moment, so shots it read as something else still get through.
+  'fewer {0+} shots': '{0} वाले शॉट कम',
+  // The three brief lines are separate text nodes on purpose; each one has to
+  // match a pattern here on its own or the whole line stops translating.
+  'I ignored: {0+}.': 'इन्हें छोड़ दिया: {0}।',
+  'I ignored: {0+} — did you mean {1+}?': 'इन्हें छोड़ दिया: {0} — क्या आपका मतलब {1} था?',
+  'Still need: {0+}.': 'अब भी चाहिए: {0}।',
+  'the length': 'लंबाई',
+  'the format': 'फ़ॉर्मैट',
+  'whether you want captions or music': 'आपको कैप्शन या म्यूज़िक चाहिए या नहीं',
   'people first': 'लोग पहले',
+  'building up to the best': 'सबसे अच्छे पल की ओर बढ़ते हुए',
+  'scenery first': 'नज़ारे पहले',
+  'no captions': 'कैप्शन नहीं',
+  'not stabilised': 'स्थिर नहीं किया गया',
+  'title cards': 'टाइटल कार्ड',
+  'no title cards': 'टाइटल कार्ड नहीं',
   'English captions': 'अंग्रेज़ी कैप्शन',
   '{0} captions': '{0} कैप्शन',
   'captions': 'कैप्शन',
@@ -596,6 +615,7 @@ export const DICTIONARY = {
   // Why a clip was picked: the chips on each review card and the Why column on
   // the Done screen, written by describeSelection in src/analyzer.js.
   'asked for': 'आपने माँगा था',
+  'asked to leave out': 'आपने छोड़ने को कहा था',
   '1 face': '1 चेहरा',
   '{0} faces': '{0} चेहरे',
   'people': 'लोग',
@@ -716,6 +736,10 @@ export const DICTIONARY = {
   'kids': 'बच्चे', 'dog': 'कुत्ता', 'cat': 'बिल्ली', 'wildlife': 'वन्यजीव', 'concert': 'कॉन्सर्ट',
   'campfire': 'कैम्पफ़ायर', 'selfie': 'सेल्फ़ी', 'group': 'समूह', 'shopping': 'शॉपिंग', 'driving': 'ड्राइविंग',
   'screen': 'स्क्रीन',
+  // ── Object labels (review cards, skipped drawer) ────────────────────────
+  // food, dog, cat and wildlife are object labels too and are listed above.
+  'cow': 'गाय', 'bird': 'पक्षी', 'cake': 'केक', 'car': 'कार',
+  'motorcycle': 'मोटरसाइकिल', 'auto rickshaw': 'ऑटो रिक्शा', 'rickshaw': 'रिक्शा', 'flowers': 'फूल',
   // Lower-case language names as the brief summary prints them ("hindi captions").
   'english': 'अंग्रेज़ी', 'hindi': 'हिन्दी', 'marathi': 'मराठी', 'gujarati': 'गुजराती', 'punjabi': 'पंजाबी',
   'bengali': 'बांग्ला', 'tamil': 'तमिल', 'telugu': 'तेलुगु', 'urdu': 'उर्दू', 'spanish': 'स्पेनिश',

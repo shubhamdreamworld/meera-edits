@@ -57,7 +57,7 @@ export const VARIANT_PACKS = {
 };
 
 // Keys a preset is allowed to write. Anything else the user set stays put.
-const PRESET_KEYS = ['targetLength', 'outputPreset', 'performanceMode', 'recapEnabled', 'snapToSpeech', 'transitionEnabled', 'musicMode', 'captions', 'smartReframe', 'colorGrade', 'audioExcitement'];
+export const PRESET_KEYS = ['targetLength', 'outputPreset', 'performanceMode', 'recapEnabled', 'snapToSpeech', 'transitionEnabled', 'musicMode', 'captions', 'smartReframe', 'colorGrade', 'audioExcitement'];
 
 export function applyGoal(values, goal) {
   const preset = GOALS[goal] || GOALS.highlights;
@@ -186,6 +186,7 @@ export function buildJobConfig(values, { desktop = false } = {}) {
     chapterTitleCards: on(values.chapterTitleCards),
     ...(values.orderStyle ? { orderStyle: values.orderStyle } : {}),
     preferTags: String(values.preferTags || '').split(/[,\s]+/).map((tag) => tag.trim().toLowerCase()).filter(Boolean),
+    avoidTags: String(values.avoidTags || '').split(/[,\s]+/).map((tag) => tag.trim().toLowerCase()).filter(Boolean),
     aiBackbone: values.aiBackbone || 'clip',
     diversityMode: on(values.diversityMode) ? 'on' : 'off',
     voiceEnhance: on(values.voiceEnhance),
@@ -344,7 +345,7 @@ export function suggestCaptionCopy(result, { goal = 'highlights' } = {}) {
   const selected = Array.isArray(primary?.selected) ? primary.selected : [];
   const tagCounts = new Map();
   for (const segment of selected) {
-    for (const tag of Array.isArray(segment.tags) ? segment.tags : []) {
+    for (const tag of [...(Array.isArray(segment.tags) ? segment.tags : []), ...(Array.isArray(segment.objects) ? segment.objects : [])]) {
       tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
     }
   }
@@ -381,6 +382,13 @@ function capitalize(text) {
 // of the beach parts with the kids, hindi captions, no music". Deterministic:
 // keywords map to settings and to the scene tags the AI already recognises,
 // so no language model is needed and nothing leaves the PC.
+//
+// The brief is read in three passes. It is cut into clauses; each clause is
+// cut again at its first negation word into a positive head and a negative
+// tail; the rules then run over each half on its own. That forward scope is
+// what makes "mountains not city" favour mountains and leave out the city.
+// Reading the sentence as a whole favours both, and flagging the whole clause
+// negative leaves out both — this codebase shipped the first of those.
 export const SCENE_TAGS = ['beach', 'ocean', 'lake', 'river', 'waterfall', 'mountains', 'forest', 'desert', 'snow', 'countryside', 'city', 'skyline', 'village', 'road', 'market', 'temple', 'monument', 'garden', 'indoors', 'restaurant', 'hotel', 'airport', 'train', 'sunset', 'night', 'aerial', 'boat', 'swimming', 'hiking', 'sports', 'cycling', 'food', 'party', 'wedding', 'birthday', 'kids', 'dog', 'cat', 'wildlife', 'concert', 'campfire', 'selfie', 'group', 'shopping', 'driving', 'screen'];
 
 const TAG_WORDS = {
@@ -423,140 +431,519 @@ const TAG_WORDS = {
   dog: ['dog', 'dogs', 'puppy'],
   cat: ['cat', 'cats', 'kitten'],
   wildlife: ['wildlife', 'animals', 'safari', 'birds', 'elephant', 'tiger'],
+  cow: ['cow', 'cows', 'cattle', 'buffalo'],
+  bird: ['bird', 'birds', 'parrot', 'peacock'],
+  cake: ['cake', 'cakes', 'birthday cake'],
+  car: ['car', 'cars', 'the car'],
+  motorcycle: ['motorcycle', 'motorbike', 'scooter', 'scooty', 'bullet'],
+  rickshaw: ['rickshaw', 'auto rickshaw', 'tuk tuk'],
+  flowers: ['flowers', 'flower', 'blossom', 'garden flowers'],
   concert: ['concert', 'stage', 'live music', 'gig'],
   campfire: ['campfire', 'bonfire', 'camping'],
   selfie: ['selfie', 'selfies'],
   group: ['group', 'friends', 'everyone', 'family'],
   shopping: ['shopping', 'mall', 'shops'],
-  driving: ['driving', 'drive', 'car', 'cars', 'bike ride'],
+  driving: ['driving', 'drive', 'bike ride'],
   screen: ['screen recording', 'screen share', 'gameplay', 'video game']
+};
+
+// The same scenes in Hindi and in the Roman-script Hinglish people type on a
+// phone keyboard. Devanagari is safe to add wholesale: a Devanagari word can
+// never sit inside an English one. Roman transliterations are only listed
+// when they are long enough to be unmistakable — "do" (two) and "mat" (don't)
+// are left out on purpose, because they are ordinary English words too, and a
+// brief is matched word by word with no way to tell the two apart.
+const TAG_WORDS_HINDI = {
+  beach: ['samundar', 'samandar', 'kinare', 'kinara', 'समुद्र तट', 'समंदर', 'किनारे', 'किनारा'],
+  ocean: ['dariya', 'समुद्र', 'दरिया', 'लहरें'],
+  lake: ['jheel', 'झील'],
+  river: ['nadi', 'नदी'],
+  waterfall: ['jharna', 'झरना'],
+  mountains: ['pahad', 'pahaad', 'pahadon', 'पहाड़', 'पहाड़ों', 'हिमालय'],
+  forest: ['जंगल', 'पेड़'],
+  snow: ['बर्फ़', 'बर्फ'],
+  countryside: ['khet', 'खेत'],
+  city: ['shehar', 'shahar', 'शहर'],
+  village: ['gaon', 'गाँव', 'गांव'],
+  road: ['sadak', 'safar', 'सड़क', 'सफ़र', 'सफर'],
+  market: ['mela', 'मेला', 'बाज़ार', 'बाजार'],
+  temple: ['मंदिर', 'मस्जिद'],
+  monument: ['किला', 'महल'],
+  garden: ['बगीचा', 'बाग़'],
+  indoors: ['ghar', 'घर'],
+  train: ['ट्रेन', 'रेल'],
+  sunset: ['सूर्यास्त', 'सूरज'],
+  night: ['raat', 'रात'],
+  aerial: ['ड्रोन'],
+  boat: ['नाव'],
+  sports: ['खेल', 'क्रिकेट'],
+  food: ['khana', 'khaana', 'खाना', 'भोजन'],
+  party: ['diwali', 'holi', 'दिवाली', 'होली', 'पार्टी', 'नाच'],
+  wedding: ['shadi', 'vivah', 'शादी', 'विवाह', 'बारात'],
+  birthday: ['janamdin', 'janmdin', 'जन्मदिन'],
+  kids: ['bachche', 'bacche', 'bachchon', 'bachcha', 'baccha', 'बच्चे', 'बच्चों', 'बच्चा'],
+  dog: ['kutta', 'कुत्ता', 'कुत्ते'],
+  cat: ['billi', 'बिल्ली'],
+  concert: ['gaane', 'gaana', 'गाने', 'गाना'],
+  selfie: ['सेल्फ़ी', 'सेल्फी'],
+  group: ['dost', 'doston', 'दोस्त', 'दोस्तों', 'परिवार'],
+  shopping: ['शॉपिंग']
 };
 
 // A handful of the broad words above mean something else inside a longer
 // phrase, and the longer phrase wins: a "video game" is a screen recording
 // rather than a sport, "bird's eye" is a camera angle rather than wildlife,
 // and music that "matches" the cut is not a cricket match.
+// "gaana"/"gaane" mean both the soundtrack and singing on camera. Alongside a
+// negation the soundtrack is what is meant -- "bina gaane ke" is a request for
+// no music, not a request to drop the sangeet footage -- and reading it as a
+// scene would push down the very shots a wedding video is made of.
+const NO_SOUNDTRACK = /\b(bina|bagair|nahi|nahin|no|not|without|skip|avoid)\b|नहीं|बिना|मत|बग़ैर/;
+
 const NOT_THIS_SCENE = {
   game: /(video|computer|mobile|board) game|gameplay/,
   birds: /birds eye/,
-  match: /match(es)? (the |a |my |our |their )?(music|beat|beats|mood|colour|color|vibe|tone|style)/
+  match: /match(es|ing)? (the |a |my |our |their )?(music|beat|beats|mood|colour|color|vibe|tone|style)/,
+  gaane: NO_SOUNDTRACK,
+  gaana: NO_SOUNDTRACK,
+  'गाने': NO_SOUNDTRACK,
+  'गाना': NO_SOUNDTRACK
 };
 
-// Briefs are typed by hand, so "bird's-eye", "birds eye" and "bird’s eye" all
-// have to reach the same phrase.
-function flattenBrief(text) {
-  return String(text || '').replace(/['‘’]/g, '').replace(/[-_]+/g, ' ');
+// phrase -> the tags it names, built once. Looking a word up in a Map beats
+// testing ~280 regular expressions per clause, which is what the old scan did
+// once for the whole brief and would now do for every clause of it.
+const TAG_VOCAB = new Map();
+let MAX_PHRASE_WORDS = 1;
+for (const table of [TAG_WORDS, TAG_WORDS_HINDI]) {
+  for (const [tag, words] of Object.entries(table)) {
+    for (const word of words) {
+      const phrase = word.toLowerCase();
+      const existing = TAG_VOCAB.get(phrase);
+      if (existing) { if (!existing.includes(tag)) existing.push(tag); } else TAG_VOCAB.set(phrase, [tag]);
+      MAX_PHRASE_WORDS = Math.max(MAX_PHRASE_WORDS, phrase.split(' ').length);
+    }
+  }
+}
+// Single Latin words only: the typo tier compares letter by letter, which is
+// meaningless across scripts and useless for a two-word phrase.
+const TYPO_VOCAB = [...TAG_VOCAB.keys()].filter((phrase) => /^[a-z]{4,}$/.test(phrase));
+
+// ── Words the reader already accounts for ─────────────────────────────────
+// Anything in a brief that is not a scene word, not one of these, and not a
+// number is reported back to the user as ignored. Under-listing here is
+// merely noisy; over-listing hides a real misread, so this stays honest about
+// what the rules below actually look at.
+const CONTROL_WORDS = `
+reel reels short shorts vertical tiktok stories story insta instagram post feed square youtube landscape widescreen full video videos
+everything whole trip journey all complete quick rough draft wedding event ceremony function concert family kids children friends
+birthday party travel vlog holiday vacation tour best highlights highlight
+sec secs second seconds min mins minute minutes half long length duration
+people faces us everyone scenery nature shots shot parts part bit bits clip clips footage moment moments scene scenes
+music silent background captions caption subtitles subtitle translate translated
+stabilise stabilize stabilised stabilized stabilisation shaky steady smooth
+black white monochrome mono warm golden cinematic filmic film look vivid punchy colourful colorful colour color
+whatsapp size mb file
+chapters chapter title cards card
+build builds arc crescendo
+make making made want need like please thanks thank nice good great something anything nothing none some more less few lots lot
+the a an of in on at with and or but to for from my our their his her it its this that these those is are am be been into out
+over under about only just also plus then than very really mostly mainly maybe still yet as by up down off keep keeping put
+through throughout during while when where front back middle start end beginning first last next between around near
+show showing give giving get got go going come coming take taking use using add adding new old same other another each every
+ke ka ki ko mein me se saath par aur wale wali wala hisse hissa hai hain mera mere hamara hamare sab kuch bhi banao banana
+के का की को में से साथ पर और वाले वाली वाला हिस्से हिस्सा है हैं मेरे मेरा हमारे सब कुछ भी बनाओ वीडियो सेकंड मिनट ये यह वो
+`.split(/\s+/).filter(Boolean);
+
+// Forward-scope negation cues, matched as whole words. "nothing" is
+// deliberately absent: with "but" as a clause boundary, "nothing but the
+// beach" already resolves to favouring the beach, and adding it would flip
+// that to leaving the beach out.
+const NEG_CUES = new Set([
+  'no', 'not', 'nt', 'dont', 'doesnt', 'didnt', 'wont', 'cant', 'without', 'avoid', 'skip', 'skipping',
+  // "less" is not here: "less than a minute of the beach" would leave the
+  // beach out, and asking for less of something is not asking to drop it.
+  'remove', 'except', 'exclude', 'excluding', 'never', 'minus',
+  'bina', 'bagair', 'nahi', 'nahin', 'नहीं', 'बिना', 'मत', 'बग़ैर'
+]);
+
+const NUMBER_WORDS = {
+  a: 1, an: 1, one: 1, ek: 1, two: 2, three: 3, teen: 3, four: 4, char: 4, five: 5, paanch: 5, panch: 5,
+  six: 6, seven: 7, eight: 8, nine: 9, ten: 10, das: 10, eleven: 11, twelve: 12, fifteen: 15,
+  twenty: 20, thirty: 30, forty: 40, fourty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90
+};
+
+const CAPTION_LANGUAGES = { hindi: 'hi', marathi: 'mr', gujarati: 'gu', punjabi: 'pa', bengali: 'bn', tamil: 'ta', telugu: 'te', urdu: 'ur', spanish: 'es', french: 'fr', german: 'de', portuguese: 'pt', arabic: 'ar', chinese: 'zh', japanese: 'ja', english: 'en' };
+
+const KNOWN_WORDS = new Set([
+  ...CONTROL_WORDS,
+  ...Object.keys(NUMBER_WORDS),
+  ...Object.keys(CAPTION_LANGUAGES),
+  ...NEG_CUES
+]);
+for (const phrase of TAG_VOCAB.keys()) for (const word of phrase.split(' ')) KNOWN_WORDS.add(word);
+
+const GUIDANCE = 'Tell me the length, the format (Reel, full video), what to favour (beach, kids, food) and whether you want captions or music.';
+
+// ── Reading the words ─────────────────────────────────────────────────────
+// Apostrophes go before anything else looks at the text: the negation cue is
+// "dont", and "don't stabilise it" was read as a request TO stabilise until
+// the apostrophe was gone.
+function normalizeBrief(input) {
+  return String(input || '')
+    .toLowerCase()
+    .replace(/[‘’']/g, '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
-function wordIn(text, phrase) {
-  const escaped = flattenBrief(phrase).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // Plurals count: "sunsets", "beaches", "temples".
-  return new RegExp(`(^|[^a-z])${escaped}(s|es)?([^a-z]|$)`, 'i').test(flattenBrief(text));
+// Combining marks count as part of the word: without \p{M} the Devanagari
+// "बच्चों" falls apart at its own vowel signs and never matches anything.
+const TOKEN_SPLIT = /[^\p{L}\p{N}\p{M}]+/u;
+const WORD_LIKE = /^[\p{L}\p{M}]{4,}$/u;
+function tokenize(text) {
+  return text.split(TOKEN_SPLIT).filter(Boolean);
+}
+
+// Phrases whose own "and" is not a clause boundary. Splitting "black and
+// white" in half loses the look entirely.
+const KEEP_TOGETHER = ['black and white', 'and a half'];
+// Stands in for the space inside those phrases while the split runs. It has to
+// be a word character or "\band\b" still finds the "and" it is hiding, and an
+// underscore is the one word character normalizeBrief has already removed, so
+// it cannot collide with anything the user typed.
+const JOIN = '_';
+// "with" is deliberately not a boundary: "no drone with music" reads as one
+// thought, and splitting it would let the music escape the negation.
+const CLAUSE_SPLIT = /\s*(?:[,;!?।]+|\.(?!\d)|\band\b|\bbut\b|\balso\b|\bplus\b|\bjust\b|\bonly\b|\baur\b|\blekin\b|के अलावा)\s*/;
+
+function splitClauses(text) {
+  let guarded = text;
+  for (const phrase of KEEP_TOGETHER) {
+    if (guarded.includes(phrase)) guarded = guarded.split(phrase).join(phrase.replace(/ /g, JOIN));
+  }
+  return guarded.split(CLAUSE_SPLIT).map((clause) => clause.split(JOIN).join(' ').trim()).filter(Boolean);
+}
+
+// NegEx forward scope: everything before the first cue is what the user wants,
+// everything from the cue to the end of the clause is what they do not.
+function spansOf(clause) {
+  // \p{M} for the same reason TOKEN_SPLIT needs it: without combining marks
+  // "बिना" is found as the two bare letters ब and न, neither of which is a
+  // cue, so a Devanagari negation was never seen at all.
+  const finder = /[\p{L}\p{N}\p{M}]+/gu;
+  let cueAt = -1;
+  let match;
+  while ((match = finder.exec(clause))) {
+    if (NEG_CUES.has(match[0])) { cueAt = match.index; break; }
+  }
+  if (cueAt < 0) return [{ text: clause, negated: false }];
+  const spans = [];
+  const head = clause.slice(0, cueAt).trim();
+  const tail = clause.slice(cueAt).trim();
+  if (head) spans.push({ text: head, negated: false });
+  if (tail) spans.push({ text: tail, negated: true });
+  return spans;
+}
+
+// Plural and tense endings, tried only when the word itself is unknown.
+function stemsOf(word) {
+  const out = [];
+  if (word.length >= 5 && word.endsWith('ies')) out.push(`${word.slice(0, -3)}y`);
+  if (word.length >= 5 && word.endsWith('es')) out.push(word.slice(0, -2));
+  if (word.length >= 4 && word.endsWith('s')) out.push(word.slice(0, -1));
+  if (word.length >= 6 && word.endsWith('ing')) { out.push(word.slice(0, -3)); out.push(`${word.slice(0, -3)}e`); }
+  if (word.length >= 5 && word.endsWith('ed')) { out.push(word.slice(0, -2)); out.push(word.slice(0, -1)); }
+  return out;
+}
+
+function tagsForPhrase(phrase) {
+  const direct = TAG_VOCAB.get(phrase);
+  if (direct) return direct;
+  const words = phrase.split(' ');
+  const last = words[words.length - 1];
+  for (const stem of stemsOf(last)) {
+    const hit = TAG_VOCAB.get(words.length === 1 ? stem : `${words.slice(0, -1).join(' ')} ${stem}`);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// Damerau-Levenshtein, given up as soon as it passes `limit`. Bounded on
+// purpose: "beach", "peach", "reach" and "bench" all sit within two of each
+// other, so anything beyond one edit invents scene preferences.
+function editDistance(a, b, limit) {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1;
+  let previous = null;
+  let current = [];
+  for (let i = 0; i <= a.length; i += 1) current.push(i);
+  for (let j = 1; j <= b.length; j += 1) {
+    const older = previous;
+    previous = current;
+    current = [j];
+    let best = j;
+    for (let i = 1; i <= a.length; i += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let value = Math.min(previous[i] + 1, current[i - 1] + 1, previous[i - 1] + cost);
+      if (older && i > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) value = Math.min(value, older[i - 2] + 1);
+      current.push(value);
+      if (value < best) best = value;
+    }
+    if (best > limit) return limit + 1;
+  }
+  return current[a.length];
+}
+
+// Every vocabulary word within `limit` edits of the token. One hit is a typo
+// worth fixing; two or more is a guess, and a guess is exactly what this
+// feature exists to stop.
+// The first letter has to survive: real mistyping keeps it far more often
+// than not, and without that rule the ordinary word "reach" quietly turns
+// into a request for beach shots.
+function nearVocab(token, limit) {
+  const hits = [];
+  for (const word of TYPO_VOCAB) {
+    if (word[0] !== token[0] || Math.abs(word.length - token.length) > limit) continue;
+    if (editDistance(token, word, limit) <= limit) hits.push(word);
+  }
+  return hits;
+}
+
+function readLength(text) {
+  // "2 minutes 30 seconds" is one length, so the two are added only when they
+  // appear together in that order; otherwise a minutes figure describing the
+  // FOOTAGE would be added to the requested length.
+  const combined = text.match(/(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes)\s*(?:and\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b/);
+  if (combined) return Number(combined[1]) * 60 + Number(combined[2]);
+  const digitSeconds = text.match(/(\d+(?:\.\d+)?)\s*(?:sec|secs|second|seconds|s)\b/);
+  if (digitSeconds) return Number(digitSeconds[1]);
+  const digitMinutes = text.match(/(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes)\b/);
+  if (digitMinutes) return Number(digitMinutes[1]) * 60;
+  if (/\b(half a minute|aadha minute|adha minute)\b/.test(text)) return 30;
+  // "thirty seconds", "a minute", "twenty five seconds", "ek minute". The
+  // number word has to sit against the unit, which is what keeps English "do"
+  // and "char" from being read as Hindi two and four.
+  const words = text.match(/\b([a-z]+)(?:\s+([a-z]+))?\s*(sec|secs|second|seconds|min|mins|minute|minutes)\b/);
+  if (!words) return null;
+  const tens = NUMBER_WORDS[words[1]];
+  const units = words[2] === undefined ? undefined : NUMBER_WORDS[words[2]];
+  let count = null;
+  if (tens !== undefined && units !== undefined && tens >= 20 && tens % 10 === 0 && units < 10) count = tens + units;
+  else if (units !== undefined) count = units;
+  else if (words[2] === undefined && tens !== undefined) count = tens;
+  if (count === null) return null;
+  const minutes = words[3].startsWith('min');
+  let seconds = minutes ? count * 60 : count;
+  if (minutes && /\band a half\b/.test(text)) seconds += 30;
+  return seconds;
 }
 
 export function parseBrief(input) {
-  const text = String(input || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const text = normalizeBrief(input);
   const values = {};
   const preferTags = [];
-  const notes = [];
-  if (!text) return { values, preferTags, notes, summary: '' };
+  const avoidTags = [];
+  const touched = new Set();
+  const notes = { ignored: [], suggestions: [], missing: [] };
+  if (!text) {
+    return { values, preferTags, avoidTags, notes, touched: [], lengthSeconds: null, summary: '', ignoredLine: '', missingLine: '' };
+  }
+  const set = (key, value) => { values[key] = value; touched.add(key); };
 
-  // Length.
-  let seconds = null;
-  const secondsMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:-|\s)?\s*(sec|secs|second|seconds|s)\b/);
-  const minutesMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:-|\s)?\s*(min|mins|minute|minutes)\b/);
-  // "2 minutes 30 seconds" is one length, so add them only when they appear
-  // together in that order; otherwise a minutes figure that describes the
-  // FOOTAGE would be added to the requested length.
-  const combined = text.match(/(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes)\s*(?:and\s*)?(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b/);
-  if (combined) seconds = Number(combined[1]) * 60 + Number(combined[2]);
-  else if (secondsMatch) seconds = Number(secondsMatch[1]);
-  else if (minutesMatch) seconds = Number(minutesMatch[1]) * 60;
-  else if (/half a minute/.test(text)) seconds = 30;
-  else if (/(one|a) minute\b/.test(text)) seconds = 60;
-  else if (/under a minute|less than a minute/.test(text)) seconds = 60;
-  else if (/two minutes/.test(text)) seconds = 120;
-  else if (/five minutes/.test(text)) seconds = 300;
-  else if (/ten minutes/.test(text)) seconds = 600;
+  const spans = [];
+  for (const clause of splitClauses(text)) spans.push(...spansOf(clause));
+  // The clauses the user actually asked for, kept apart by a separator no
+  // rule matches across, so "no drone" cannot lend its words to the next one.
+  const positive = spans.filter((span) => !span.negated).map((span) => span.text).join(' ; ');
 
-  // Format and video type.
-  // "story" alone is too common ("a story arc", "the story of the trip") to
-  // mean a vertical video; only the plural Instagram sense counts.
-  const wantsReel = /\b(reel|reels|short|shorts|vertical|tiktok|stories|insta story|9:16)\b/.test(text);
-  const wantsSquare = /\b(square|1:1)\b/.test(text);
-  const wantsInstagramFeed = /\b(4:5|feed post|instagram post|insta post)\b/.test(text);
-  const wantsLandscape = /\b(youtube|landscape|widescreen|16:9|full video)\b/.test(text);
-  if (wantsReel) values.editGoal = 'reel';
-  else if (/\b(everything|whole trip|full journey|all of it|complete)\b/.test(text)) values.editGoal = 'fulltrip';
-  else if (/\b(quick|rough|draft)\b/.test(text)) values.editGoal = 'fast';
-  else if (/\b(wedding|event|ceremony|function|concert)\b/.test(text)) values.editGoal = 'event';
-  else if (/\b(family|kids|children|friends|birthday|party)\b/.test(text)) values.editGoal = 'family';
-  else if (/\b(trip|travel|vlog|holiday|vacation|tour)\b/.test(text)) values.editGoal = 'travel';
-  else if (/\b(best|highlights|highlight)\b/.test(text)) values.editGoal = 'highlights';
-  if (wantsSquare) values.variantSquare = true;
-  if (wantsInstagramFeed) values.variantInstagram = true;
-  if (wantsLandscape && !wantsReel) values.variantYoutube = true;
+  // Length. A duration is never negated in practice, so it is read from the
+  // whole brief rather than clause by clause.
+  const seconds = readLength(text);
+
+  // Format and video type, from what the user asked for rather than from what
+  // they ruled out. "story" alone is too common ("a story arc", "the story of
+  // the trip") to mean a vertical video; only the plural Instagram sense counts.
+  const wantsReel = /\b(reel|reels|short|shorts|vertical|tiktok|stories|insta story|9:16)\b/.test(positive);
+  const wantsSquare = /\b(square|1:1)\b/.test(positive);
+  const wantsInstagramFeed = /\b(4:5|feed post|instagram post|insta post)\b/.test(positive);
+  const wantsLandscape = /\b(youtube|landscape|widescreen|16:9|full video)\b/.test(positive);
+  if (wantsReel) set('editGoal', 'reel');
+  else if (/\b(everything|whole trip|full journey|all of it|complete)\b/.test(positive)) set('editGoal', 'fulltrip');
+  else if (/\b(quick|rough|draft)\b/.test(positive)) set('editGoal', 'fast');
+  else if (/\b(wedding|event|ceremony|function|concert)\b/.test(positive)) set('editGoal', 'event');
+  else if (/\b(family|kids|children|friends|birthday|party)\b/.test(positive)) set('editGoal', 'family');
+  else if (/\b(trip|travel|vlog|holiday|vacation|tour)\b/.test(positive)) set('editGoal', 'travel');
+  else if (/\b(best|highlights|highlight)\b/.test(positive)) set('editGoal', 'highlights');
+  if (wantsSquare) set('variantSquare', true);
+  if (wantsInstagramFeed) set('variantInstagram', true);
+  if (wantsLandscape && !wantsReel) set('variantYoutube', true);
 
   if (seconds) {
     if (values.editGoal === 'reel' || (wantsReel && seconds <= 60)) {
-      values.shortsSeconds = Math.max(15, Math.min(60, Math.round(seconds / 5) * 5));
+      set('shortsSeconds', Math.max(15, Math.min(60, Math.round(seconds / 5) * 5)));
     } else {
       const options = [30, 60, 120, 180, 240, 300, 600];
-      values.targetLength = String(options.reduce((best, option) => (Math.abs(option - seconds) < Math.abs(best - seconds) ? option : best), options[0]));
+      set('targetLength', String(options.reduce((best, option) => (Math.abs(option - seconds) < Math.abs(best - seconds) ? option : best), options[0])));
     }
   }
 
-  // Scenes and people.
-  const flat = flattenBrief(text);
-  for (const [tag, words] of Object.entries(TAG_WORDS)) {
-    if (words.some((word) => wordIn(flat, word) && !NOT_THIS_SCENE[word]?.test(flat))) preferTags.push(tag);
-  }
-  if (/\b(people|faces|us|everyone|family|friends|kids|children)\b/.test(text)) values.peoplePriority = true;
-  if (/\b(scenery|landscape shots|no people|nature)\b/.test(text)) values.peoplePriority = false;
-
-  // Sound and captions.
-  if (/\b(no music|without music|silent|no background music)\b/.test(text)) values.musicMode = 'off';
-  else if (/\b(music throughout|with music|add music|background music)\b/.test(text)) values.musicMode = 'full';
-  if (/\b(no captions|no subtitles|without captions)\b/.test(text)) values.captions = false;
-  else if (/\b(captions|subtitles|subtitle|caption)\b/.test(text)) values.captions = true;
-  const languages = { hindi: 'hi', marathi: 'mr', gujarati: 'gu', punjabi: 'pa', bengali: 'bn', tamil: 'ta', telugu: 'te', urdu: 'ur', spanish: 'es', french: 'fr', german: 'de', portuguese: 'pt', arabic: 'ar', chinese: 'zh', japanese: 'ja', english: 'en' };
-  for (const [name, code] of Object.entries(languages)) {
-    if (new RegExp(`\\b${name}\\b`).test(text)) {
-      if (code === 'en' && /\b(english captions|in english|translate)\b/.test(text) && !/\b(english speech|speaking english)\b/.test(text)) {
-        values.captionsTranslate = true;
-      } else {
-        values.captionsLanguage = code;
+  // Scenes, people, sound and the looks — read one span at a time so a word
+  // after "no" turns into an exclusion instead of a preference.
+  const usedWords = new Set();
+  const unknownWords = [];
+  for (const span of spans) {
+    const bucket = span.negated ? avoidTags : preferTags;
+    const tokens = tokenize(span.text);
+    for (let index = 0; index < tokens.length; index += 1) {
+      let size = Math.min(MAX_PHRASE_WORDS, tokens.length - index);
+      for (; size >= 1; size -= 1) {
+        const slice = tokens.slice(index, index + size);
+        const phrase = slice.join(' ');
+        const tags = tagsForPhrase(phrase);
+        if (!tags) continue;
+        for (const word of slice) usedWords.add(word);
+        // The longer phrase already won where one exists; here the word is
+        // understood but means something other than a scene.
+        if (!NOT_THIS_SCENE[phrase]?.test(span.text)) {
+          for (const tag of tags) if (!bucket.includes(tag)) bucket.push(tag);
+        }
+        index += size - 1;
+        break;
       }
-      values.captions = values.captions !== false;
     }
+    // Anything left gets one bounded typo repair, and only when the repair is
+    // unambiguous. Whatever survives that is reported back to the user rather
+    // than guessed at.
+    for (const token of tokens) {
+      if (usedWords.has(token) || KNOWN_WORDS.has(token)) continue;
+      if (/^[a-z]{5,}$/.test(token)) {
+        const close = nearVocab(token, 1);
+        // The word it lands on has to be long enough too. One edit away from a
+        // four-letter entry is not a typo, it is a different word: "nadir"
+        // sits one letter from "nadi" and means nothing like a river.
+        if (close.length === 1 && close[0].length >= 5) {
+          usedWords.add(token);
+          for (const tag of TAG_VOCAB.get(close[0])) if (!bucket.includes(tag)) bucket.push(tag);
+          continue;
+        }
+      }
+      if (WORD_LIKE.test(token) && !unknownWords.includes(token)) unknownWords.push(token);
+    }
+
+    if (/\b(people|faces|us|everyone|family|friends|kids|children)\b/.test(span.text)) set('peoplePriority', !span.negated);
+    if (/\b(scenery|landscape shots|nature)\b/.test(span.text)) set('peoplePriority', span.negated);
+
+    // The Devanagari words sit outside the \b group: \b is defined against
+    // ASCII word characters, so a boundary either side of संगीत can never
+    // match and the word would be read as silence about music rather than a
+    // request for none.
+    if (span.negated && (/\b(music|gaana|gaane)\b/.test(span.text) || /संगीत|गाने|गाना/.test(span.text))) set('musicMode', 'off');
+    else if (!span.negated && /\b(silent|music throughout|with music|add music|background music|gentle music)\b/.test(span.text)) {
+      set('musicMode', /\bsilent\b/.test(span.text) ? 'off' : 'full');
+    }
+
+    if (/\b(captions|caption|subtitles|subtitle)\b/.test(span.text)) set('captions', !span.negated);
+
+    // "shaky" is a complaint either way round: "no shaky clips" and "it is
+    // shaky" both ask for the shake to be taken out. Only an explicit
+    // "stabilise"/"steady" can be turned off by a negation.
+    if (/\b(stabilis|stabiliz|steady)/.test(span.text)) set('stabilize', !span.negated);
+    else if (/\bshaky\b/.test(span.text)) set('stabilize', true);
+
+    // A negated look is simply not applied: the default is already "none", so
+    // there is nothing to invert it to.
+    if (!span.negated) {
+      if (/\b(black and white|monochrome|mono)\b/.test(span.text)) set('colorLook', 'mono');
+      else if (/\b(warm|golden)\b/.test(span.text)) set('colorLook', 'warm');
+      else if (/\b(cinematic|filmic|film look)\b/.test(span.text)) set('colorLook', 'film');
+      else if (/\b(vivid|punchy|colourful|colorful)\b/.test(span.text)) set('colorLook', 'vivid');
+    } else if (/\b(black and white|monochrome|cinematic|vivid)\b/.test(span.text)) {
+      touched.add('colorLook');
+    }
+
+    if (/\b(chapters|title cards)\b/.test(span.text)) set('chapterTitleCards', !span.negated);
   }
-  if (/\b(translate|translated|english subtitles)\b/.test(text)) { values.captionsTranslate = true; values.captions = values.captions !== false; }
-  if (/\b(stabil|shaky|steady)/.test(text)) values.stabilize = true;
-  if (/\b(black and white|monochrome|mono)\b/.test(text)) values.colorLook = 'mono';
-  else if (/\b(warm|golden)\b/.test(text)) values.colorLook = 'warm';
-  else if (/\b(cinematic|filmic|film look)\b/.test(text)) values.colorLook = 'film';
-  else if (/\b(vivid|punchy|colourful|colorful)\b/.test(text)) values.colorLook = 'vivid';
-  if (/\b(whatsapp)\b/.test(text)) values.maxFileMB = '16';
-  if (/\b(chapters|title cards)\b/.test(text)) values.chapterTitleCards = true;
-  if (/\b(build up|builds up|story arc|crescendo)\b/.test(text)) values.orderStyle = 'arc';
 
+  for (const [name, code] of Object.entries(CAPTION_LANGUAGES)) {
+    if (!new RegExp(`\\b${name}\\b`).test(positive)) continue;
+    if (code === 'en' && /\b(english captions|in english|translate)\b/.test(positive) && !/\b(english speech|speaking english)\b/.test(positive)) {
+      set('captionsTranslate', true);
+    } else {
+      set('captionsLanguage', code);
+    }
+    set('captions', values.captions !== false);
+  }
+  if (/\b(translate|translated|english subtitles)\b/.test(positive)) {
+    set('captionsTranslate', true);
+    set('captions', values.captions !== false);
+  }
+  if (/\b(whatsapp)\b/.test(positive)) set('maxFileMB', '16');
+  if (/\b(build up|builds up|story arc|crescendo)\b/.test(positive)) set('orderStyle', 'arc');
+
+  // An exclusion is the stronger statement: "beach but not the crowded beach
+  // bits" should leave the tag out rather than favour it.
+  for (let index = preferTags.length - 1; index >= 0; index -= 1) {
+    if (avoidTags.includes(preferTags[index])) preferTags.splice(index, 1);
+  }
   if (preferTags.length) values.preferTags = preferTags.join(', ');
+  if (avoidTags.length) values.avoidTags = avoidTags.join(', ');
 
-  // Summary line for the user.
+  // ── What was understood ─────────────────────────────────────────────────
   const parts = [];
   const goalNames = { reel: 'a Reel', fulltrip: 'the full journey', fast: 'a quick draft', event: 'an event video', family: 'a family video', travel: 'a travel vlog', highlights: 'a highlights video' };
   if (values.editGoal) parts.push(goalNames[values.editGoal]);
   if (values.shortsSeconds) parts.push(`${values.shortsSeconds} seconds`);
   else if (values.targetLength) parts.push(`about ${Number(values.targetLength) >= 60 ? `${Math.round(Number(values.targetLength) / 60)} minute${Number(values.targetLength) >= 120 ? 's' : ''}` : `${values.targetLength} seconds`}`);
   if (preferTags.length) parts.push(`favouring ${preferTags.slice(0, 4).join(', ')}`);
+  // "fewer", never "none": the scene reader keeps only its three strongest
+  // guesses per moment, so a shot that is mildly a selfie is invisible here
+  // and promising to remove every one of them would be a lie.
+  if (avoidTags.length) parts.push(`fewer ${avoidTags.slice(0, 4).join(', ')} shots`);
   if (values.peoplePriority === true) parts.push('people first');
+  if (values.peoplePriority === false) parts.push('scenery first');
   if (values.orderStyle === 'arc') parts.push('building up to the best');
-  if (values.captions) parts.push(values.captionsTranslate ? 'English captions' : values.captionsLanguage ? `${Object.keys(languages).find((name) => languages[name] === values.captionsLanguage)} captions` : 'captions');
+  if (values.captions === true) parts.push(values.captionsTranslate ? 'English captions' : values.captionsLanguage ? `${Object.keys(CAPTION_LANGUAGES).find((name) => CAPTION_LANGUAGES[name] === values.captionsLanguage)} captions` : 'captions');
+  if (values.captions === false) parts.push('no captions');
   if (values.musicMode === 'off') parts.push('no music');
   if (values.musicMode === 'full') parts.push('music throughout');
   if (values.colorLook) parts.push(`${values.colorLook} look`);
-  if (values.stabilize) parts.push('stabilised');
+  if (values.stabilize === true) parts.push('stabilised');
+  if (values.stabilize === false) parts.push('not stabilised');
+  if (values.chapterTitleCards === true) parts.push('title cards');
+  if (values.chapterTitleCards === false) parts.push('no title cards');
   if (values.maxFileMB) parts.push(`under ${values.maxFileMB} MB`);
-  const summary = parts.length ? `Understood: ${parts.join(', ')}.` : 'Tell me the length, the format (Reel, full video), what to favour (beach, kids, food) and whether you want captions or music.';
-  return { values, preferTags, notes, summary };
+  const summary = parts.length ? `Understood: ${parts.join(', ')}.` : GUIDANCE;
+
+  // ── What was ignored ────────────────────────────────────────────────────
+  notes.ignored = unknownWords.slice(0, 6);
+  for (const token of notes.ignored) {
+    // Two edits is far enough that a short word reaches half the vocabulary,
+    // so this only ever offers a suggestion; it never applies one.
+    // Six letters, not five. At two edits a five-letter word reaches a large
+    // part of the vocabulary, and the hits it lands on are ordinary English
+    // words rather than typos: "hours" offered "house" and "nadir" offered
+    // "nadi", both of which read as the app not understanding plain writing.
+    // A five-letter word one edit out is still repaired above; this only
+    // governs the guess that is shown but never applied.
+    if (token.length < 6) continue;
+    const guesses = nearVocab(token, 2);
+    if (guesses.length === 1 && !notes.suggestions.includes(guesses[0])) notes.suggestions.push(guesses[0]);
+  }
+  const ignoredLine = !notes.ignored.length ? ''
+    : notes.suggestions.length
+      ? `I ignored: ${notes.ignored.join(', ')} — did you mean ${notes.suggestions.join(', ')}?`
+      : `I ignored: ${notes.ignored.join(', ')}.`;
+
+  // ── What is still missing ───────────────────────────────────────────────
+  // Only worth saying once something WAS understood; an empty reading gets the
+  // full guidance sentence instead.
+  if (parts.length) {
+    if (!values.shortsSeconds && !values.targetLength) notes.missing.push('the length');
+    if (!values.editGoal) notes.missing.push('the format');
+    if (values.captions === undefined && values.musicMode === undefined) notes.missing.push('whether you want captions or music');
+  }
+  const missingLine = notes.missing.length ? `Still need: ${notes.missing.join(', ')}.` : '';
+
+  return { values, preferTags, avoidTags, notes, touched: [...touched], lengthSeconds: seconds, summary, ignoredLine, missingLine };
 }

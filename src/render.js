@@ -570,6 +570,9 @@ export function timelineOffsets(renderedDurations, config, requestedTransition) 
 export function chaptersFromSegments(segments, offsets, minSeconds = 8) {
   const pretty = (tag) => String(tag || '').replace(/[-_]/g, ' ').replace(/^\w/, (ch) => ch.toUpperCase());
   const primaryTag = (segment) => {
+    // Scene tags only. Object labels live in segment.objects and are left out
+    // of chapter titles on purpose: a chapter names a place or a stretch of
+    // the day, not a thing that happened to be in shot.
     const tags = Array.isArray(segment?.tags) ? segment.tags : [];
     const best = tags.reduce((top, tag) => ((Number(tag?.score) || 0) > (Number(top?.score) || 0) ? tag : top), null);
     return best && (Number(best.score) || 0) >= 0.15 ? String(best.id) : null;

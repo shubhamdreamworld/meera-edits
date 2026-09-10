@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { tagBankSignature } from './clip.js';
 
 // Persistent per-source analysis cache. Scoring a candidate spawns one or more
 // ffmpeg processes, so re-runs over the same footage (a very common workflow
@@ -29,6 +30,38 @@ async function fileSignature(sourcePath) {
   return `${CACHE_VERSION}:${Math.round(stat.mtimeMs)}:${stat.size}`;
 }
 
+// The CLIP prompt banks in prompts.json are a developer-editable input, and
+// scene and object labels are derived from them. Nothing keyed on the source
+// file alone can notice that those banks moved, so an edited label would go on
+// being served from cache and the edit would appear to do nothing at all —
+// correct code, silently wrong output. The bank's signature is stored beside
+// the entries and checked on load.
+//
+// Whole-source feature entries survive: their embeddings cost a full decode and
+// owe nothing to the prompt bank, so only the labels are dropped and features.js
+// rebuilds them. A per-candidate AI result is three frames to redo and every
+// label in it was scored against the old bank, so it goes.
+function forgetPromptDerivedTags(entries) {
+  let changed = 0;
+  for (const [key, entry] of Object.entries(entries)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const ai = entry.ai;
+    if (ai && typeof ai === 'object' && Array.isArray(ai.embeddings)) {
+      if (ai.tags !== undefined || ai.objects !== undefined) {
+        delete ai.tags;
+        delete ai.objects;
+        changed += 1;
+      }
+      continue;
+    }
+    if (Array.isArray(entry.tags)) {
+      delete entries[key];
+      changed += 1;
+    }
+  }
+  return changed;
+}
+
 export async function openAnalysisCache(sourcePath) {
   const resolved = path.resolve(sourcePath);
   if (stores.has(resolved)) return stores.get(resolved);
@@ -36,6 +69,7 @@ export async function openAnalysisCache(sourcePath) {
   const store = {
     filePath: cacheFilePath(resolved),
     signature: null,
+    tagBank: tagBankSignature(),
     entries: {},
     dirty: false,
     usable: true,
@@ -55,6 +89,14 @@ export async function openAnalysisCache(sourcePath) {
       const body = JSON.parse(await fs.readFile(store.filePath, 'utf8'));
       if (body?.signature === store.signature && body.entries && typeof body.entries === 'object') {
         store.entries = body.entries;
+        // Only when the current bank is readable: an absent prompts.json cannot
+        // tell us anything, and wiping labels on that basis would be guesswork.
+        if (typeof store.tagBank === 'string' && body.tagBank !== store.tagBank) {
+          forgetPromptDerivedTags(store.entries);
+          // Marked dirty either way, so the new bank's stamp reaches disk and
+          // this scan does not repeat on every launch.
+          store.dirty = true;
+        }
       }
     } catch {
       // Missing or stale cache file; start empty.
@@ -77,7 +119,7 @@ export async function flushAnalysisCaches() {
   }
   await Promise.all(dirtyStores.map(async (store) => {
     try {
-      await fs.writeFile(store.filePath, JSON.stringify({ signature: store.signature, entries: store.entries }));
+      await fs.writeFile(store.filePath, JSON.stringify({ signature: store.signature, tagBank: store.tagBank, entries: store.entries }));
       store.dirty = false;
     } catch {
       // A failed write just means the next run re-analyzes.

@@ -606,6 +606,28 @@ export function hasSpeechHint(candidate) {
   return Number.isFinite(maxVolume) && maxVolume > -18 && audioScore >= 0.5;
 }
 
+/**
+ * How strongly a moment matches a list of tag ids, for the scene preferences a
+ * brief produces. Scene tags and object labels are read from their separate
+ * fields but weighed together: "food", "dog", "cat" and "wildlife" are object
+ * labels rather than scene tags, and a brief asking for the food parts would
+ * otherwise match nothing at all. Ids are compared case-insensitively; the
+ * strongest single match wins, so two matching labels do not compound.
+ */
+export function tagStrength(candidate, wanted) {
+  if (!Array.isArray(wanted) || !wanted.length) return 0;
+  let best = 0;
+  for (const list of [candidate?.tags, candidate?.objects]) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (!wanted.includes(String(entry?.id ?? '').toLowerCase())) continue;
+      const score = Number(entry?.score) || 0;
+      if (score > best) best = score;
+    }
+  }
+  return best;
+}
+
 export function computeAppealScore(candidate, config = {}) {
   const visual = candidate?.metrics?.visual || {};
   const technical = clamp(ensureNumber(candidate?.visualScore, 0.5));
@@ -653,19 +675,31 @@ export function computeAppealScore(candidate, config = {}) {
   return clamp(score);
 }
 
+// Object ids that do not read as plain English on their own.
+const OBJECT_WORDS = { rickshaw: 'auto rickshaw' };
+
 // Plain-language account of a kept clip, for the review cards and the log.
 export function describeSelection(candidate) {
   const visual = candidate?.metrics?.visual || {};
   const reasons = [];
-  // Lead with what the clip shows, when the tagger is confident.
+  // Lead with what the clip shows, when the tagger is confident. An object
+  // label is the more concrete answer where there is one — "dog" tells the
+  // viewer more than "garden" — so it wins, and only ever one of the two is
+  // shown so the reason list does not grow. No score test is needed here:
+  // an object label only exists at all once it has cleared its own bar.
+  const object = Array.isArray(candidate?.objects) ? candidate.objects[0] : null;
   const topTag = Array.isArray(candidate?.tags) ? candidate.tags[0] : null;
-  if (topTag && Number(topTag.score) >= 0.3 && topTag.id !== 'screen') reasons.push(String(topTag.id).replace(/[-_]/g, ' '));
+  if (object?.id) reasons.push(OBJECT_WORDS[object.id] || String(object.id).replace(/[-_]/g, ' '));
+  else if (topTag && Number(topTag.score) >= 0.3 && topTag.id !== 'screen') reasons.push(String(topTag.id).replace(/[-_]/g, ' '));
   const sharpness = ensureNumber(visual.sharpnessScore, 0.5);
   const stability = ensureNumber(visual.stabilityScore, 0.7);
   const exposure = ensureNumber(visual.exposureScore, 0.6);
   const motion = ensureNumber(visual.motionScore, 0.5);
 
   if (candidate?.preferredTag) reasons.push('asked for');
+  // Kept despite the exclusion, so the review card can say why it ranks low
+  // rather than leaving the user to wonder why it is here at all.
+  if (candidate?.avoidedTag) reasons.push('asked to leave out');
   // The sample clips are drawn patterns: nothing in them is a face, a person
   // or a voice, so those reasons are withheld rather than shown falsely.
   const demo = candidate?.demoMode === true;
@@ -774,6 +808,9 @@ export function explainRejections(scoredCandidates, selected, config = {}, limit
       motionScore: Number.isFinite(Number(candidate.metrics?.visual?.motionScore)) ? Number(Number(candidate.metrics.visual.motionScore).toFixed(3)) : null,
       similarityCluster: candidate.similarityCluster || null,
       tags: Array.isArray(candidate.tags) ? candidate.tags.map((tag) => tag.id) : [],
+      // Kept apart from `tags` all the way to the screen, so the skipped
+      // drawer and the review grid show the same chips from the same fields.
+      objects: Array.isArray(candidate.objects) ? candidate.objects.map((object) => object.id) : [],
       bucket,
       reasons,
       skipReason
@@ -1492,8 +1529,9 @@ async function legacyScorePasses(videos, candidates, tools, config, onLog, concu
       onLog('CLIP backbone requested but its model files are unavailable; using MobileNetV2.');
     }
     const scoreFn = useClip ? scoreClipCandidate : scoreLocalAiCandidate;
-    // clip2: results carry people and scene tags; older clip1 entries lack them.
-    const aiKeyTag = useClip ? 'clip2' : 'ai4';
+    // clip3: results carry object labels as well as scene tags; clip2 entries
+    // carry people and scene tags only, clip1 neither.
+    const aiKeyTag = useClip ? 'clip3' : 'ai4';
 
     const aiIds = new Map(aiCandidates.map((candidate, index) => [candidate.id, index]));
     onLog(`Local AI pass (${useClip ? 'CLIP ViT-B/32' : 'MobileNetV2'}) on ${aiCandidates.length} candidate${aiCandidates.length === 1 ? '' : 's'}.`);
@@ -1525,6 +1563,10 @@ async function legacyScorePasses(videos, candidates, tools, config, onLog, concu
       }
       if (Number.isFinite(Number(ai.people))) candidate.peopleScore = Number(ai.people);
       if (Array.isArray(ai.tags) && ai.tags.length) candidate.tags = ai.tags;
+      // Object labels stay in their own field rather than joining `tags`:
+      // chapter titles and the scene thresholds are tuned against scene tags,
+      // and "Dog" is not a chapter.
+      if (Array.isArray(ai.objects) && ai.objects.length) candidate.objects = ai.objects;
     }
 
     refineClustersWithEmbeddings(scoredCandidates, config, onLog);
@@ -1674,6 +1716,7 @@ async function scoreWithSourceFeatures(videos, candidates, tools, config, onLog,
       }
       if (Number.isFinite(ai.people)) scoredCandidate.peopleScore = ai.people;
       if (Array.isArray(ai.tags) && ai.tags.length) scoredCandidate.tags = ai.tags;
+      if (Array.isArray(ai.objects) && ai.objects.length) scoredCandidate.objects = ai.objects;
     }
     scored.push(scoredCandidate);
   }
@@ -1791,10 +1834,7 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
   if (preferTags.length) {
     let lifted = 0;
     for (const candidate of scoredCandidates) {
-      const tags = Array.isArray(candidate.tags) ? candidate.tags : [];
-      const strength = tags
-        .filter((tag) => preferTags.includes(String(tag.id).toLowerCase()))
-        .reduce((best, tag) => Math.max(best, Number(tag.score) || 0), 0);
+      const strength = tagStrength(candidate, preferTags);
       if (strength >= 0.12) {
         candidate.score = clamp(candidate.score + 0.15 * Math.min(1, strength / 0.3));
         candidate.preferredTag = true;
@@ -1802,6 +1842,26 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
       }
     }
     onLog(`Asked-for scenes (${preferTags.join(', ')}): ${lifted} moment${lifted === 1 ? '' : 's'} lifted.`);
+  }
+
+  // Scenes the user asked to leave out ("no drone shots") sink in the ranking,
+  // by the same confidence bar and the same amount as the lift above so the
+  // two pull evenly. Nothing is dropped: only a moment's three strongest scene
+  // guesses are stored, so a shot that is mildly what the user excluded reads
+  // as something else entirely here, and hard-dropping would quietly bin
+  // footage over a reading that was never meant to be complete.
+  const avoidTags = Array.isArray(config.avoidTags) ? config.avoidTags.map((tag) => String(tag).toLowerCase()) : [];
+  if (avoidTags.length) {
+    let pushed = 0;
+    for (const candidate of scoredCandidates) {
+      const strength = tagStrength(candidate, avoidTags);
+      if (strength >= 0.12) {
+        candidate.score = clamp(candidate.score - 0.15 * Math.min(1, strength / 0.3));
+        candidate.avoidedTag = true;
+        pushed += 1;
+      }
+    }
+    onLog(`Scenes to leave out (${avoidTags.join(', ')}): ${pushed} moment${pushed === 1 ? '' : 's'} pushed down.`);
   }
   annotateClusterSizes(scoredCandidates);
   {

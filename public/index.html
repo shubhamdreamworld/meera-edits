@@ -116,8 +116,14 @@
                       <button id="brief-apply" class="btn" type="button">Apply</button>
                     </div>
                     <input type="hidden" id="preferTags" name="preferTags" value="">
+                    <input type="hidden" id="avoidTags" name="avoidTags" value="">
                     <input type="hidden" id="peoplePriority" name="peoplePriority" value="">
-                    <p id="brief-summary" class="hint">Length, format, what to favour, captions and music are read from your words and set below. Nothing is sent anywhere.</p>
+                    <!-- Three separate paragraphs, not three sentences in one:
+                         the Hindi layer matches a whole text node against its
+                         dictionary, so a combined line would stop translating. -->
+                    <p id="brief-summary" class="hint">Length, format, what to favour or leave out, captions and music are read from your words and set below. Nothing is sent anywhere.</p>
+                    <p id="brief-ignored" class="hint" hidden></p>
+                    <p id="brief-missing" class="hint" hidden></p>
                   </div>
                   <div id="goal-cards" class="goal-cards" role="radiogroup" aria-label="Video type"></div>
                   <select id="editGoal" name="editGoal" hidden aria-hidden="true">

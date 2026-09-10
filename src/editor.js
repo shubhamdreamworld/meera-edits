@@ -248,7 +248,14 @@ export function buildChapters(timeline) {
     // Tags are usually {id, score, group}, but a clip restored from the
     // skipped list carries plain strings.
     const tags = (Array.isArray(segment.tags) ? segment.tags : []).map((tag) => (typeof tag === 'string' ? { id: tag } : tag)).filter((tag) => tag && tag.id);
-    const place = tags.find((tag) => (tag.group === 'place' || tag.group === 'light') && Number(tag.score) >= 0.25) || tags[0];
+    // A chapter is a place, never a thing: "Beach" is a chapter, "Dog" is not.
+    // The scored branch is already safe because object labels carry no group,
+    // but the plain-string fallback below has only the id to judge by, so an
+    // object id reaching `tags` -- from a hand-edited project or a later merge
+    // of the two fields -- is refused by name.
+    const named = new Set(objectTagIds());
+    const place = tags.find((tag) => (tag.group === 'place' || tag.group === 'light') && Number(tag.score) >= 0.25)
+      || tags.find((tag) => !named.has(String(tag.id).toLowerCase()));
     const key = place ? String(place.id).toLowerCase() : null;
     if (key && (!current || current.key !== key)) {
       const title = key.replace(/[-_]/g, ' ');
@@ -287,7 +294,7 @@ function learningSummary() {
 }
 import { sampleColorStats, computeColorCorrections } from './grade.js';
 import { computeReframeOffsetX } from './reframe.js';
-import { scoreReframeWindowsForPeople, isClipAvailable } from './clip.js';
+import { scoreReframeWindowsForPeople, isClipAvailable, objectTagIds } from './clip.js';
 import { createRunLog } from './runlog.js';
 import { renderSlots, decodeSlots } from './hardware.js';
 import { isVadAvailable, detectSpeech, findPauseNear } from './vad.js';
@@ -456,6 +463,11 @@ export const DEFAULT_CONFIG = {
   // Scene tags the user asked for ("the beach parts"); matching moments get a
   // lift in the ranking. Ids from models/builtin/clip/prompts.json.
   preferTags: [],
+  // Scene tags the user asked to leave out ("no drone shots"). Matching
+  // moments are pushed down the ranking rather than deleted: the scene reader
+  // keeps only its three strongest guesses per moment, so dropping outright
+  // would throw away footage over a reading that was never complete.
+  avoidTags: [],
   // A saved project: [{ filePath, start, duration, captions? }]. When present
   // the analysis is skipped and exactly these cuts are rendered.
   timelineOverride: null,
@@ -790,6 +802,14 @@ export function normalizeConfig(rawConfig = {}) {
     : typeof config.preferTags === 'string'
       ? config.preferTags.split(/[,\s]+/).map((tag) => tag.trim().toLowerCase()).filter(Boolean).slice(0, 12)
       : [];
+  config.avoidTags = Array.isArray(config.avoidTags)
+    ? config.avoidTags.map((tag) => String(tag || '').trim().toLowerCase()).filter(Boolean).slice(0, 12)
+    : typeof config.avoidTags === 'string'
+      ? config.avoidTags.split(/[,\s]+/).map((tag) => tag.trim().toLowerCase()).filter(Boolean).slice(0, 12)
+      : [];
+  // A tag on both lists is a contradiction; the exclusion is the more
+  // deliberate of the two, so it wins.
+  if (config.avoidTags.length) config.preferTags = config.preferTags.filter((tag) => !config.avoidTags.includes(tag));
   config.timelineOverride = Array.isArray(config.timelineOverride) && config.timelineOverride.length
     ? config.timelineOverride
       .map((entry) => ({
@@ -1892,6 +1912,9 @@ export function timelineFromOverride(config, videos, onLog = () => {}) {
       audioScore: 0.6,
       metrics: {},
       tags: [],
+      // Same shape as a freshly analysed clip, so nothing downstream has to
+      // tell a restored clip from a new one.
+      objects: [],
       captions: entry.captions,
       fromProject: true
     });
@@ -1923,6 +1946,12 @@ function publicSegment(segment) {
     aiScore: numberOrNull(segment.aiScore),
     peopleScore: numberOrNull(segment.peopleScore),
     tags: Array.isArray(segment.tags) ? segment.tags.filter((tag) => Number(tag.score) >= 0.15).map((tag) => tag.id) : [],
+    // Deliberately a sibling of `tags`, never merged into it. A clip restored
+    // from a saved project carries plain-string tags, for which the 0.15 score
+    // test above is false, and buildChapters then falls through to tags[0] --
+    // an object id landing there would title a chapter "Dog". No score test is
+    // needed: an object label only exists once it has cleared its own bar.
+    objects: Array.isArray(segment.objects) ? segment.objects.map((object) => object.id) : [],
     bucket,
     reasons,
     musicNeeded: Boolean(segment.musicNeeded),
