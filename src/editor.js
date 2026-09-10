@@ -3,6 +3,7 @@ import { checkTools, resolveFfmpegPath, resolveFfprobePath, killActiveProcesses 
 import { discoverVideos } from './metadata.js';
 import { renderTimeline, transitionOverlapSeconds } from './render.js';
 import { normalizeCaptionLanguage, normalizeCaptionStyle, areCaptionsAvailable, transcribeClip } from './captions.js';
+import { areWordTimestampsAvailable, KARAOKE_STYLE, KARAOKE_FALLBACK_STYLE } from './captions.js';
 import { scoreCandidates, selectSegmentsFromCandidates, describeSelection, explainRejections, hasSpeechHint } from './analyzer.js';
 import { runProcess, setAbortSignal, isAborted, abortError } from './ffmpeg.js';
 import { detectVideoRotation } from './ai.js';
@@ -427,13 +428,20 @@ export const DEFAULT_CONFIG = {
   // into English captions.
   captionsLanguage: 'auto',
   captionsTranslate: false,
-  // Caption look: classic (bottom, outlined), social (big, centred, boxed) or
-  // minimal (small, bottom).
+  // Caption look: classic (bottom, outlined), social (big, centred, boxed),
+  // minimal (small, bottom) or karaoke (each word lights up as it is said).
+  // Karaoke needs the extra multilingual speech model, only works on English
+  // speech, and can only be painted into the picture, so choosing it turns
+  // captionsBurnIn on; without the model it becomes the social look.
   captionStyle: 'classic',
   // Stabilise shaky handheld clips (ffmpeg vidstab, two passes per clip).
   // Off by default: it roughly doubles the render time of the clips it
   // touches and steady footage gains nothing.
   stabilize: false,
+  // Set only for the generated sample clips. They are colour patterns, so any
+  // claim that needs a real camera (faces, people, speech, stand-out sound)
+  // would be a false one on the first screen a new user ever sees.
+  demoMode: false,
   // Colour look applied to every clip after camera matching: none, warm,
   // cool, film, vivid or mono.
   colorLook: 'none',
@@ -759,7 +767,19 @@ export function normalizeConfig(rawConfig = {}) {
   config.captionsLanguage = normalizeCaptionLanguage(config.captionsLanguage);
   config.captionsTranslate = config.captionsTranslate === true || config.captionsTranslate === 'true';
   config.captionStyle = normalizeCaptionStyle(config.captionStyle);
+  // Done here rather than in the renderer so the command line, the web server
+  // and the desktop app all get the same answer. The Lite build ships only the
+  // English-only speech model, whose decoder cannot produce word timings at all,
+  // so karaoke there would quietly render as ordinary captions.
+  if (config.captionStyle === KARAOKE_STYLE && !areWordTimestampsAvailable()) {
+    config.captionStyle = KARAOKE_FALLBACK_STYLE;
+  }
+  // Karaoke cannot travel in a subtitle track or a .srt: no player can draw a
+  // word lighting up. Choosing it is therefore a choice to have the captions in
+  // the exported picture, which the interface shows by ticking the burn-in box.
+  if (config.captionStyle === KARAOKE_STYLE && config.captions === true) config.captionsBurnIn = true;
   config.stabilize = config.stabilize === true || config.stabilize === 'true';
+  config.demoMode = config.demoMode === true || config.demoMode === 'true';
   config.colorLook = String(config.colorLook || 'none').trim().toLowerCase();
   if (!new Set(['none', 'warm', 'cool', 'film', 'vivid', 'mono']).has(config.colorLook)) config.colorLook = 'none';
   config.maxFileMB = Math.max(0, ensureNumber(config.maxFileMB, 0));
@@ -2464,6 +2484,12 @@ function reelVariantConfig(baseConfig, output, outputMode) {
     smartZoom: true,
     musicMode: baseConfig.musicMode === 'off' ? 'off' : 'full',
     captionsBurnIn: baseConfig.captions === true ? true : baseConfig.captionsBurnIn,
+    // The caption look is left as the user chose it. The Reel is the obvious
+    // home for the karaoke look, but switching it on here would silently force
+    // the larger speech model and a second decode pass on every reel, and would
+    // then be refused anyway on the Hindi speech most of this app's footage
+    // carries. It stays something the user asks for.
+    captionStyle: baseConfig.captionStyle,
     overlayText: baseConfig.overlayText || '',
     performanceMode: baseConfig.performanceMode || 'balanced'
   };

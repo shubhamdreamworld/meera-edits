@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { isAborted, probeJson, runProcess } from './ffmpeg.js';
 import { downloadPublicDomainAmbientMusic } from './music.js';
 import { areCaptionsAvailable, transcribeVideo, writeSrt, burnInCaptions, embedSoftSubtitles, captionsFromClips } from './captions.js';
+import { KARAOKE_STYLE, normalizeCaptionStyle, karaokeDisplayLines, writeKaraokeAss } from './captions.js';
 import { hasSpeechHint } from './analyzer.js';
 import { isVadAvailable, detectSpeech } from './vad.js';
 import { renderSlots, encodeThreads, machineProfile } from './hardware.js';
@@ -665,18 +666,49 @@ function buildOverlayDrawtext(config, textFileName = null) {
 // Everything the finishing pass needs to read by bare name, written into the
 // render's own temp folder. ffmpeg then runs with that folder as its working
 // directory, so no user-chosen path or punctuation reaches the parser.
-async function stageFinishingInputs(tempDir, config, srtPath) {
+async function stageFinishingInputs(tempDir, config, subtitles) {
   const staged = { overlayFile: null, subtitleFile: null };
   const text = overlayTextForPreset(config);
   if (text) {
     staged.overlayFile = 'overlay.txt';
     await fs.writeFile(path.join(tempDir, staged.overlayFile), text, 'utf8');
   }
-  if (srtPath) {
+  // Either a plain .srt path or { srtPath, assPath }. The karaoke look needs an
+  // ASS file, and it has to come in through this same staging route: the file is
+  // then referenced by bare name with ffmpeg's working directory set here, which
+  // is the only form that survives a folder called "Shubham's edits".
+  const source = typeof subtitles === 'string' ? { srtPath: subtitles } : (subtitles || {});
+  if (source.assPath) {
+    staged.subtitleFile = 'captions.ass';
+    await fs.copyFile(source.assPath, path.join(tempDir, staged.subtitleFile));
+  } else if (source.srtPath) {
     staged.subtitleFile = 'captions.srt';
-    await fs.copyFile(srtPath, path.join(tempDir, staged.subtitleFile));
+    await fs.copyFile(source.srtPath, path.join(tempDir, staged.subtitleFile));
   }
   return staged;
+}
+
+// Build the karaoke subtitle file for a set of caption lines, or explain why
+// the ordinary look is being used instead. Returns the path, or null to leave
+// the .srt path alone. Word timings reach here from speech recognition; when
+// they are missing (the Lite build, speech that is not English, or timings that
+// failed their sanity check) the captions fall back honestly rather than being
+// guessed at from how long each word looks.
+async function prepareKaraokeSubtitles(lines, tempDir, config, onLog) {
+  const display = karaokeDisplayLines(lines, config);
+  const swept = display.filter((line) => Array.isArray(line.words) && line.words.length).length;
+  if (!swept) {
+    onLog('Captions: no word timings were available, so the captions will appear a line at a time rather than lighting up word by word.');
+    return null;
+  }
+  const written = await writeKaraokeAss(display, path.join(tempDir, 'karaoke.ass'), config);
+  if (!written) {
+    onLog('Captions: the word-by-word file came out empty, so the captions will appear a line at a time.');
+    return null;
+  }
+  const plain = display.length - swept;
+  onLog(`Captions: ${swept} line${swept === 1 ? '' : 's'} will light up word by word${plain ? `, and ${plain} will be shown whole` : ''}.`);
+  return written;
 }
 
 function segmentAudioFilter(config) {
@@ -1802,6 +1834,9 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
   // one encode instead of re-encoding the whole video twice. Never fatal.
   let captionsInfo = null;
   let srtPath = null;
+  // Kept aside so the karaoke pass can read the word timings that travelled
+  // with these lines, whichever of the two routes below produced them.
+  let captionLines = [];
   if (config.captions === true) {
     try {
       // The audio pass already knows whether the chosen clips carry a voice.
@@ -1821,6 +1856,7 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
           await writeSrt(lines, srtPath, config);
           onLog(`Captions: ${lines.length} line${lines.length === 1 ? '' : 's'} from the reviewed transcript; wrote ${path.basename(srtPath)}.`);
           captionsInfo = { srtPath, count: lines.length, burnedIn: false, softTrack: false };
+          captionLines = lines;
         } else {
           onLog('Captions: the reviewed transcript has no lines inside the kept clips; exporting without captions.');
         }
@@ -1837,6 +1873,7 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
           await writeSrt(segments, srtPath, config);
           onLog(`Captions: wrote ${path.basename(srtPath)} next to the video.`);
           captionsInfo = { srtPath, count: segments.length, burnedIn: false, softTrack: false };
+          captionLines = segments;
         }
       }
     } catch (error) {
@@ -1844,9 +1881,22 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
     }
   }
 
-  const staged = await stageFinishingInputs(tempDir, config, captionsInfo && config.captionsBurnIn === true ? srtPath : null);
+  // Karaoke is only possible painted into the picture, so it rides on the same
+  // burn-in that the finishing pass already does. A failure to build it is never
+  // fatal: the .srt has been written either way and the ordinary look is used.
+  let karaokeAssPath = null;
+  if (captionsInfo && config.captionsBurnIn === true && normalizeCaptionStyle(config.captionStyle) === KARAOKE_STYLE) {
+    try {
+      karaokeAssPath = await prepareKaraokeSubtitles(captionLines, tempDir, config, onLog);
+    } catch (error) {
+      if (error?.aborted) throw error;
+      onLog(`Captions: the word-by-word look could not be prepared (${summarizeRenderError(error)}); using the ordinary caption look.`);
+    }
+  }
+  const staged = await stageFinishingInputs(tempDir, config, captionsInfo && config.captionsBurnIn === true ? { srtPath, assPath: karaokeAssPath } : null);
   const overlay = buildOverlayDrawtext(config, staged.overlayFile);
   const burn = staged.subtitleFile ? subtitlesFilter(staged.subtitleFile, config) : null;
+  const karaokeBurn = Boolean(burn) && staged.subtitleFile === 'captions.ass';
   const chapterCards = config.chapterTitleCards === true
     ? buildChapterCardFilters(renderSegments, timelineOffsets(renderedDurations, config, requestedTransition), config)
     : [];
@@ -1865,7 +1915,7 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
     onLog(`Finishing pass: ${[
       overlay ? 'text overlay' : null,
       chapterCards.length ? 'chapter title cards' : null,
-      burn ? 'burned-in captions' : null
+      burn ? (karaokeBurn ? 'word-by-word captions' : 'burned-in captions') : null
     ].filter(Boolean).join(' + ')} in one encode.`);
     try {
       await runVideoEncode(tools, (activeConfig) => [
@@ -1887,7 +1937,10 @@ async function renderIntoTempDir(tempDir, selectedSegments, tools, config, callb
         }
       });
       currentPath = finishedPath;
-      if (burn && captionsInfo) captionsInfo.burnedIn = true;
+      if (burn && captionsInfo) {
+        captionsInfo.burnedIn = true;
+        captionsInfo.karaoke = karaokeBurn;
+      }
     } catch (error) {
       // The pre-finish video is intact; ship it rather than lose the render.
       onLog(`Finishing pass failed (${summarizeRenderError(error)}); exporting without ${burn ? 'burned-in captions' : ''}${burn && overlay ? ' and ' : ''}${overlay ? 'the text overlay' : ''}.`);

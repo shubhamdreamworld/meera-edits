@@ -7,6 +7,10 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { checkTools, resolveFfmpegPath, runProcess } from '../src/ffmpeg.js';
 import { runConfiguredEdit } from '../src/editor.js';
+import {
+  SAMPLE_CLIP_COUNT, SAMPLE_FOLDER_NAME, areSamplesPresent, friendlySampleError,
+  generateSamples, sampleFolderPath
+} from '../src/samples.js';
 import { getActiveRunLog } from '../src/runlog.js';
 import { uniqueId, isVideoFile } from '../src/utils.js';
 
@@ -1065,6 +1069,123 @@ ipcMain.handle('choose-folder', async () => {
     properties: ['openDirectory']
   });
   return result.canceled ? null : result.filePaths[0];
+});
+
+// ── Sample clips ────────────────────────────────────────────────────────────
+// Somebody who has just installed the app usually has no footage to hand, so
+// they cannot find out whether any of this works. These handlers draw a few
+// short pattern clips into their Videos folder and then hand that folder to the
+// normal flow, so what they see is the real thing and not a canned demo.
+
+// Only one run at a time, held here so a second click joins the run that is
+// already going instead of starting a second one over the same files.
+let sampleRun = null;
+
+// Where the clips live. Videos is the right home for them: they are the user's
+// files, they can be deleted like any other video, and unlike a temp folder
+// they survive a reboot and a disk clean-up, so the button stays instant after
+// the first press. Anywhere they were made before wins, so clips already on the
+// disk are never orphaned by the Videos folder moving; a redirected, missing or
+// read-only Videos folder falls back to the app's own data folder.
+function candidateSamplesFolders() {
+  const folders = [];
+  const remembered = readSettings().samplesFolder;
+  if (typeof remembered === 'string' && remembered) folders.push(remembered);
+  try {
+    folders.push(sampleFolderPath(app.getPath('videos')));
+  } catch {
+    // Some Windows setups have no Videos folder registered at all.
+  }
+  folders.push(sampleFolderPath(app.getPath('userData')));
+  return folders;
+}
+
+function resolveSamplesFolder() {
+  for (const folder of candidateSamplesFolders()) {
+    if (!folder) continue;
+    try {
+      fs.mkdirSync(folder, { recursive: true });
+      // mkdir succeeding is not proof that a file can be written: OneDrive
+      // "Files On-Demand" and some corporate policies allow the folder and
+      // refuse the file.
+      const probe = path.join(folder, '.write-test');
+      fs.writeFileSync(probe, 'x');
+      fs.unlinkSync(probe);
+      return folder;
+    } catch {
+      // Try the next place.
+    }
+  }
+  return null;
+}
+
+function sendSamplesProgress(payload) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    try {
+      win.webContents.send('samples-progress', payload);
+    } catch {
+      // The window may be closing.
+    }
+  }
+}
+
+ipcMain.handle('samples-status', async () => {
+  // Read-only: this asks where the clips would go and whether they are already
+  // there. It must not create the folder, or the very first launch would leave
+  // an empty folder in the user's Videos whether or not they pressed anything.
+  const folder = candidateSamplesFolders()[0] || '';
+  let ready = false;
+  try {
+    ready = await areSamplesPresent(folder);
+  } catch {
+    ready = false;
+  }
+  return { ok: true, folder, ready, running: Boolean(sampleRun), total: SAMPLE_CLIP_COUNT };
+});
+
+ipcMain.handle('make-samples', async () => {
+  // A second click waits for the run already going rather than drawing the same
+  // clips twice into the same folder, which would have two ffmpeg processes
+  // writing one file.
+  if (sampleRun) return sampleRun.promise;
+
+  const folder = resolveSamplesFolder();
+  if (!folder) {
+    return { ok: false, error: `Meera could not make a "${SAMPLE_FOLDER_NAME}" folder to put the sample clips in. Check that there is space on the drive and that the Videos folder can be written to.` };
+  }
+
+  const abort = new AbortController();
+  const run = (async () => {
+    try {
+      const tools = await checkTools();
+      const result = await generateSamples({
+        folder,
+        tools,
+        signal: abort.signal,
+        onLog: (message) => sendSamplesProgress({ message }),
+        onProgress: (event) => sendSamplesProgress(event)
+      });
+      const settings = readSettings();
+      settings.samplesFolder = folder;
+      writeSettings(settings);
+      return { ok: true, folder: result.folder, made: result.made, reused: result.reused, total: SAMPLE_CLIP_COUNT };
+    } catch (error) {
+      if (error?.aborted || abort.signal.aborted) return { ok: false, cancelled: true };
+      return { ok: false, error: friendlySampleError(error, folder) };
+    } finally {
+      sampleRun = null;
+    }
+  })();
+
+  sampleRun = { abort, promise: run, folder };
+  return run;
+});
+
+ipcMain.handle('cancel-samples', async () => {
+  if (!sampleRun) return { ok: false, error: 'Nothing to stop.' };
+  sampleRun.abort.abort();
+  return { ok: true };
 });
 
 ipcMain.handle('choose-file', async (_event, options = {}) => {

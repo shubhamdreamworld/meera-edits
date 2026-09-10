@@ -16,6 +16,17 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   watchFolder: (folder) => ipcRenderer.invoke('watch-folder', folder),
   unwatchFolder: () => ipcRenderer.invoke('unwatch-folder'),
   chooseFolder: () => ipcRenderer.invoke('choose-folder'),
+  // Practice clips: the "Try it with sample clips" button on the Start screen.
+  makeSamples: () => ipcRenderer.invoke('make-samples'),
+  cancelSamples: () => ipcRenderer.invoke('cancel-samples'),
+  samplesStatus: () => ipcRenderer.invoke('samples-status'),
+  // Returns an unsubscribe function: the renderer adds this listener once, but
+  // leaving a live ipcRenderer listener behind on every call would stack up.
+  onSamplesProgress: (fn) => {
+    const listener = (_event, data) => fn(data);
+    ipcRenderer.on('samples-progress', listener);
+    return () => ipcRenderer.removeListener('samples-progress', listener);
+  },
   chooseFile: (options) => ipcRenderer.invoke('choose-file', options),
   chooseOutput: () => ipcRenderer.invoke('choose-output'),
   openPath: (targetPath) => ipcRenderer.invoke('open-path', targetPath),

@@ -666,9 +666,14 @@ export function describeSelection(candidate) {
   const motion = ensureNumber(visual.motionScore, 0.5);
 
   if (candidate?.preferredTag) reasons.push('asked for');
-  if (Number(candidate?.faceCount) > 0) reasons.push(candidate.faceCount === 1 ? '1 face' : `${candidate.faceCount} faces`);
-  else if (Number.isFinite(Number(candidate?.peopleScore)) && Number(candidate.peopleScore) >= 0.75) reasons.push('people');
-  if (hasSpeechHint(candidate) || candidate?.speechDetected) reasons.push('has speech');
+  // The sample clips are drawn patterns: nothing in them is a face, a person
+  // or a voice, so those reasons are withheld rather than shown falsely.
+  const demo = candidate?.demoMode === true;
+  if (!demo) {
+    if (Number(candidate?.faceCount) > 0) reasons.push(candidate.faceCount === 1 ? '1 face' : `${candidate.faceCount} faces`);
+    else if (Number.isFinite(Number(candidate?.peopleScore)) && Number(candidate.peopleScore) >= 0.75) reasons.push('people');
+    if (hasSpeechHint(candidate) || candidate?.speechDetected) reasons.push('has speech');
+  }
   const sounds = candidate?.sounds || null;
   if (sounds && sounds.laughter >= 0.5) reasons.push('laughter');
   else if (sounds && sounds.applause >= 0.5) reasons.push('applause');
@@ -1533,6 +1538,7 @@ async function legacyScorePasses(videos, candidates, tools, config, onLog, concu
 // signal (CLIP's "people" prompt fires on almost any outdoor shot); sound
 // events replace the loudness proxy for excitement.
 async function enrichShortlist(scoredCandidates, tools, config, onLog) {
+  if (config.demoMode === true) return;
   const wantFaces = config.facesInScoring !== false && isFaceDetectorAvailable()
     && (config.peoplePriority === true || String(config.clipStyle || 'auto') === 'short' || config.selectionStyle === 'best');
   const wantSounds = config.audioExcitement === true && isSoundModelAvailable();
@@ -1756,6 +1762,10 @@ export async function scoreCandidates(videos, tools, config, onLog = () => {}) {
   } else {
     onLog(`Scoring with ${concurrency} worker${concurrency === 1 ? '' : 's'} in ${config.performanceMode || 'balanced'} mode (per-window passes).`);
     scoredCandidates = await legacyScorePasses(videos, candidates, tools, config, onLog, concurrency);
+  }
+
+  if (config.demoMode === true) {
+    for (const candidate of scoredCandidates) candidate.demoMode = true;
   }
 
   // Final ranking signal: appeal, not just cleanliness (see computeAppealScore).

@@ -107,6 +107,7 @@ function applyForm(values) {
     applied = true;
   }
   if (applied && typeof syncCaptionDetail === 'function') syncCaptionDetail();
+  if (applied && typeof syncKaraokeBurnIn === 'function') syncKaraokeBurnIn();
   if (applied && typeof syncDenoiseDetail === 'function') syncDenoiseDetail();
   return applied;
 }
@@ -229,9 +230,22 @@ function syncCaptionDetail() {
   if (detail) detail.hidden = !$('#captions')?.checked;
 }
 
+// A word can only be lit up in the picture itself: no subtitle track or .srt can
+// carry it. The server settles this the same way for the command line, the web
+// server and the desktop app, so the box is ticked here to stop the interface
+// promising an untouched export that the render will not give. Only ever ticked,
+// never unticked, so choosing karaoke and changing your mind leaves the box
+// where the user last put it.
+function syncKaraokeBurnIn() {
+  if ($('#captionStyle')?.value !== 'karaoke') return;
+  const burnIn = $('#captionsBurnIn');
+  if (burnIn && !burnIn.checked) burnIn.checked = true;
+}
+
 form.addEventListener('change', (event) => {
   const name = event.target?.name;
   if (name === 'captions' || name === 'outputPreset') syncCaptionDetail();
+  if (name === 'captionStyle') syncKaraokeBurnIn();
   if (name === 'speechDenoise' || name === 'speechDenoiseStrength') syncDenoiseDetail();
   if (name === 'watchFolder' || name === 'input') syncWatchFolder();
   if (name === 'outputPreset') applyForm(applyVariantPack(collectForm(), event.target.value));
@@ -269,6 +283,163 @@ function setFolder(folder) {
   updateContract();
   persistFormSoon();
   if (state.screen === 'start') showScreen('brief');
+}
+
+// ── Practice clips ─────────────────────────────────────────────────────────
+// A new user usually has no footage to hand, so there is no way for them to
+// find out whether any of this works. This button asks the app to draw a few
+// short pattern clips and then walks them through the ordinary flow with those.
+//
+// The wording matters and is deliberately unglamorous: what comes out is
+// moving colour, not video of a holiday, and saying otherwise would make the
+// very first thing a new user sees a small lie.
+const SAMPLES_IDLE_LABEL = 'Try it with sample clips';
+const SAMPLES_READY_LABEL = 'Use the sample clips';
+const SAMPLES_BUSY_LABEL = 'Making sample clips';
+const SAMPLES_HINT = 'No footage yet? Meera draws a few short clips on this PC — moving colour patterns, not video of anything — so you can watch the whole thing work. Nothing is downloaded.';
+
+const samples = {
+  button: null,
+  stop: null,
+  note: null,
+  running: false,
+  ready: false,
+  folder: '',
+  // The run this window is following, so a second click joins it instead of
+  // asking for another one.
+  pending: null
+};
+
+function setSamplesNote(text) {
+  if (samples.note) samples.note.textContent = text || '';
+}
+
+function paintSamplesButton() {
+  if (!samples.button) return;
+  samples.button.disabled = samples.running;
+  samples.button.textContent = samples.running
+    ? SAMPLES_BUSY_LABEL
+    : samples.ready ? SAMPLES_READY_LABEL : SAMPLES_IDLE_LABEL;
+  if (samples.stop) samples.stop.hidden = !samples.running;
+}
+
+// Built here rather than in the markup because the button only means anything
+// in the desktop app, where the bridge that draws the clips exists.
+function mountSamplesButton() {
+  if (!desktop?.makeSamples) return;
+  const actions = dropzone?.querySelector('.actions');
+  if (!actions || samples.button) return;
+
+  const button = document.createElement('button');
+  button.id = 'try-samples';
+  button.className = 'btn big desktop-only';
+  button.type = 'button';
+  button.textContent = SAMPLES_IDLE_LABEL;
+  actions.appendChild(button);
+
+  const stop = document.createElement('button');
+  stop.id = 'stop-samples';
+  stop.className = 'btn quiet desktop-only';
+  stop.type = 'button';
+  stop.textContent = 'Stop';
+  stop.hidden = true;
+  actions.appendChild(stop);
+
+  const note = document.createElement('p');
+  note.id = 'samples-note';
+  note.className = 'hint desktop-only';
+  note.textContent = SAMPLES_HINT;
+  actions.insertAdjacentElement('afterend', note);
+
+  samples.button = button;
+  samples.stop = stop;
+  samples.note = note;
+
+  button.addEventListener('click', () => { void startSamples(); });
+  stop.addEventListener('click', () => { void desktop.cancelSamples?.(); });
+
+  desktop.onSamplesProgress?.((event) => {
+    if (!event || !samples.running) return;
+    if (Number.isFinite(Number(event.total)) && Number(event.total) > 0) {
+      const current = Math.max(0, Math.min(Number(event.total), Number(event.current) || 0));
+      setSamplesNote(`Making sample clips: ${current} of ${event.total}.`);
+    }
+  });
+
+  void refreshSamplesStatus();
+}
+
+async function refreshSamplesStatus() {
+  if (!desktop?.samplesStatus || !samples.button) return null;
+  try {
+    const status = await desktop.samplesStatus();
+    if (!status?.ok) return null;
+    samples.folder = status.folder || '';
+    samples.ready = Boolean(status.ready);
+    paintSamplesButton();
+    if (samples.ready && !samples.pending) {
+      setSamplesNote('The sample clips are already on this PC. They are moving colour patterns, not video of anything.');
+    }
+    // A run the app was already making when this window opened (the window was
+    // reloaded, or a second window exists) carries on in the background. Join
+    // it rather than leaving the button stuck, or offering to start a second
+    // run over the same files.
+    if (status.running && !samples.pending) void followSamplesRun();
+    return status;
+  } catch {
+    // The button still works; only the "already made" shortcut is lost.
+    return null;
+  }
+}
+
+// One run at a time in the interface. The main process refuses a second run as
+// well, but the button must not even look as though it started one.
+async function followSamplesRun() {
+  if (samples.pending) return samples.pending;
+  samples.running = true;
+  paintSamplesButton();
+  setSamplesNote('Making sample clips: this takes about ten seconds.');
+  samples.pending = (async () => {
+    let result = null;
+    try {
+      result = await desktop.makeSamples();
+    } catch (error) {
+      result = { ok: false, error: String(error?.message || error) };
+    }
+    samples.running = false;
+    samples.pending = null;
+    if (result?.ok) {
+      samples.ready = true;
+      samples.folder = result.folder || samples.folder;
+      paintSamplesButton();
+      setSamplesNote('The sample clips are ready. Choose what you want and press Make my video.');
+      setFolder(samples.folder);
+      return result;
+    }
+    paintSamplesButton();
+    if (result?.cancelled) setSamplesNote('Stopped. Nothing was left behind.');
+    else setSamplesNote(result?.error || 'The sample clips could not be made.');
+    return result;
+  })();
+  return samples.pending;
+}
+
+async function startSamples() {
+  // The guard for a keyboard repeat or a second click landing in the same tick,
+  // before the button has been repainted as disabled.
+  if (samples.running || samples.pending) return;
+  if (samples.ready && samples.folder) {
+    // The clips can have been deleted since the button was last painted, and
+    // handing the editor a folder that is no longer there would fail with a
+    // puzzle instead of just making them again.
+    const status = await refreshSamplesStatus();
+    if ((status ? status.ready : samples.ready) && samples.folder) {
+      setFolder(samples.folder);
+      return;
+    }
+    if (samples.pending) return;
+  }
+  await followSamplesRun();
 }
 
 // ── Recents ────────────────────────────────────────────────────────────────
@@ -389,7 +560,18 @@ function summaryFromConfig(config) {
 
 // Start a job from a finished config. `values` (the form) is only used for the
 // summary on the Working screen; a resumed job rebuilds it from the config.
+// The generated sample clips are drawn colour patterns. Telling the engine so
+// stops the first review screen a new user sees from crediting a colour wash
+// with "2 faces" or "has speech", which the detectors do report on them.
+function markDemoRun(config) {
+  const folder = String(samples.folder || '').replace(/[\/]+$/, '').toLowerCase();
+  const input = String(config?.input || '').replace(/[\/]+$/, '').toLowerCase();
+  if (folder && input && folder === input) return { ...config, demoMode: true };
+  return config;
+}
+
 async function launchJob(config, values = null) {
+  config = markDemoRun(config);
   // Stop watching the outgoing job before the first await: its id is still
   // state.jobId until startJob answers, so a tick landing in that window would
   // paint this screen with the old job's ending.
@@ -1689,13 +1871,23 @@ const te = {
   },
   transcriptEdits(segment) {
     if (!Array.isArray(segment.captions)) return null;
-    // $ returns every line; $ returns one element, so this used to discard
-    // every corrected word and throw on a clip with no recognised speech.
-    const inputs = $('#trim-transcript-lines input[data-line]');
+    // $$ returns every line as an array; $ returns one element. Reading .length
+    // and .find off a single element quietly discards every corrected word, and
+    // throws outright on a clip with no recognised speech, where $ returns null.
+    const inputs = $$('#trim-transcript-lines input[data-line]');
     if (!inputs.length) return segment.captions;
     return segment.captions.map((line, index) => {
       const input = inputs.find((element) => Number(element.dataset.line) === index);
-      return input ? { ...line, text: input.value.replace(/\s+/g, ' ').trim() } : line;
+      if (!input) return line;
+      const text = input.value.replace(/\s+/g, ' ').trim();
+      const next = { ...line, text };
+      // The karaoke look lights each word up on its own stamp. Those stamps
+      // belong to the words speech recognition heard, so once the user rewrites
+      // the line they describe text that is no longer there and the wrong words
+      // would light up. Dropping them makes this line show whole, which is the
+      // honest answer; the untouched lines around it still sweep.
+      if (text !== String(line.text || '').replace(/\s+/g, ' ').trim()) delete next.words;
+      return next;
     });
   },
 
@@ -1856,6 +2048,7 @@ window.__meera = {
   }
   renderQueue();
   syncDenoiseDetail();
+  mountSamplesButton();
   if (settings.watchFolder && $('#watchFolder')) {
     $('#watchFolder').checked = true;
     if (!$('#input').value) $('#input').value = settings.watchFolder;

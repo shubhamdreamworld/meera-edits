@@ -61,6 +61,8 @@ Options:
   --captions-embed              true or false (default true; false leaves the video untouched, .srt sidecar only)
   --captions-language           auto (default), en, hi, mr, gu, pa, bn, ta, te, ur, es, fr, de, pt, ar, zh, ja
   --captions-translate          true or false (default false; true writes English captions for any language)
+  --caption-style               classic (default), social, minimal, or karaoke (each word lights up as it is said;
+                                needs the extra speech model, English speech only, and paints the captions into the picture)
   --transition-enabled        true or false
   --transition-seconds        transition duration seconds
   --transition-style          fade, fadeblack, fadewhite, wipeleft, smoothleft
@@ -154,6 +156,7 @@ function withCliValues(config, values) {
     'captions-embed': 'captionsEmbed',
     'captions-language': 'captionsLanguage',
     'captions-translate': 'captionsTranslate',
+    'caption-style': 'captionStyle',
     'timeline-edit': 'timelineEdit',
     'gpu-mode': 'gpuMode'
   };
@@ -245,6 +248,7 @@ async function main() {
       'captions-embed': { type: 'string' },
       'captions-language': { type: 'string' },
       'captions-translate': { type: 'string' },
+      'caption-style': { type: 'string' },
       'transition-enabled': { type: 'string' },
       'transition-seconds': { type: 'string' },
       'transition-style': { type: 'string' },

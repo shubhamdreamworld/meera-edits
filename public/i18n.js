@@ -87,6 +87,31 @@ export const DICTIONARY = {
   'Works best with 10 to 500 clips from one day or trip. Phone, drone and action-cam footage can be mixed.':
     'एक दिन या एक यात्रा की 10 से 500 क्लिप के साथ सबसे अच्छा काम करता है। फ़ोन, ड्रोन और एक्शन-कैम की फ़ुटेज मिलाई जा सकती है।',
 
+  // Sample clips ("Try it with sample clips"). Meera draws these herself with
+  // her own video engine; they are moving colour patterns, never footage of
+  // anything, and the Hindi has to be just as plain about that as the English.
+  'Try it with sample clips': 'नमूना क्लिप के साथ आज़माएँ',
+  'Use the sample clips': 'नमूना क्लिप इस्तेमाल करें',
+  'Making sample clips': 'नमूना क्लिप बन रही हैं',
+  'No footage yet? Meera draws a few short clips on this PC — moving colour patterns, not video of anything — so you can watch the whole thing work. Nothing is downloaded.':
+    'अभी कोई फ़ुटेज नहीं है? Meera इस PC पर कुछ छोटी क्लिप खुद बनाती है — चलते-फिरते रंगों के पैटर्न, किसी चीज़ का वीडियो नहीं — ताकि आप पूरा काम होते देख सकें। कुछ भी डाउनलोड नहीं होता।',
+  'Making sample clips: this takes about ten seconds.': 'नमूना क्लिप बन रही हैं: इसमें करीब दस सेकंड लगते हैं।',
+  'Making sample clips: {0} of {1}.': 'नमूना क्लिप बन रही हैं: {1} में से {0}।',
+  'The sample clips are ready. Choose what you want and press Make my video.':
+    'नमूना क्लिप तैयार हैं। आप जो चाहते हैं वह चुनें और “मेरा वीडियो बनाएँ” दबाएँ।',
+  'The sample clips are already on this PC. They are moving colour patterns, not video of anything.':
+    'नमूना क्लिप पहले से इस PC पर हैं। ये चलते-फिरते रंगों के पैटर्न हैं, किसी चीज़ का वीडियो नहीं।',
+  'Stopped. Nothing was left behind.': 'रोक दिया गया। कुछ भी पीछे नहीं छूटा।',
+  'The sample clips could not be made.': 'नमूना क्लिप नहीं बनाई जा सकीं।',
+  'There is not enough free space on this drive to make the sample clips.':
+    'इस ड्राइव पर नमूना क्लिप बनाने के लिए पर्याप्त खाली जगह नहीं है।',
+  'Meera could not write to {0+}. Choose a different folder, or check that it is not read-only.':
+    'Meera {0} में नहीं लिख सकी। कोई दूसरा फ़ोल्डर चुनें, या देखें कि वह केवल-पढ़ने के लिए तो नहीं है।',
+  'The video engine that comes with Meera Edits could not be started, so the sample clips could not be made.':
+    'Meera Edits के साथ आने वाला वीडियो इंजन शुरू नहीं हो सका, इसलिए नमूना क्लिप नहीं बनाई जा सकीं।',
+  'Meera could not make a "Meera Edits samples" folder to put the sample clips in. Check that there is space on the drive and that the Videos folder can be written to.':
+    'Meera नमूना क्लिप रखने के लिए "Meera Edits samples" फ़ोल्डर नहीं बना सकी। देखें कि ड्राइव पर जगह है और Videos फ़ोल्डर में लिखा जा सकता है।',
+
   // ── 2 · Brief ───────────────────────────────────────────────────────────
   'What are you making?': 'आप क्या बना रहे हैं?',
   'Or just describe it': 'या बस बताइए',
@@ -182,6 +207,12 @@ export const DICTIONARY = {
   'Classic (bottom, outlined)': 'क्लासिक (नीचे, आउटलाइन के साथ)',
   'Social (big, centred, boxed)': 'सोशल (बड़ा, बीच में, बॉक्स में)',
   'Minimal (small, bottom)': 'मिनिमल (छोटा, नीचे)',
+  // The hint is kept at full length rather than trimmed: this is the interface
+  // Hindi-speaking users read, and Hindi is exactly the language this look
+  // cannot follow, so the three conditions all have to survive translation.
+  'Karaoke (words light up as they are said)': 'कराओके (शब्द बोलते ही जगमगाते हैं)',
+  'Karaoke needs the extra speech model, only follows English speech, and is painted into the picture.':
+    'कराओके के लिए अतिरिक्त स्पीच मॉडल चाहिए, यह सिर्फ़ अंग्रेज़ी बातचीत के साथ चलता है, और कैप्शन तस्वीर में स्थायी रूप से जुड़ जाते हैं।',
   'Each caption shows the spoken language with an English line under it.': 'हर कैप्शन में बोली गई भाषा और उसके नीचे एक अंग्रेज़ी पंक्ति दिखती है।',
   'Add an English line under each caption': 'हर कैप्शन के नीचे अंग्रेज़ी पंक्ति जोड़ें',
   'For vertical or square exports from landscape footage, crop to the subject instead of showing blurred bars.': 'लैंडस्केप फ़ुटेज से वर्टिकल या स्क्वेयर एक्सपोर्ट में, धुंधली पट्टियाँ दिखाने के बजाय विषय पर क्रॉप करें।',
