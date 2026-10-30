@@ -5,7 +5,12 @@ version are hosted on the [GitHub releases page](https://github.com/shubhamdream
 and the live [download page](https://meeraedits.netlify.app/download.html) lists
 them with this changelog.
 
-## v0.7.0 — unreleased (2026-09-11)
+## v0.7.0 — 2026-09-11
+
+Published as the `v0.7.0` release of `meera-edits-app` (installer
+`Meera.Edits-0.7.0-Setup.exe`, 587 MB, SHA-256
+`fe218810cf79d0cbe57111f7959bd5e13be255eb8416b2b32dd484b4157deeb4`). It folds v0.4.0–v0.6.1
+below into one download; those four versions were never published on their own.
 
 **Meera explains herself, listens harder, finds the moment you mean, and can be tried with no footage at all**
 
@@ -146,7 +151,7 @@ them with this changelog.
   `--voice-levelling`, `--music-duck-speech`. New model pack:
   `npm run fetch:clip-text`.
 
-## v0.6.1 — unreleased (bug fix sweep, 2026-09-10)
+## v0.6.1 — 2026-09-10 (bug fix sweep; shipped inside v0.7.0, never published on its own)
 
 A full read of the code by four independent reviews, then every confirmed defect fixed and re-verified with real renders.
 
@@ -180,7 +185,7 @@ A full read of the code by four independent reviews, then every confirmed defect
 - The integration test makes its own clips instead of reading a folder that is not in the repository.
 - Documentation corrected where it disagreed with the code, and the bundled FFmpeg binaries are now declared as GPL with an offer of source.
 
-## v0.6.0 — unreleased (work in progress, 2026-09-10)
+## v0.6.0 — 2026-09-10 (shipped inside v0.7.0, never published on its own)
 
 **Describe it in words, queue folders, save projects, and every export shape**
 
@@ -200,7 +205,7 @@ A full read of the code by four independent reviews, then every confirmed defect
 - **Lite installer** (`npm run dist:lite`): English captions and voice activity only, no CLIP, faces, sounds, denoise, shots or multilingual models. Features that need a missing model switch themselves off with a log line.
 - CLI: `--variants instagram`.
 
-## v0.5.0 — unreleased (work in progress, 2026-09-10)
+## v0.5.0 — 2026-09-10 (shipped inside v0.7.0, never published on its own)
 
 **Fix the words before they are burned in, pick up where you left off, and a calmer look**
 
@@ -212,7 +217,7 @@ A full read of the code by four independent reviews, then every confirmed defect
 - **Stabilise shaky clips** (`stabilize`, off by default): ffmpeg vidstab two-pass smoothing on clips that are not already steady, with a light zoom to hide the wobble edge and a touch of sharpening. Stabilised clips render about twice as slowly; the log says how many were treated.
 - **Restyled interface.** Cool greys with a teal bias, one teal-to-indigo accent, larger display type, layered surfaces with soft depth, translucent header with a step rail, icons on the video types, 16:9 review thumbnails with a confidence stripe, gradient progress with a sheen, and gentle screen transitions (off under reduced motion). Light and dark follow Windows.
 
-## v0.4.0 — unreleased (work in progress, 2026-09-09)
+## v0.4.0 — 2026-09-09 (shipped inside v0.7.0, never published on its own)
 
 **Chooses the best moments, makes real Reels, and gets out of your way**
 
